@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as fc from 'fast-check';
 import { ALPHA, CONFIDENCE_LEVEL, detectionLimit, failureBound, rate } from './index.ts';
 
 // Every expected literal below comes from an independent computation, never
@@ -51,15 +52,17 @@ test('rate rejects counts out of range or not integers', () => {
   assert.throws(() => rate(Number.NaN, 10), RangeError);
 });
 
-// P(X <= k) for X ~ Binomial(n, p), summed straight from the pmf. This is
-// the independent method: it shares no code with the incomplete beta route
-// the module takes.
+// P(X <= k) for X ~ Binomial(n, p), each pmf term evaluated in log space so
+// that bounds near 1 with large n do not underflow. This is the independent
+// method: it shares no code with the incomplete beta route the module takes.
 function binomialCdfAtMost(k: number, n: number, p: number): number {
-  let term = (1 - p) ** n;
-  let sum = term;
+  const lnP = Math.log(p);
+  const lnQ = Math.log(1 - p);
+  let lnChoose = 0;
+  let sum = Math.exp(n * lnQ);
   for (let i = 1; i <= k; i += 1) {
-    term *= ((n - i + 1) / i) * (p / (1 - p));
-    sum += term;
+    lnChoose += Math.log((n - i + 1) / i);
+    sum += Math.exp(lnChoose + i * lnP + (n - i) * lnQ);
   }
   return sum;
 }
@@ -84,6 +87,21 @@ test('failureBound(3, 12) is the exact upper bound the binomial verifies', () =>
   assert.ok(
     Math.abs(binomialCdfAtMost(3, 12, bound) - ALPHA) < 1e-9,
     `P(X <= 3) was ${binomialCdfAtMost(3, 12, bound)}`,
+  );
+});
+
+test('every failureBound is an exact bound for the binomial it summarises', () => {
+  fc.assert(
+    fc.property(
+      fc.integer({ min: 0, max: 400 }),
+      fc.integer({ min: 1, max: 400 }),
+      (failures, more) => {
+        const n = failures + more; // more >= 1, so failures < n always
+        // At the bound, P(X <= failures) is exactly alpha: the bound is
+        // exact, not approximate.
+        return Math.abs(binomialCdfAtMost(failures, n, failureBound(failures, n)) - ALPHA) < 1e-8;
+      },
+    ),
   );
 });
 
