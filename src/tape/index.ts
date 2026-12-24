@@ -136,6 +136,16 @@ export interface TapeWriterOptions {
   secrets?: readonly string[];
 }
 
+/** What `sample_finished` records: exactly one of `outcome` and `void` set. */
+export interface FinishSummary {
+  outcome: Outcome | null;
+  /** Why the apparatus could not complete the Sample, when it could not. */
+  void: string | null;
+  incomplete: boolean;
+  requests: number;
+  tokens: number;
+}
+
 function sampleStartedData(started: SampleStarted): JsonValue {
   return {
     schemaVersion: TAPE_SCHEMA_VERSION,
@@ -163,6 +173,7 @@ export class TapeWriter {
   private seq = 0;
   private prev = 'genesis';
   private stepCount = 0;
+  private finished = false;
 
   private constructor(sampleDir: string, services: Services, secrets: readonly string[]) {
     this.sampleDir = sampleDir;
@@ -210,13 +221,50 @@ export class TapeWriter {
    * reader derives Steps from.
    */
   async append(kind: EventKind, data: JsonValue): Promise<TapeEvent> {
+    this.assertNotFinished();
     if (kind === 'model_response') this.stepCount += 1;
     return this.writeEvent(kind, data, this.services.clock.now());
+  }
+
+  /**
+   * Writes the final event. Exactly one of an Outcome or a Void must be set:
+   * both or neither is an apparatus error. `durationMs` is measured on the
+   * injected clock, from the `sample_started` timestamp to now.
+   */
+  async finish(summary: FinishSummary): Promise<TapeEvent> {
+    this.assertNotFinished();
+    if ((summary.outcome !== null) === (summary.void !== null)) {
+      throw new ApparatusError(
+        `sample_finished records exactly one of an outcome or a void, got ` +
+          `outcome ${JSON.stringify(summary.outcome)} and void ${JSON.stringify(summary.void)}`,
+      );
+    }
+    const t = this.services.clock.now();
+    const event = await this.writeEvent(
+      'sample_finished',
+      {
+        outcome: summary.outcome,
+        void: summary.void,
+        incomplete: summary.incomplete,
+        requests: summary.requests,
+        tokens: summary.tokens,
+        durationMs: t - this.startedAtMs,
+      },
+      t,
+    );
+    this.finished = true;
+    return event;
   }
 
   /** The events written so far, in order. */
   get events(): readonly TapeEvent[] {
     return this.recorded;
+  }
+
+  private assertNotFinished(): void {
+    if (this.finished) {
+      throw new ApparatusError('This Tape is already finished; it accepts no further events');
+    }
   }
 
   /** Writes one blob, content-addressed: the same content is written once. */

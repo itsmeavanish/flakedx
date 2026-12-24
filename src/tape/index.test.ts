@@ -311,3 +311,85 @@ test('readBlob refuses a name that is not a hash', async (t) => {
   const tape = await readTape(sampleDir, servicesOn(time));
   await assert.rejects(tape.readBlob('../../events.jsonl'), /not a blob hash/);
 });
+
+test('finish records the outcome, the cost and the injected-clock duration', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime(10_000);
+  const writer = await TapeWriter.open({ sampleDir, services: servicesOn(time), started });
+  await writer.append('model_request', { messages: 1 });
+  await writer.append('model_response', { decision: null });
+  time.clock.advance(250);
+  const finished = await writer.finish({
+    outcome: 'pass',
+    void: null,
+    incomplete: false,
+    requests: 2,
+    tokens: 1_500,
+  });
+
+  assert.equal(finished.kind, 'sample_finished');
+  assert.deepEqual(finished.data, {
+    outcome: 'pass',
+    void: null,
+    incomplete: false,
+    requests: 2,
+    tokens: 1_500,
+    durationMs: 250,
+  });
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, true);
+  const last = tape.events[tape.events.length - 1];
+  assert.equal(last.kind, 'sample_finished');
+  assert.deepEqual(last.data, finished.data);
+});
+
+test('finish records a Void instead of an Outcome', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  const writer = await TapeWriter.open({ sampleDir, services: servicesOn(time), started });
+  const finished = await writer.finish({
+    outcome: null,
+    void: 'unreadable response body',
+    incomplete: false,
+    requests: 1,
+    tokens: 30,
+  });
+  assert.deepEqual(finished.data, {
+    outcome: null,
+    void: 'unreadable response body',
+    incomplete: false,
+    requests: 1,
+    tokens: 30,
+    durationMs: 0,
+  });
+});
+
+test('finish refuses both an outcome and a void, and refuses neither', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  const writer = await TapeWriter.open({ sampleDir, services: servicesOn(time), started });
+  await assert.rejects(
+    writer.finish({ outcome: 'pass', void: 'transport', incomplete: false, requests: 1, tokens: 1 }),
+    /exactly one of an outcome or a void/,
+  );
+  await assert.rejects(
+    writer.finish({ outcome: null, void: null, incomplete: false, requests: 1, tokens: 1 }),
+    /exactly one of an outcome or a void/,
+  );
+});
+
+test('a finished Tape accepts no further events', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  const writer = await TapeWriter.open({ sampleDir, services: servicesOn(time), started });
+  await writer.finish({ outcome: 'fail', void: null, incomplete: false, requests: 1, tokens: 1 });
+  await assert.rejects(writer.append('note', { what: 'late' }), /already finished/);
+  await assert.rejects(
+    writer.finish({ outcome: 'fail', void: null, incomplete: false, requests: 1, tokens: 1 }),
+    /already finished/,
+  );
+  // and nothing after the failed finishes above was written
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.events.length, 2);
+});
