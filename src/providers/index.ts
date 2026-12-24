@@ -4,8 +4,10 @@
  * the budget. Imports come from `core` and, for types only, from `agent`.
  */
 export { GROQ_PRESET, PRESETS } from './presets.ts';
-export type { ProviderPreset } from './presets.ts';
+export type { ProviderPreset, ProviderLimits } from './presets.ts';
 export { buildRequestBody, estimateRequestTokens } from './body.ts';
 export type { JsonObject } from './body.ts';
 export { parseResponse } from './parse.ts';
 export type { ParsedResponse } from './parse.ts';
+export { createLimiter } from './limiter.ts';
+export type { LimiterKey, MinuteLimits, RateLimiter } from './limiter.ts';

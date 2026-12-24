@@ -4,6 +4,13 @@
  * the budget trust; the day-one experiment checks them against reality.
  */
 
+/** Free-tier limits: requests per minute and per day, tokens per minute. */
+export interface ProviderLimits {
+  readonly rpm: number;
+  readonly rpd: number;
+  readonly tpm: number;
+}
+
 /** What one provider's preset pins (contracts section 11). */
 export interface ProviderPreset {
   readonly name: string;
@@ -11,8 +18,7 @@ export interface ProviderPreset {
   /** The environment variable the API key is read from; never printed. */
   readonly envVar: string;
   readonly defaultModel: string;
-  /** Free-tier limits: requests per minute and per day, tokens per minute. */
-  readonly limits: { readonly rpm: number; readonly rpd: number; readonly tpm: number };
+  readonly limits: ProviderLimits;
   /** Whether the provider's chat completions accept `reasoning_effort`. */
   readonly supportsReasoningEffort: boolean;
 }
