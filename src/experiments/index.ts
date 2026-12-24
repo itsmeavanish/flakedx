@@ -6,3 +6,11 @@ export type {
   ReverifyResult,
   ReverifyRun,
 } from './reverify.ts';
+export { replayFailingRuns, REPLAY_SEED_LABEL, SCRIPTED_REPLAYS } from './replays.ts';
+export type {
+  ReplayEntry,
+  ReplayOptions,
+  ReplayRun,
+  ReplaySample,
+  ReplaysResult,
+} from './replays.ts';
