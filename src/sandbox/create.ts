@@ -27,6 +27,9 @@ export async function createSandbox(services: Services, options: CreateSandboxOp
     throw new ConfigurationError(`sandbox id ${idProblem}`);
   }
   const sandboxPath = path.join(options.tempDir ?? os.tmpdir(), 'fdx', options.id);
+  if (!isDirectory(options.templateDir)) {
+    throw new ConfigurationError(`workspace template is not a directory: ${options.templateDir}`);
+  }
   if (fs.existsSync(sandboxPath)) {
     throw new ConfigurationError(`sandbox ${sandboxPath} already exists; a sandbox id is single-use`);
   }
@@ -56,4 +59,12 @@ function templateFiles(templateDir: string, ignored: (segments: readonly string[
     );
   }
   return entries.map((entry) => ({ rel: entry.rel, abs: entry.abs }));
+}
+
+function isDirectory(abs: string): boolean {
+  try {
+    return fs.statSync(abs).isDirectory();
+  } catch {
+    return false;
+  }
 }

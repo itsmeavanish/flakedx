@@ -92,6 +92,17 @@ test('a sandbox id is single-use', async (t) => {
   });
 });
 
+test('a template that is not a directory is refused', async (t) => {
+  const root = makeTempRoot(t);
+  await assert.rejects(
+    createSandbox(services(), { id: 'd-1', templateDir: path.join(root, 'absent'), tempDir: root }),
+    (error: unknown) => {
+      assert.match(String(error), /not a directory/);
+      return true;
+    },
+  );
+});
+
 test('sandbox ids that are not one safe segment are refused', async (t) => {
   const root = makeTempRoot(t);
   const template = makeDir(t, 'fdx-template-');
