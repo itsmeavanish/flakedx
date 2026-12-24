@@ -17,3 +17,5 @@ export { nextMessages, startMessages } from './conversation.ts';
 export type { Observation } from './conversation.ts';
 export { classifyResponse } from './decision.ts';
 export type { ResponsePlan } from './decision.ts';
+export { loadPolicyModel } from './policy.ts';
+export type { PolicyContext } from './policy.ts';
