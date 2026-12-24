@@ -44,6 +44,12 @@ export interface RunSampleOptions {
   readonly sampleDir: string;
   /** The caller's services; the Sample's own stream is seeded from the draw seed. */
   readonly services: Services;
+  /**
+   * The Sample's id. When omitted, one is drawn from the caller's rng before
+   * the draw seed (the pinned order). The runner of a Diagnosis passes one so
+   * the Sample's directory can be `samples/<id>` before the Sample starts.
+   */
+  readonly sampleId?: string;
   /** The Sample kind; `run` unless an experiment says otherwise. */
   readonly kind?: SampleKind;
   /** The Sample this one was forked from, or null for an original Run. */
@@ -92,7 +98,9 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
   // Identity first, then the draw seed, both from the caller's stream: the id
   // must differ between Samples that share a draw seed (sandbox ids are
   // single-use), while the Environment is reproducible from the seed alone.
-  const sampleId = newSampleId(caller.rng);
+  // A caller that named the id (the Diagnosis runner, for its directory
+  // layout) skips only the first draw; the seed still comes from the stream.
+  const sampleId = options.sampleId ?? newSampleId(caller.rng);
   const drawSeed = options.drawSeed ?? caller.rng.int(2 ** 32);
   const sampleServices: Services = {
     clock: caller.clock,
