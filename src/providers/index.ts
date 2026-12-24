@@ -11,3 +11,11 @@ export { parseResponse } from './parse.ts';
 export type { ParsedResponse } from './parse.ts';
 export { createLimiter } from './limiter.ts';
 export type { LimiterKey, MinuteLimits, RateLimiter } from './limiter.ts';
+export {
+  DailyLedger,
+  defaultLedgerPath,
+  LEDGER_SCHEMA_VERSION,
+  msUntilUtcMidnight,
+  utcDate,
+} from './ledger.ts';
+export type { DailyLedgerOptions, LedgerFile } from './ledger.ts';
