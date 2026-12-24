@@ -143,8 +143,10 @@ function parseSuccess(bodyText: string): ParsedResponse {
     return { kind: 'void', reason: 'unparseable-body' };
   }
   const message = choice['message'];
+  // Groq's gpt-oss answers a tool call with no `content` key at all (OpenAI
+  // always sends null); a missing content is null, not an unusable body.
   const content = message['content'];
-  if (typeof content !== 'string' && content !== null) {
+  if (typeof content !== 'string' && content !== null && content !== undefined) {
     return { kind: 'void', reason: 'unparseable-body' };
   }
   const finishReason = choice['finish_reason'];
@@ -178,7 +180,7 @@ function parseSuccess(bodyText: string): ParsedResponse {
   }
 
   const response: ModelResponse = {
-    decision: { text: content, actions, malformed: null },
+    decision: { text: content ?? null, actions, malformed: null },
     raw: message,
     usage: {
       inputTokens: usage['prompt_tokens'] as number,

@@ -52,3 +52,32 @@ succeeded, turning a passing smoke into exit 127. The script now ends by
 draining the event loop with `process.exitCode` instead. Recorded here
 because the same trap waits for any future script that exits with a socket
 recently closed.
+
+## 2026-12-25 — the first live `diagnose`, and the bug it found
+
+After ticket 07 merged, `flakedx diagnose examples/hello-live --k 1` ran the
+whole chain live for the first time (CLI → Groq → agent → tape → report).
+Three Samples in a row came back **Void, reason `unparseable-body`**, and the
+three-consecutive-Voids guard aborted the Diagnosis exactly as the taxonomy
+says.
+
+The tape showed a well-formed request (messages, tool schemas). One probe
+request reproduced the response: Groq's gpt-oss models answer a tool call
+with **no `content` key at all** — OpenAI always sends `content: null` —
+plus a `reasoning` field. The parser required `content` to be a string or
+null and voided on `undefined`.
+
+Fix, test-first: the observed body is now a fixture in the parser tests
+(content omitted, `reasoning` present, real usage figures), and a missing
+`content` reads as null (`text: content ?? null` keeps the port's
+`string | null`). Suite 371.
+
+What the incident is worth: the local-server tests in ticket 06 could not
+have found this, because we authored every stub body ourselves and wrote
+`content: null` out of OpenAI habit. The provider differs from the habit in
+exactly one omitted key. Four live requests (three voids + one probe) bought
+the whole class of provider-shape bugs: the fixture now pins the real shape.
+
+Cost so far today: 5 of 100 requests (3 voided runs, 1 probe, and the rerun
+below).
+
