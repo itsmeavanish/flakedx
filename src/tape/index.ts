@@ -1,4 +1,4 @@
-import { mkdir, open } from 'node:fs/promises';
+import { mkdir, open, readFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   ApparatusError,
@@ -55,6 +55,60 @@ export interface TapeEvent {
   step: number | null;
   kind: EventKind;
   data: JsonValue;
+}
+
+/** A Step the reader derives: never stored as a unit on the Tape. */
+export interface DerivedStep {
+  /** 1-based: Step *n* starts at the *n*-th `model_response`. */
+  step: number;
+  /** The `model_response` event that starts this Step. */
+  response: TapeEvent;
+  /** Every event of this Step, in order, from the response to the next one. */
+  events: TapeEvent[];
+  actions: TapeEvent[];
+  observations: TapeEvent[];
+}
+
+/** Why the final line of `events.jsonl` was ignored as a torn tail. */
+export type TornTailReason = 'missing-newline' | 'unparseable';
+
+/** The tail a crash can leave: reported, never fatal to the read. */
+export interface TornTail {
+  /** 1-based line number in `events.jsonl`. */
+  line: number;
+  reason: TornTailReason;
+  message: string;
+}
+
+/** Why a line broke the chain. */
+export type BadEventReason =
+  | 'unparseable'
+  | 'invalid-event'
+  | 'hash-mismatch'
+  | 'seq-mismatch'
+  | 'prev-mismatch';
+
+/** The first event whose byte change broke the chain, when `ok` is false. */
+export interface BadEvent {
+  /** 1-based line number in `events.jsonl`. */
+  line: number;
+  /** The event's claimed sequence number, when the line parsed. */
+  seq: number | null;
+  reason: BadEventReason;
+  message: string;
+}
+
+/** What `readTape` answers: the verified prefix plus what is wrong, if anything. */
+export interface TapeReadResult {
+  /** True when every complete line parsed and verified. */
+  ok: boolean;
+  /** The verified events, in order: the prefix up to the first bad one. */
+  events: TapeEvent[];
+  steps: DerivedStep[];
+  tornTail: TornTail | null;
+  firstBadEvent: BadEvent | null;
+  /** Reads `blobs/<hash>` and checks the content still hashes to `hash`. */
+  readBlob(hash: string): Promise<string>;
 }
 
 /** The fields the first event of every Tape records. */
@@ -125,11 +179,14 @@ export class TapeWriter {
     await withFsRetry(options.services, () => mkdir(options.sampleDir, { recursive: true }));
     let logExists = false;
     await withFsRetry(options.services, async () => {
+      let handle: FileHandle | null = null;
       try {
-        await open(eventsPath, 'r');
+        handle = await open(eventsPath, 'r');
       } catch (error) {
         if (!isErrno(error, 'ENOENT')) throw error;
         return; // no Tape yet
+      } finally {
+        await handle?.close();
       }
       logExists = true;
     });
@@ -199,4 +256,208 @@ function isErrno(error: unknown, code: string): boolean {
     typeof error.code === 'string' &&
     error.code === code
   );
+}
+
+const EVENT_KINDS: ReadonlySet<string> = new Set<string>([
+  'sample_started',
+  'model_request',
+  'model_response',
+  'action',
+  'observation',
+  'snapshot',
+  'verifier',
+  'sample_finished',
+  'rate_limit_wait',
+  'transport_retry',
+  'note',
+]);
+
+const HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+/**
+ * Reads `events.jsonl` and verifies the whole chain, rechecking every hash.
+ * A final line without a newline, or one that does not parse, is ignored and
+ * reported as a torn tail; a line anywhere else that breaks the chain makes
+ * `ok` false and names the first bad event. Only a file that cannot be read
+ * at all throws.
+ */
+export async function readTape(
+  sampleDir: string,
+  services: Services,
+): Promise<TapeReadResult> {
+  const eventsPath = join(sampleDir, 'events.jsonl');
+  let text: string;
+  try {
+    text = await withFsRetry(services, () => readFile(eventsPath, 'utf8'));
+  } catch (cause) {
+    throw new ApparatusError(`Tape at ${eventsPath} cannot be read`, { cause });
+  }
+
+  // Split into complete lines. A trailing piece without a newline is the torn
+  // tail a crash leaves; it is ignored whatever it contains.
+  let tornTail: TornTail | null = null;
+  let lines: string[] = [];
+  if (text !== '') {
+    const pieces = text.split('\n');
+    pieces.pop(); // the piece after the last newline: empty, or torn
+    if (!text.endsWith('\n')) {
+      tornTail = {
+        line: pieces.length + 1,
+        reason: 'missing-newline',
+        message: `line ${pieces.length + 1} has no trailing newline and was ignored`,
+      };
+    }
+    lines = pieces;
+  }
+
+  const events: TapeEvent[] = [];
+  let firstBadEvent: BadEvent | null = null;
+  let expectedSeq = 1;
+  let prevHash = 'genesis';
+  // Only when nothing was torn off can the last complete line be called the
+  // file's final line, whose parse failure is a torn tail rather than corruption.
+  const finalLine = tornTail === null ? lines.length - 1 : -1;
+
+  for (let index = 0; index < lines.length; index++) {
+    const line = index + 1;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(lines[index]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (index === finalLine) {
+        tornTail = {
+          line,
+          reason: 'unparseable',
+          message: `line ${line} does not parse and was ignored: ${message}`,
+        };
+        break;
+      }
+      firstBadEvent = {
+        line,
+        seq: null,
+        reason: 'unparseable',
+        message: `line ${line} does not parse: ${message}`,
+      };
+      break;
+    }
+    const checked = checkShape(parsed);
+    if (checked === null) {
+      firstBadEvent = {
+        line,
+        seq: claimedSeq(parsed),
+        reason: 'invalid-event',
+        message: `line ${line} is not a well-formed Tape event`,
+      };
+      break;
+    }
+    // The hash covers the canonical form of everything but `hash` itself, so
+    // any byte changed anywhere in the event is caught here first.
+    const { hash, ...rest } = parsed as Record<string, unknown>;
+    if (sha256Hex(canonicalJson(rest as JsonValue)) !== hash) {
+      firstBadEvent = {
+        line,
+        seq: checked.seq,
+        reason: 'hash-mismatch',
+        message: `line ${line}, event ${checked.seq}: hash does not cover its content`,
+      };
+      break;
+    }
+    if (checked.seq !== expectedSeq) {
+      firstBadEvent = {
+        line,
+        seq: checked.seq,
+        reason: 'seq-mismatch',
+        message: `line ${line}: seq is ${checked.seq}, expected ${expectedSeq}`,
+      };
+      break;
+    }
+    if (checked.prev !== prevHash) {
+      firstBadEvent = {
+        line,
+        seq: checked.seq,
+        reason: 'prev-mismatch',
+        message: `line ${line}, event ${checked.seq}: prev does not name event ${expectedSeq - 1}`,
+      };
+      break;
+    }
+    events.push(checked);
+    expectedSeq += 1;
+    prevHash = checked.hash;
+  }
+
+  return {
+    ok: firstBadEvent === null,
+    events,
+    steps: deriveSteps(events),
+    tornTail,
+    firstBadEvent,
+    readBlob: (hash: string) => readBlob(sampleDir, services, hash),
+  };
+}
+
+/** Derives Steps from verified events: Step *n* runs from the *n*-th
+ *  `model_response` up to the next one; earlier events belong to no Step. */
+export function deriveSteps(events: readonly TapeEvent[]): DerivedStep[] {
+  const steps: DerivedStep[] = [];
+  for (const event of events) {
+    if (event.kind === 'model_response') {
+      steps.push({
+        step: steps.length + 1,
+        response: event,
+        events: [event],
+        actions: [],
+        observations: [],
+      });
+    } else if (steps.length > 0) {
+      const current = steps[steps.length - 1];
+      current.events.push(event);
+      if (event.kind === 'action') current.actions.push(event);
+      else if (event.kind === 'observation') current.observations.push(event);
+    }
+  }
+  return steps;
+}
+
+/** Checks a parsed line against the event shape; the hash itself is checked by
+ *  recomputation, not by shape. */
+function checkShape(value: unknown): TapeEvent | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const { seq, prev, hash, t, step, kind } = record;
+  if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < 1) return null;
+  if (typeof prev !== 'string') return null;
+  if (typeof hash !== 'string' || !HASH_PATTERN.test(hash)) return null;
+  if (typeof t !== 'number' || !Number.isFinite(t)) return null;
+  if (step !== null && (typeof step !== 'number' || !Number.isInteger(step) || step < 1)) {
+    return null;
+  }
+  if (typeof kind !== 'string' || !EVENT_KINDS.has(kind)) return null;
+  if (!('data' in record)) return null;
+  return { seq, prev, hash, t, step, kind: kind as EventKind, data: record.data as JsonValue };
+}
+
+function claimedSeq(parsed: unknown): number | null {
+  if (typeof parsed === 'object' && parsed !== null && 'seq' in parsed) {
+    const seq = (parsed as Record<string, unknown>).seq;
+    if (typeof seq === 'number' && Number.isInteger(seq)) return seq;
+  }
+  return null;
+}
+
+async function readBlob(sampleDir: string, services: Services, hash: string): Promise<string> {
+  if (!HASH_PATTERN.test(hash)) {
+    throw new ApparatusError(`"${hash}" is not a blob hash`);
+  }
+  const path = join(sampleDir, 'blobs', hash);
+  let content: string;
+  try {
+    content = await withFsRetry(services, () => readFile(path, 'utf8'));
+  } catch (cause) {
+    throw new ApparatusError(`Blob ${path} cannot be read`, { cause });
+  }
+  if (sha256Hex(content) !== hash) {
+    throw new ApparatusError(`Blob ${path} does not hash to its own name`);
+  }
+  return content;
 }
