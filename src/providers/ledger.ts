@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { ApparatusError, isPlainObject, withFsRetry, type Services } from '../core/index.ts';
+import { ApparatusError, isErrno, isPlainObject, withFsRetry, type Services } from '../core/index.ts';
 
 /**
  * The daily request ledger (contracts section 11): `~/.flakedx/ledger.json`,
@@ -154,14 +154,4 @@ export function msUntilUtcMidnight(now: number): number {
     new Date(now).getUTCDate() + 1,
   );
   return midnight - now;
-}
-
-function isErrno(error: unknown, code: string): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    typeof (error as { code: unknown }).code === 'string' &&
-    (error as { code: string }).code === code
-  );
 }

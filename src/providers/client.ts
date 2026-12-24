@@ -136,11 +136,10 @@ export async function createProviderModel(options: ProviderModelOptions): Promis
     );
   }
   // A preset that cannot carry reasoning_effort must not be sent it.
-  const sampling: Sampling =
-    options.sampling ?? DEFAULT_SAMPLING;
+  const requested: Sampling = options.sampling ?? DEFAULT_SAMPLING;
   const effectiveSampling: Sampling = preset.supportsReasoningEffort
-    ? sampling
-    : { ...sampling, reasoningEffort: null };
+    ? requested
+    : { ...requested, reasoningEffort: null };
   const ledger =
     options.ledger ??
     (await DailyLedger.open(options.services, { path: options.ledgerPath ?? defaultLedgerPath() }));
@@ -209,26 +208,27 @@ export async function createProviderModel(options: ProviderModelOptions): Promis
           budget?.charge(1, tokens);
           return parsed.response;
         }
-        if (parsed.kind === 'void') {
-          // No usage to charge tokens from; the request is still spent.
+        // Every other outcome ends this call, and the request is still spent:
+        // tokens are charged only when the provider reported usage.
+        const charged = (error: Error): Error => {
           budget?.charge(1, 0);
-          throw new VoidResponseError(parsed.reason);
+          return error;
+        };
+        if (parsed.kind === 'void') {
+          throw charged(new VoidResponseError(parsed.reason));
         }
 
         const error = parsed.error;
         if (error instanceof DailyLimitError) {
-          budget?.charge(1, 0);
-          throw error;
+          throw charged(error);
         }
         if (error instanceof ConfigurationError || error instanceof ApparatusError) {
-          budget?.charge(1, 0);
-          throw error;
+          throw charged(error);
         }
         if (error instanceof RateLimitError) {
           rateWaits += 1;
           if (options.singleAttempt === true || rateWaits > MAX_RATE_WAITS) {
-            budget?.charge(1, 0);
-            throw error;
+            throw charged(error);
           }
           options.listeners?.onRateLimitWait?.({ waitMs: error.waitMs });
           await options.services.sleeper.sleep(error.waitMs);
@@ -237,8 +237,7 @@ export async function createProviderModel(options: ProviderModelOptions): Promis
         // TransportError: network, timeout, 408 or 5xx.
         transportAttempts += 1;
         if (options.singleAttempt === true || transportAttempts >= MAX_TRANSPORT_ATTEMPTS) {
-          budget?.charge(1, 0);
-          throw error;
+          throw charged(error);
         }
         const backoffMs = backoffSchedule[transportAttempts - 1];
         options.listeners?.onTransportRetry?.({

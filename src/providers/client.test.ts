@@ -384,6 +384,63 @@ test('a 400 is an apparatus error that prints the body', async (t) => {
   assert.equal(harness.requests.length, 1);
 });
 
+test('the remaining abort rows land over the wire as specified', async (t) => {
+  // 404 is the configuration abort; 413 and 422 the apparatus aborts; 408 and
+  // 503 the transport rows that retry.
+  const rows: [number, typeof ConfigurationError | typeof ApparatusError | typeof TransportError, string][] = [
+    [404, ConfigurationError, 'no such model'],
+    [413, ApparatusError, 'payload too large'],
+    [422, ApparatusError, 'not processable'],
+    [408, TransportError, 'timed out at the provider'],
+    [503, TransportError, 'unavailable'],
+  ];
+  for (const [status, expected, bodyText] of rows) {
+    const harness = await makeHarness(
+      t,
+      (_req, res) => respond(res, status, JSON.stringify({ error: { message: bodyText } })),
+      { preset: FAST_PRESET, retryBackoffMs: [1, 1, 1, 1] },
+    );
+    await assert.rejects(
+      harness.model.complete(REQUEST),
+      (error: unknown) => {
+        assert.ok(error instanceof expected, `HTTP ${status} produced ${String(error)}`);
+        if (expected !== TransportError) {
+          assert.match((error as Error).message, new RegExp(bodyText));
+          assert.equal(harness.requests.length, 1);
+        } else {
+          assert.equal(harness.requests.length, 5);
+        }
+        return true;
+      },
+    );
+  }
+});
+
+test("tool call arguments that do not parse reach the loop as the Model's mistake", async (t) => {
+  // The taxonomy's malformed-decision row: the decision is usable, its
+  // arguments are not, and ticket 05's argument check refuses them.
+  const body = JSON.stringify({
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            { id: 'c1', type: 'function', function: { name: 'read_file', arguments: 'not json' } },
+          ],
+        },
+        finish_reason: 'tool_calls',
+      },
+    ],
+    usage: { prompt_tokens: 10, completion_tokens: 5 },
+  });
+  const harness = await makeHarness(t, (_req, res) => respond(res, 200, body));
+  const response = await harness.model.complete(REQUEST);
+  assert.deepEqual(response.decision.actions, [{ id: 'c1', name: 'read_file', args: {} }]);
+  assert.equal(response.decision.malformed, null);
+});
+
 test('an unparseable success voids the Sample', async (t) => {
   const harness = await makeHarness(t, (_req, res) => respond(res, 200, 'not json'));
   await assert.rejects(

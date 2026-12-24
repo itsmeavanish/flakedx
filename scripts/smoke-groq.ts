@@ -60,11 +60,10 @@ const model = await createProviderModel({
   // One real request is this script's whole budget: no 429 wait, no retry.
   singleAttempt: true,
   listeners: {
-    onResponse: ({ status, headers }) => {
+    onResponse: ({ headers }) => {
       for (const [name, value] of Object.entries(headers)) {
         if (/x-ratelimit|retry-after/i.test(name)) rateHeaders.push(`${name}: ${value}`);
       }
-      void status;
     },
   },
 });

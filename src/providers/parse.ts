@@ -153,11 +153,12 @@ function parseSuccess(bodyText: string): ParsedResponse {
   const usage = body['usage'];
   if (
     !isPlainObject(usage) ||
-    !isFiniteCount(usage['prompt_tokens']) ||
-    !isFiniteCount(usage['completion_tokens'])
+    !isTokenCount(usage['prompt_tokens']) ||
+    !isTokenCount(usage['completion_tokens'])
   ) {
     // Without usage the call cannot be charged to the budget; a response that
-    // cannot be accounted for is not a result.
+    // cannot be accounted for is not a result. Counts are integral by nature —
+    // the budget's integer guard is the second line of defence, not the plan.
     return { kind: 'void', reason: 'unparseable-body' };
   }
 
@@ -213,8 +214,8 @@ function stopReasonOf(finishReason: unknown): StopReason {
   }
 }
 
-function isFiniteCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
 /** A body excerpt short enough for an error line; an empty body says so. */
