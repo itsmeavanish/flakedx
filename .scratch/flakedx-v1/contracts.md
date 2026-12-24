@@ -249,9 +249,10 @@ A Sample's directory holds `events.jsonl`, an optional `blobs/` directory, and t
 - Line 1 is `sample_started` with: schema version 1, sample id, kind, parent sample id, draw seed, clock offset, Agent profile version, and the Model identity or policy name.
 - Every event: `{ seq, prev, hash, t, step, kind, data }`. `hash` is the SHA-256 of the canonical JSON of the event without `hash`; `prev` is the previous event's hash or `genesis`.
 - Kinds: `sample_started`, `model_request`, `model_response`, `action`, `observation`, `snapshot`, `verifier`, `sample_finished`, `rate_limit_wait`, `transport_retry`, `note`.
-- Payloads up to 64 KiB are inline. Larger ones are written to `blobs/<hash>` and referenced.
-- `sample_finished` carries `{ outcome, void, incomplete, requests, tokens, durationMs }`. Exactly one of a non-null `outcome` or a non-null `void` is set.
-- Reading: a last line without a newline, or one that fails to parse or verify, is a torn tail. It is ignored and reported. Every hash is rechecked on read.
+- Payloads up to 64 KiB (raw UTF-8 bytes of the string) are inline. Larger ones are written to `blobs/<hash>` and referenced as `{ blob, bytes }`.
+- `sample_finished` carries `{ outcome, void, incomplete, requests, tokens, durationMs }`. Exactly one of a non-null `outcome` or a non-null `void` is set. `durationMs` is computed by the writer on the injected clock.
+- The writer derives each event's `step` itself (advancing on `model_response`); `append` takes no step parameter.
+- Reading: a last line without a newline, or one that fails to parse, is a torn tail. It is ignored and reported. A final line that parses but fails verification makes the whole read `ok: false`. Every hash is rechecked on read.
 - Steps are derived, not stored. Step n starts at the n-th `model_response` and ends before the next one or at the end.
 - Secrets never reach the Tape: the environment allowlist keeps keys out of children, and any occurrence of a configured key's value in an Observation is replaced before it is written.
 
@@ -376,3 +377,48 @@ flakedx show <diagnosis-dir>
 - Offline: every seeded task, its Policy Model, N replicates over fresh draw seeds. The score table reports a confusion matrix of expected against actual Attribution with intervals, and never calls itself an accuracy on real Models.
 - Live: the named tasks with the live Model, as many replicates as the budget allows.
 - Both are resumable: a replicate is one Diagnosis directory; a result file lists the replicates it already has.
+
+## 23. As-built module interfaces
+
+What tickets 01, 02, 04 and 08 actually shipped, merged and verified on `main`. Later tickets import these and nothing else. When code and an earlier section disagree, this section wins.
+
+### `core` (ticket 01)
+
+Values: `createRng`, `cryptoRng`, `systemServices`, `createVirtualTime`, `canonicalJson`, `sha256Hex`, `newSampleId`, `newDiagnosisId`, `newToolCallId`, `withFsRetry`, `FlakeDxError`, `RateLimitError`, `DailyLimitError`, `TransportError`, `ConfigurationError`, `ApparatusError`, `BudgetError`.
+Types: `Rng`, `Clock`, `ManualClock`, `Sleeper`, `Services`, `VirtualTime`, `JsonValue`, `ErrorClass`.
+
+- Tests use `createVirtualTime()` (clock plus sleeper, `sleeps` recorded, clock advances on sleep) and `createRng(seed)` as the services. Production calls `systemServices()` once at the edge.
+- `rng.fork(label)` returns an independent stream. Identifiers are drawn from a provided `Rng`.
+- `withFsRetry` retries `EBUSY`, `EPERM` and `ENOTEMPTY` up to five times; total wait is 1.5 s (a Void costs a Model request).
+- `canonicalJson` rejects any non-JSON value, not just non-finite numbers.
+
+### `task` (ticket 02)
+
+`loadTask(dir, services): Promise<LoadedTask>` where `LoadedTask = { dir, manifest, contentHash }`. Types: `TaskManifest`, `TaskCommand`, `TaskVerifier`, `TaskExpected`, `TaskDecidingStep`, `Attribution`, `WorkspaceToolName`.
+
+- Validation is strict: unknown fields are an error; every error names the field and the file.
+- `retryable` defaults to false. `expected.decidingStep` is required inside `expected` (it may be null). The policy file is `.mts`. `drawSeed` is a 32-bit unsigned integer.
+
+### `sandbox` (ticket 02)
+
+`createSandbox(services, { id, templateDir, ignore?, tempDir? }): Promise<string>`; `snapshot(services, dir)`; `snapshotWithContents(services, dir): Promise<{ snapshot, contents: Map<sha, Buffer> }>`; `restore(services, dir, snapshot, readBlob)`; `confine(sandbox, relativePath)` (synchronous): `{ ok: true, path } | { ok: false, reason }`. Types: `Snapshot`, `SnapshotFile`, `ReadBlob`, `ConfineResult`, `CreateSandboxOptions`.
+
+- The sandbox root is `<tempDir>/fdx/<id>`; `tempDir` is overridable for hermetic tests.
+- `ReadBlob` is `(sha) => Uint8Array`; the tape's blob store satisfies it (the twin walkers in `task` and `sandbox` are to be lifted into `core` when a third appears).
+- Restore prunes: extra files are deleted; the read-only attribute is cleared first.
+- Confinement refuses any colon anywhere (no drive letters, no alternate data streams), `..` escapes, absolute paths, reserved names with and without an extension, trailing dots and spaces, and any symlink or junction on the way; case-insensitive containment on Windows.
+
+### `tape` (ticket 04)
+
+`TapeWriter.open({ sampleDir, services, started, secrets })`; `append(kind, data)`; `finish(summary)`; `events`. `readTape(sampleDir, services)`; `deriveSteps(events)` (pure). Types: `Outcome`, `SampleKind`, `EventKind`, `TapeEvent`, `SampleStarted`, `FinishSummary`, `DerivedStep`, `TornTail`, `BadEvent`, `TapeReadResult`. Constants: `TAPE_SCHEMA_VERSION`, `BLOB_INLINE_MAX_BYTES`.
+
+- `TapeWriter.open` refuses an existing log; it writes `sample_started` immediately.
+- Redaction replaces every occurrence of each configured secret with `[redacted]` before hashing and writing.
+
+### `stats` (ticket 08)
+
+Constants `ALPHA = 0.05` and `CONFIDENCE_LEVEL = 1 - ALPHA`. `rate(passes, n): { proportion, lower, upper }`; `failureBound(failures, n): number`; `detectionLimit(trials): { at50, at95 }`. Types: `Rate`, `DetectionLimit`.
+
+- Reference outputs: `rate(7, 10)` = [0.39678, 0.89221]; `failureBound(0, 12)` = 0.22092; `failureBound(3, 12)` = 0.52733 (an earlier note saying 0.5403 was wrong: exact summation gives P(Bin(12, 0.5403) ≤ 3) = 0.0413); `detectionLimit(20)` = {0.03406, 0.13911}.
+- Inputs out of range throw `RangeError`.
+
