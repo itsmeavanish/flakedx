@@ -8,7 +8,7 @@ import {
   withFsRetry,
   type Services,
 } from '../core/index.ts';
-import { byByteOrder } from './paths.ts';
+import { collectFiles } from './paths.ts';
 
 /** One file of a snapshot: its workspace path, content hash and size in bytes. */
 export type SnapshotFile = { readonly path: string; readonly sha256: string; readonly size: number };
@@ -43,7 +43,7 @@ export async function snapshotWithContents(
 ): Promise<{ snapshot: Snapshot; contents: Map<string, Buffer> }> {
   const files: SnapshotFile[] = [];
   const contents = new Map<string, Buffer>();
-  for (const entry of walk(dir)) {
+  for (const entry of collectFiles(dir)) {
     if (entry.isLink) {
       throw new ConfigurationError(`${entry.abs} is a symlink or junction; snapshots refuse links`);
     }
@@ -73,7 +73,7 @@ export async function restore(
   readBlob: ReadBlob,
 ): Promise<void> {
   await withFsRetry(services, () => fs.mkdirSync(dir, { recursive: true }));
-  const entries = new Map(walk(dir).map((entry) => [entry.rel, entry]));
+  const entries = new Map(collectFiles(dir).map((entry) => [entry.rel, entry]));
   const wanted = new Map(snap.files.map((file) => [file.path, file]));
 
   // Delete what the snapshot does not want, and links whatever their target.
@@ -96,7 +96,7 @@ export async function restore(
     let blob = blobs.get(file.sha256);
     if (blob === undefined) {
       blob = await readBlob(file.sha256);
-      if (!(blob instanceof Buffer) || sha256Hex(blob) !== file.sha256 || blob.length !== file.size) {
+      if (!(blob instanceof Uint8Array) || sha256Hex(blob) !== file.sha256 || blob.length !== file.size) {
         throw new ApparatusError(
           `blob ${file.sha256} for ${file.path} does not hash to its name or size; the store is corrupt`,
         );
@@ -121,47 +121,14 @@ export async function restore(
 
 const digestOf = (files: readonly SnapshotFile[]): string => sha256Hex(canonicalJson([...files]));
 
-/** One filesystem object under a walked directory. */
-interface WalkEntry {
-  readonly rel: string;
-  readonly abs: string;
-  readonly size: number;
-  readonly isLink: boolean;
-}
-
-/**
- * Every file and link under `dir`, relative paths with `/`, sorted by UTF-8
- * byte order. Does not follow links and does not judge them; callers do.
- */
-function walk(dir: string): WalkEntry[] {
-  const entries: WalkEntry[] = [];
-  const recurse = (absDir: string, prefix: string): void => {
-    for (const name of fs.readdirSync(absDir).sort(byByteOrder)) {
-      const abs = path.join(absDir, name);
-      const stats = fs.lstatSync(abs);
-      if (stats.isSymbolicLink()) {
-        entries.push({ rel: `${prefix}${name}`, abs, size: stats.size, isLink: true });
-        continue;
-      }
-      if (stats.isDirectory()) {
-        recurse(abs, `${prefix}${name}/`);
-        continue;
-      }
-      entries.push({ rel: `${prefix}${name}`, abs, size: stats.size, isLink: false });
-    }
-  };
-  recurse(dir, '');
-  return entries.sort((a, b) => byByteOrder(a.rel, b.rel));
-}
-
-/** Every directory under `dir`, relative paths with `/`, unsorted. */
+/** Every real directory under `dir`, relative paths with `/`, unsorted. Links are not followed. */
 function listDirs(dir: string): string[] {
   const dirs: string[] = [];
   const recurse = (absDir: string, prefix: string): void => {
     for (const name of fs.readdirSync(absDir)) {
       const abs = path.join(absDir, name);
-      if (!fs.lstatSync(abs).isDirectory()) continue;
-      if (fs.lstatSync(abs).isSymbolicLink()) continue;
+      const stats = fs.lstatSync(abs);
+      if (stats.isSymbolicLink() || !stats.isDirectory()) continue;
       dirs.push(`${prefix}${name}`);
       recurse(abs, `${prefix}${name}/`);
     }

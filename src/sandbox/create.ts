@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ConfigurationError, withFsRetry, type Services } from '../core/index.ts';
-import { byByteOrder, ignoreMatcher, sandboxIdProblem } from './paths.ts';
+import { collectFiles, ignoreMatcher, sandboxIdProblem } from './paths.ts';
 
 export interface CreateSandboxOptions {
   /** The caller's id for this sandbox: a diagnosis id in production. */
@@ -48,25 +48,12 @@ interface TemplateFile {
 
 /** Collects the template's files, skipping ignored entries and refusing links. */
 function templateFiles(templateDir: string, ignored: (segments: readonly string[]) => boolean): TemplateFile[] {
-  const files: TemplateFile[] = [];
-  const recurse = (absDir: string, prefix: string, segments: readonly string[]): void => {
-    for (const name of fs.readdirSync(absDir).sort(byByteOrder)) {
-      const childSegments = [...segments, name];
-      if (ignored(childSegments)) continue;
-      const abs = path.join(absDir, name);
-      const stats = fs.lstatSync(abs);
-      if (stats.isSymbolicLink()) {
-        throw new ConfigurationError(
-          `workspace template contains the symlink or junction ${abs}; links are never copied`,
-        );
-      }
-      if (stats.isDirectory()) {
-        recurse(abs, `${prefix}${name}/`, childSegments);
-        continue;
-      }
-      files.push({ rel: `${prefix}${name}`, abs });
-    }
-  };
-  recurse(templateDir, '', []);
-  return files;
+  const entries = collectFiles(templateDir, ignored);
+  const link = entries.find((entry) => entry.isLink);
+  if (link !== undefined) {
+    throw new ConfigurationError(
+      `workspace template contains the symlink or junction ${link.abs}; links are never copied`,
+    );
+  }
+  return entries.map((entry) => ({ rel: entry.rel, abs: entry.abs }));
 }

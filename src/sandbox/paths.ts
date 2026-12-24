@@ -131,3 +131,40 @@ export function linkOnTheWay(sandbox: string, folded: readonly string[]): string
   }
   return null;
 }
+
+/** One filesystem object under a walked directory. */
+export interface WalkEntry {
+  readonly rel: string;
+  readonly abs: string;
+  readonly size: number;
+  readonly isLink: boolean;
+}
+
+/**
+ * Every file and link under `root`, relative paths with `/`, sorted by UTF-8
+ * byte order. Does not follow links and does not judge them; callers do. A
+ * `skip` receives each entry's path segments and stops the walk below them,
+ * which is how `ignore` entries keep template subtrees out of a sandbox.
+ */
+export function collectFiles(root: string, skip?: (segments: readonly string[]) => boolean): WalkEntry[] {
+  const entries: WalkEntry[] = [];
+  const recurse = (absDir: string, prefix: string, segments: readonly string[]): void => {
+    for (const name of fs.readdirSync(absDir).sort(byByteOrder)) {
+      const childSegments = [...segments, name];
+      if (skip?.(childSegments)) continue;
+      const abs = path.join(absDir, name);
+      const stats = fs.lstatSync(abs);
+      if (stats.isSymbolicLink()) {
+        entries.push({ rel: `${prefix}${name}`, abs, size: stats.size, isLink: true });
+        continue;
+      }
+      if (stats.isDirectory()) {
+        recurse(abs, `${prefix}${name}/`, childSegments);
+        continue;
+      }
+      entries.push({ rel: `${prefix}${name}`, abs, size: stats.size, isLink: false });
+    }
+  };
+  recurse(root, '', []);
+  return entries.sort((a, b) => byByteOrder(a.rel, b.rel));
+}
