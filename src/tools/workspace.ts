@@ -3,6 +3,7 @@ import path from 'node:path';
 import { ApparatusError, withFsRetry, type Services } from '../core/index.ts';
 import { confine } from '../sandbox/index.ts';
 import type { WorkspaceToolName } from '../task/index.ts';
+import { byByteOrder } from './order.ts';
 import { capForModel } from './text-cap.ts';
 import type { Tool, ToolResult } from './create.ts';
 
@@ -167,9 +168,4 @@ function throwAsApparatus(cause: unknown): void {
   if (code === undefined || !MODEL_FACING_CODES.has(code)) {
     throw new ApparatusError(`the sandbox could not be used: ${String(cause)}`, { cause });
   }
-}
-
-/** Compares strings by UTF-8 byte order, the order canonical listings use. */
-function byByteOrder(a: string, b: string): number {
-  return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }

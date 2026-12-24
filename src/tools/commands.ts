@@ -32,6 +32,7 @@ export function namedCommandTool(command: TaskCommand, deps: NamedCommandDeps): 
       description: command.description,
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
+    retryable: command.retryable,
     invoke: async (args): Promise<ToolResult> => {
       if (Object.keys(args).length > 0) {
         return { text: `${command.name} takes no arguments`, isError: true };

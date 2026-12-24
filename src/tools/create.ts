@@ -3,6 +3,7 @@ import type { JsonValue } from '../core/index.ts';
 import type { LoadedTask } from '../task/index.ts';
 import { planChild } from './child-plan.ts';
 import { namedCommandTool } from './commands.ts';
+import { loadTaskTools, taskTool } from './task-tools.ts';
 import { workspaceTool } from './workspace.ts';
 
 /** A tool as the Model sees it (contracts section 9). */
@@ -22,6 +23,12 @@ export interface ToolResult {
 /** One runnable tool: its declaration, and how to invoke it. */
 export interface Tool {
   readonly declaration: ToolDeclaration;
+  /**
+   * The manifest's or the task tool's own marker: whether a re-roll of this
+   * opaque tool counts as the same question. Carried for the Tape and the
+   * experiments; the tools module itself does not act on it.
+   */
+  readonly retryable?: boolean;
   invoke(args: Record<string, unknown>): Promise<ToolResult>;
 }
 
@@ -81,6 +88,18 @@ export async function createTools(options: CreateToolsOptions): Promise<Tool[]> 
       namedCommandTool(command, { plan, sandbox, taskDir: task.dir, clockOffsetMs, services, seeds }),
       `the command "${command.name}"`,
     );
+  }
+
+  if (manifest.taskTools !== null) {
+    for (const definition of await loadTaskTools(task.dir, manifest.taskTools)) {
+      // Each Sample gives each tool its own stream, forked under the tool's
+      // name, so repetitions re-roll and siblings never drift apart.
+      const rng = services.rng.fork(definition.name);
+      add(
+        taskTool(definition, { rng, sandbox, taskDir: task.dir, clockOffsetMs, services, seeds }),
+        `the task tool "${definition.name}"`,
+      );
+    }
   }
   return tools;
 }

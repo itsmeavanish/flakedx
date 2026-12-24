@@ -1,5 +1,6 @@
 export { createTools } from './create.ts';
 export type { CreateToolsOptions, Tool, ToolDeclaration, ToolResult } from './create.ts';
+export type { TaskToolContext, TaskToolDefinition } from './task-tools.ts';
 export { capChildOutput, capForModel } from './text-cap.ts';
 export { childEnvironment, OS_VARIABLES } from './child-env.ts';
 export { buildCommandLine } from './command-line.ts';

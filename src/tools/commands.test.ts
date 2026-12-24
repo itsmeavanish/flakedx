@@ -72,6 +72,7 @@ test('a named command appears as a zero-argument tool with the manifest descript
     description: 'Run the test suite.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
   });
+  assert.equal(tool.retryable, false);
 });
 
 test('a named command runs in the sandbox and its Observation shows status, stdout, stderr', async (t) => {
