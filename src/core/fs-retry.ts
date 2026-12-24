@@ -40,3 +40,18 @@ function isTransient(error: unknown): boolean {
     TRANSIENT_CODES.has(error.code)
   );
 }
+
+/**
+ * Whether an error carries a Node filesystem `code` (`ENOENT`, `EEXIST`, …).
+ * Shared by every module that interprets fs errors (lifted from the twins in
+ * `tape` and `providers` when the second appeared).
+ */
+export function isErrno(error: unknown, code: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    error.code === code
+  );
+}

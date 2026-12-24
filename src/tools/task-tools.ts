@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ConfigurationError, type Clock, type Rng, type Services } from '../core/index.ts';
+import { ConfigurationError, isPlainObject, type Clock, type Rng, type Services } from '../core/index.ts';
 import type { JsonValue } from '../core/index.ts';
 import { planChild } from './child-plan.ts';
 import type { ChildResult } from './child.ts';
@@ -164,6 +164,3 @@ function booleanField(abs: string, definition: Record<string, unknown>, key: str
   return value;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}

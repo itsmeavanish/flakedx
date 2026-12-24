@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import {
   ApparatusError,
   canonicalJson,
+  isErrno,
   sha256Hex,
   withFsRetry,
   type JsonValue,
@@ -332,16 +333,6 @@ export class TapeWriter {
     this.recorded.push(event);
     return event;
   }
-}
-
-function isErrno(error: unknown, code: string): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    typeof error.code === 'string' &&
-    error.code === code
-  );
 }
 
 const REDACTED = '[redacted]';

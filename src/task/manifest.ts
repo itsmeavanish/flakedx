@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { ConfigurationError } from '../core/index.ts';
+import { ConfigurationError, isPlainObject } from '../core/index.ts';
 
 /** The Attribution values of contracts section 18, as `expected.attribution` may spell them. */
 export type Attribution =
@@ -371,10 +371,6 @@ function fieldError(manifestPath: string, field: string, expected: string, got: 
 function shown(value: unknown): string {
   const text = typeof value === 'string' ? JSON.stringify(value) : String(value);
   return text.length > 60 ? `${text.slice(0, 57)}...` : text;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 const WORKSPACE_TOOLS: readonly string[] = ['read_file', 'write_file', 'list_dir', 'delete_file'];

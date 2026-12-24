@@ -6,7 +6,8 @@ export { sha256Hex } from './hash.ts';
 export { newDiagnosisId, newSampleId, newToolCallId } from './ids.ts';
 export { createVirtualTime, systemServices } from './services.ts';
 export type { Clock, ManualClock, Services, Sleeper, VirtualTime } from './services.ts';
-export { withFsRetry } from './fs-retry.ts';
+export { isPlainObject } from './plain-object.ts';
+export { isErrno, withFsRetry } from './fs-retry.ts';
 export {
   ApparatusError,
   BudgetError,
