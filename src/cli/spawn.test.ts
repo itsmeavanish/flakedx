@@ -13,6 +13,7 @@ type T = import('node:test').TestContext;
 // over a local HTTP server, which is the live path's shape without the network.
 
 const BIN = path.resolve(import.meta.dirname, '../../bin/flakedx.ts');
+const SEEDED_TASK = path.resolve(import.meta.dirname, '../../tasks/flaky-verifier-a');
 
 interface Spawned {
   code: number | null;
@@ -136,6 +137,47 @@ test('the CLI collects k Runs through the Policy Model and exits 0', async (t) =
   const sampleLines = run.stdout.split('\n').filter((line) => line.startsWith('sample '));
   assert.equal(sampleLines.length, 2);
   for (const line of sampleLines) assert.match(line, /sample s-[0-9a-f]{12} \(run\): pass, requests 2/);
+});
+
+test('the CLI accepts --max-stage 1a on the seeded Task and writes the experiment record', async (t) => {
+  const outDir = makeOutDir(t);
+  // The CLI runs on the system's own rng, so the outcomes are whatever they
+  // are; what is pinned is the grammar, the artifacts and their shape. With
+  // the seeded Verifier failing correct work 30% of the time, k = 4 makes the
+  // mixed draw (and so stage 1a) the likely branch, about 3 runs in 4.
+  const run = await runCli(['diagnose', SEEDED_TASK, '--k', '4', '--max-stage', '1a', '--out', outDir]);
+
+  assert.equal(run.code, 0, `stderr: ${run.stderr}`);
+  const dir = path.join(outDir, fs.readdirSync(outDir)[0] as string);
+  const diagnosis = JSON.parse(fs.readFileSync(path.join(dir, 'diagnosis.json'), 'utf8')) as {
+    completeness: { reachedStage: string };
+    stage0: { passes: number; fails: number };
+    runs: Array<{ sampleId: string; outcome: string }>;
+    reverify: { flakyVerifier: boolean; unstableRuns: string[] };
+  };
+  const n = diagnosis.stage0.passes + diagnosis.stage0.fails;
+  assert.equal(n, 4);
+  const runIds = diagnosis.runs.map((entry) => entry.sampleId);
+  // A not-flaky draw stops at stage 0; a mixed or all-fail draw reaches 1a.
+  if (diagnosis.stage0.fails > 0) {
+    assert.equal(diagnosis.completeness.reachedStage, '1a');
+    const record = JSON.parse(
+      fs.readFileSync(path.join(dir, 'experiments', 'reverify.json'), 'utf8'),
+    ) as Array<{ sampleId: string; repeats: string[]; unstable: boolean }>;
+    assert.equal(record.length, 4);
+    assert.deepEqual(
+      record.map((entry) => entry.sampleId),
+      runIds,
+    );
+    for (const entry of record) assert.equal(entry.repeats.length, 5);
+    for (const sampleId of diagnosis.reverify.unstableRuns) {
+      assert.ok(runIds.includes(sampleId), 'unstable Runs are actual Runs');
+    }
+    assert.match(run.stdout, /stage 1a: the Verifier is (flaky|stable)/);
+  } else {
+    assert.equal(diagnosis.completeness.reachedStage, '0');
+    assert.equal(fs.existsSync(path.join(dir, 'experiments', 'reverify.json')), false);
+  }
 });
 
 test('three consecutive Voids abort the CLI with exit 2', async (t) => {
