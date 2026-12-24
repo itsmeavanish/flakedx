@@ -33,8 +33,8 @@ test('a stage this version does not implement exits 2 and creates nothing', asyn
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-cli-stage-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const { err, io } = fakeIo();
-  assert.equal(await runCli(['diagnose', 'somewhere', '--max-stage', '1b', '--out', dir], io), 2);
-  assert.match(err[0], /stage 1b is not implemented/);
+  assert.equal(await runCli(['diagnose', 'somewhere', '--max-stage', '2', '--out', dir], io), 2);
+  assert.match(err[0], /stage 2 is not implemented/);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 

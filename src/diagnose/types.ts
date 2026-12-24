@@ -5,9 +5,10 @@ import type { Outcome } from '../tape/index.ts';
 import type { Stage } from './state.ts';
 
 /**
- * The Diagnosis's shape (contracts section 18), as ticket 07 fills it: Stage 0
- * complete, every later field present but empty, and the Attribution decided
- * only where Stage 0 alone can decide it (not-flaky).
+ * The Diagnosis's shape (contracts section 18), as tickets 07, 09 and 10 fill
+ * it: Stage 0 complete, the findings of stages 1a and 1b where they ran, every
+ * later field present but empty, and the Attribution decided only where the
+ * stages that ran can decide it (not-flaky at Stage 0; the rest is ticket 12).
  */
 
 /** The command line's ask, recorded in `request.json` and echoed in the Diagnosis. */
@@ -20,6 +21,8 @@ export interface DiagnoseConfig {
   readonly model: string | null;
   /** The request cap, or null: no cap. */
   readonly maxRequests: number | null;
+  /** How many Scripted replays each failing Run gets (spec section H: 12). */
+  readonly scriptedReplays: number;
 }
 
 /** What Stage 0 gathered (contracts section 18), with its statistics. */
@@ -58,6 +61,21 @@ export interface DiagnosisRun {
   readonly steps: DiagnosisStep[];
 }
 
+/** One failing Run's Scripted replays as the Diagnosis carries them. */
+export interface DiagnosisReplaysEntry {
+  readonly parentSampleId: string;
+  /** How many of the Run's replays passed. */
+  readonly passes: number;
+  readonly anyPass: boolean;
+}
+
+/** Stage 1b's finding; null when the stage did not run (ticket 10's addition to section 18). */
+export interface DiagnosisReplays {
+  /** How many replays each failing Run got (`config.scriptedReplays`). */
+  readonly count: number;
+  readonly entries: readonly DiagnosisReplaysEntry[];
+}
+
 /** The Task's Attribution (contracts section 18); null until the evidence decides it. */
 export interface DiagnosisAttribution {
   readonly value: Attribution;
@@ -74,6 +92,7 @@ export interface Diagnosis {
   readonly completeness: { readonly complete: boolean; readonly reachedStage: Stage; readonly reason: string | null };
   readonly stage0: Stage0;
   readonly reverify: { readonly flakyVerifier: boolean; readonly unstableRuns: string[] };
+  readonly replays: DiagnosisReplays | null;
   readonly runs: DiagnosisRun[];
   readonly attribution: DiagnosisAttribution | null;
   readonly decidingSteps: [];

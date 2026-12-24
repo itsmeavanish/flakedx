@@ -13,8 +13,11 @@ import {
 } from '../core/index.ts';
 import { AGENT_PROFILE, runSample, type SampleResult } from '../agent/index.ts';
 import {
+  replayFailingRuns,
   reverifyRuns,
   REVERIFY_REPEATS,
+  type ReplayEntry,
+  type ReplaysResult,
   type ReverifyEntry,
   type ReverifyResult,
 } from '../experiments/index.ts';
@@ -22,13 +25,14 @@ import { createBudget, createProviderModel, PRESETS, type Budget } from '../prov
 import { REPORT_FILE, diagnosisToMarkdown } from '../report/index.ts';
 import { loadTask, type LoadedTask } from '../task/index.ts';
 import { readTape, type Outcome } from '../tape/index.ts';
-import { assembleDiagnosis, summarizeRun, type ReverifyFinding } from './assemble.ts';
+import { assembleDiagnosis, summarizeRun, type ReplaysFinding, type ReverifyFinding } from './assemble.ts';
 import { acquireLock } from './lock.ts';
 import { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
 import {
   buildStateFile,
   deriveState,
   samplesDir,
+  stageAtLeast,
   type DerivedState,
   type SampleSummary,
   type Stage,
@@ -50,6 +54,9 @@ import { FLAKEDX_VERSION, versionsCompatible } from './version.ts';
 /** Three consecutive Voids while collecting Runs is an apparatus failure. */
 const MAX_CONSECUTIVE_VOIDS = 3;
 
+/** The config's `scriptedReplays` default: twelve replays per failing Run (spec section H). */
+const SCRIPTED_REPLAYS_DEFAULT = 12;
+
 export interface DiagnoseOptions {
   /** The Task directory, as the command line named it. */
   readonly taskDir: string;
@@ -59,8 +66,10 @@ export interface DiagnoseOptions {
   readonly outDir?: string;
   /** How many valid Runs to collect; 10 when omitted. */
   readonly k?: number;
-  /** The last stage to run; only `0` is implemented. */
+  /** The last stage to run; `0`, `1a` or `1b` (`2` is not implemented). */
   readonly maxStage?: Stage;
+  /** How many Scripted replays each failing Run gets at stage 1b; 12 when omitted. */
+  readonly scriptedReplays?: number;
   /** The provider preset name, or null: the Task's own Policy Model. */
   readonly provider?: string | null;
   /** The model id within the provider, or null: the preset's default. */
@@ -102,9 +111,15 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     throw new ConfigurationError(`--k must be an integer of at least 1, got ${k}`);
   }
   const maxStage: Stage = options.maxStage ?? '0';
-  if (maxStage !== '0' && maxStage !== '1a') {
+  if (maxStage === '2') {
     throw new ApparatusError(
-      `stage ${maxStage} is not implemented in this version; only --max-stage 0 and --max-stage 1a exist`,
+      'stage 2 is not implemented in this version; only --max-stage 0, --max-stage 1a and --max-stage 1b exist',
+    );
+  }
+  const scriptedReplays = options.scriptedReplays ?? SCRIPTED_REPLAYS_DEFAULT;
+  if (!Number.isInteger(scriptedReplays) || scriptedReplays < 1) {
+    throw new ConfigurationError(
+      `scriptedReplays must be an integer of at least 1, got ${scriptedReplays}`,
     );
   }
   const provider = options.provider ?? null;
@@ -124,6 +139,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     provider,
     model,
     maxRequests: options.maxRequests ?? null,
+    scriptedReplays,
   };
 
   // The directory: resumed, or fresh under the out directory with an id drawn
@@ -171,7 +187,12 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
           `(${record.config.provider ?? 'policy'}${record.config.model === null ? '' : `/${record.config.model}`})`,
       );
     }
-    config = { ...config, k: record.config.k, maxStage: record.config.maxStage };
+    config = {
+      ...config,
+      k: record.config.k,
+      maxStage: record.config.maxStage,
+      scriptedReplays: record.config.scriptedReplays,
+    };
   }
 
   const lock = await acquireLock(services, diagnosisDir, { force: options.force === true });
@@ -239,7 +260,8 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         state = await deriveState(services, diagnosisDir);
         await writeDiagnosisFiles({
           services, diagnosisDir, task, config, state, runs: [], complete: false,
-          stoppedReason: 'stopped by a failure', reachedStage: '0', reverify: null, stage1a: 'pending',
+          stoppedReason: 'stopped by a failure', reachedStage: '0', reverify: null, replays: null,
+          stage1a: 'pending', stage1b: 'pending',
         });
         throw error;
       }
@@ -286,11 +308,12 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       (sample): sample is SampleSummary & { outcome: Outcome } => sample.outcome !== null,
     );
     const fails = valid.filter((sample) => sample.outcome === 'fail').length;
+    const failing = valid.filter((sample) => sample.outcome === 'fail');
 
     let reachedStage: Stage = '0';
     let reverify: ReverifyFinding | null = null;
     let stage1aStatus: StageStatus = 'pending';
-    if (stage0Complete && config.maxStage === '1a' && fails > 0) {
+    if (stage0Complete && stageAtLeast(config.maxStage, '1a') && fails > 0) {
       reachedStage = '1a';
       stage1aStatus = 'running';
       progress(`stage 1a: re-verifying ${valid.length} Runs' final workspaces (no model requests)`);
@@ -317,6 +340,51 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         await writeDiagnosisFiles({
           services, diagnosisDir, task, config, state, runs: partialRuns, complete: false,
           stoppedReason: 'stopped by a failure', reachedStage: '1a', reverify: null, stage1a: 'stopped',
+          replays: null, stage1b: 'pending',
+        });
+        throw error;
+      }
+    }
+
+    // ---- Stage 1b: the Scripted replay (spec section J) -------------------
+    // Unconditional after 1a: EVERY failing Run gets its replays whatever the
+    // re-verify outcome was — the spec's verdict table is what combines the
+    // two findings (ticket 12), not the stage's gating. Costs no Model
+    // requests, so the budget cannot stop it either.
+    let replays: ReplaysFinding | null = null;
+    let stage1bStatus: StageStatus = 'pending';
+    if (stage0Complete && stageAtLeast(config.maxStage, '1b') && fails > 0) {
+      reachedStage = '1b';
+      stage1bStatus = 'running';
+      progress(
+        `stage 1b: replaying the recorded Actions of ${fails} failing Run(s) ` +
+          `${config.scriptedReplays} times each (no model requests)`,
+      );
+      try {
+        const result = await runStage1b(services, diagnosisDir, task, config, failing, secrets, progress);
+        replays = {
+          count: config.scriptedReplays,
+          entries: result.entries.map((entry) => ({
+            parentSampleId: entry.parentSampleId,
+            passes: entry.samples.filter((sample) => sample.outcome === 'pass').length,
+            anyPass: entry.anyPass,
+          })),
+        };
+        stage1bStatus = 'done';
+        const canSucceed = result.entries.filter((entry) => entry.anyPass).length;
+        progress(
+          `stage 1b: the recorded Actions of ${canSucceed} of ${fails} failing Run(s) ` +
+            'passed when re-issued',
+        );
+      } catch (error) {
+        // An abort inside Stage 1b still leaves an honest, incomplete record
+        // that names the stage it died in.
+        state = await deriveState(services, diagnosisDir);
+        const partialRuns = await readRunSummaries(services, diagnosisDir, state);
+        await writeDiagnosisFiles({
+          services, diagnosisDir, task, config, state, runs: partialRuns, complete: false,
+          stoppedReason: 'stopped by a failure', reachedStage: '1b', reverify, replays: null,
+          stage1a: 'done', stage1b: 'stopped',
         });
         throw error;
       }
@@ -335,7 +403,9 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       stoppedReason: stopReason,
       reachedStage,
       reverify,
+      replays,
       stage1a: stage1aStatus,
+      stage1b: stage1bStatus,
     });
     if (!complete && (stopReason === 'budget' || stopReason === 'daily-limit')) {
       progress(
@@ -369,8 +439,12 @@ interface WriteDiagnosisInput {
   readonly reachedStage: Stage;
   /** Stage 1a's finding, or null when Stage 1a did not run. */
   readonly reverify: ReverifyFinding | null;
+  /** Stage 1b's finding, or null when Stage 1b did not run. */
+  readonly replays: ReplaysFinding | null;
   /** Stage 1a's status in `state.json`; `pending` when it never started. */
   readonly stage1a: StageStatus;
+  /** Stage 1b's status in `state.json`; `pending` when it never started. */
+  readonly stage1b: StageStatus;
 }
 
 /** Writes `diagnosis.json`, `report.md` and the state's final status. */
@@ -386,11 +460,12 @@ async function writeDiagnosisFiles(input: WriteDiagnosisInput): Promise<Diagnosi
     stoppedReason: input.stoppedReason,
     reachedStage: input.reachedStage,
     reverify: input.reverify,
+    replays: input.replays,
   });
   await writeJsonAtomic(
     services,
     path.join(diagnosisDir, 'state.json'),
-    buildStateFile(state, complete ? 'done' : 'stopped', input.stage1a),
+    buildStateFile(state, complete ? 'done' : 'stopped', input.stage1a, input.stage1b),
   );
   await writeJsonAtomic(services, path.join(diagnosisDir, 'diagnosis.json'), asJson(diagnosis));
   await writeTextAtomic(
@@ -439,6 +514,9 @@ async function readRecord(services: Services, diagnosisDir: string): Promise<Req
       provider: typeof config.provider === 'string' ? config.provider : null,
       model: typeof config.model === 'string' ? config.model : null,
       maxRequests: typeof config.maxRequests === 'number' ? config.maxRequests : null,
+      // A record from before stage 1b existed names no count; the default is
+      // what that Diagnosis was meaning to run.
+      scriptedReplays: typeof config.scriptedReplays === 'number' ? config.scriptedReplays : 12,
     },
   };
 }
@@ -518,6 +596,116 @@ function reverifyRecordJson(entries: readonly ReverifyEntry[]): JsonValue {
   }));
 }
 
+/** The Stage 1b experiment record's file (contracts section 17). */
+function replaysRecordFile(diagnosisDir: string): string {
+  return path.join(diagnosisDir, 'experiments', 'replays.json');
+}
+
+/**
+ * Runs Stage 1b, or reuses the record a previous process already wrote for
+ * exactly these failing Runs and this replay count: like Stage 1a, the record
+ * is the result, trusted once its shape checks out, and anything else makes
+ * the stage simply run again — it costs no requests.
+ */
+async function runStage1b(
+  services: Services,
+  diagnosisDir: string,
+  task: LoadedTask,
+  config: DiagnoseConfig,
+  failing: readonly (SampleSummary & { outcome: Outcome })[],
+  secrets: readonly string[],
+  progress: (line: string) => void,
+): Promise<ReplaysResult> {
+  const runIds = failing.map((sample) => sample.sampleId);
+  const existing = await readReplaysRecord(services, diagnosisDir);
+  if (
+    existing !== null &&
+    existing.length === runIds.length &&
+    existing.every(
+      (entry, index) =>
+        entry.parentSampleId === runIds[index] &&
+        entry.samples.length === config.scriptedReplays &&
+        entry.anyPass === entry.samples.some((sample) => sample.outcome === 'pass'),
+    )
+  ) {
+    progress('stage 1b: the experiment record on disk already covers these Runs; it is reused');
+    return { entries: existing };
+  }
+  const result = await replayFailingRuns({
+    task,
+    services,
+    runs: failing.map((sample) => ({ sampleId: sample.sampleId })),
+    samplesDir: samplesDir(diagnosisDir),
+    replaysDir: path.join(diagnosisDir, 'experiments', 'replays'),
+    replays: config.scriptedReplays,
+    secrets,
+  });
+  await writeJsonAtomic(services, replaysRecordFile(diagnosisDir), replaysRecordJson(result.entries));
+  return result;
+}
+
+/** The record as `experiments/replays.json` holds it (contracts section 17). */
+function replaysRecordJson(entries: readonly ReplayEntry[]): JsonValue {
+  return entries.map((entry) => ({
+    parentSampleId: entry.parentSampleId,
+    mode: entry.mode,
+    samples: entry.samples.map((sample) => ({ sampleId: sample.sampleId, outcome: sample.outcome })),
+    anyPass: entry.anyPass,
+  }));
+}
+
+/** Reads the record; null when it is absent, unparseable or not well-formed. */
+async function readReplaysRecord(
+  services: Services,
+  diagnosisDir: string,
+): Promise<readonly ReplayEntry[] | null> {
+  let value: JsonValue;
+  try {
+    value = await readJsonFile(replaysRecordFile(diagnosisDir), services);
+  } catch {
+    return null;
+  }
+  return checkedReplayEntries(value);
+}
+
+/** The record's shape, checked as strictly as the reverify record: exactly the
+ * four section-17 fields, flat mode, well-formed Samples, and `anyPass`
+ * agreeing with its own data. */
+function checkedReplayEntries(value: JsonValue): readonly ReplayEntry[] | null {
+  if (!Array.isArray(value)) return null;
+  const entries: ReplayEntry[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
+    const record = item as Record<string, unknown>;
+    if (Object.keys(record).length !== 4) return null;
+    if (
+      typeof record['parentSampleId'] !== 'string' ||
+      record['mode'] !== 'flat' ||
+      typeof record['anyPass'] !== 'boolean' ||
+      !Array.isArray(record['samples'])
+    ) {
+      return null;
+    }
+    const samples: { sampleId: string; outcome: Outcome }[] = [];
+    for (const sample of record['samples']) {
+      if (typeof sample !== 'object' || sample === null || Array.isArray(sample)) return null;
+      const entry = sample as Record<string, unknown>;
+      if (Object.keys(entry).length !== 2) return null;
+      if (typeof entry['sampleId'] !== 'string') return null;
+      if (entry['outcome'] !== 'pass' && entry['outcome'] !== 'fail') return null;
+      samples.push({ sampleId: entry['sampleId'], outcome: entry['outcome'] });
+    }
+    if (samples.some((sample) => sample.outcome === 'pass') !== record['anyPass']) return null;
+    entries.push({
+      parentSampleId: record['parentSampleId'],
+      mode: 'flat',
+      samples,
+      anyPass: record['anyPass'],
+    });
+  }
+  return entries;
+}
+
 /** Reads the record; null when it is absent, unparseable or not well-formed. */
 async function readReverifyRecord(
   services: Services,
@@ -587,12 +775,14 @@ export { acquireLock, LOCK_NAME, STALE_LOCK_MS } from './lock.ts';
 export type { AcquireLockOptions, LockHandle } from './lock.ts';
 export { assembleDiagnosis, summarizeRun } from './assemble.ts';
 export type { AssembleInput } from './assemble.ts';
-export { buildStateFile, deriveState, samplesDir, STAGES } from './state.ts';
+export { buildStateFile, deriveState, samplesDir, stageAtLeast, STAGES } from './state.ts';
 export type { DerivedState, SampleSummary, Stage, StageStatus } from './state.ts';
 export type {
   Diagnosis,
   DiagnosisAction,
   DiagnosisAttribution,
+  DiagnosisReplays,
+  DiagnosisReplaysEntry,
   DiagnosisRun,
   DiagnosisStep,
   DiagnoseConfig,

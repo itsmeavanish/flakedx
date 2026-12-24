@@ -16,6 +16,11 @@ export const STAGES = ['0', '1a', '1b', '2'] as const;
 /** A stage's name. */
 export type Stage = (typeof STAGES)[number];
 
+/** Whether `reached` is at least `wanted` in the procedure's order. */
+export function stageAtLeast(reached: Stage, wanted: Stage): boolean {
+  return STAGES.indexOf(reached) >= STAGES.indexOf(wanted);
+}
+
 /** A stage's status in `state.json`. */
 export type StageStatus = 'pending' | 'running' | 'done' | 'stopped';
 
@@ -148,14 +153,17 @@ function byFinishThenId(a: SampleSummary, b: SampleSummary): number {
 }
 
 /**
- * The `state.json` value: the stages' statuses and their Samples. Stage 1a
- * lists no Samples: its re-checks create none — the record that stage is
- * `experiments/reverify.json` — and the Runs it covered are Stage 0's.
+ * The `state.json` value: the stages' statuses and their Samples. Stages 1a
+ * and 1b list no Samples: their executions create none under `samples/` — the
+ * record of 1a is `experiments/reverify.json`, of 1b `experiments/replays.json`
+ * (whose replay Samples live beside it under `experiments/`) — and the Runs
+ * they covered are Stage 0's.
  */
 export function buildStateFile(
   state: DerivedState,
   stage0: StageStatus,
   stage1a: StageStatus = 'pending',
+  stage1b: StageStatus = 'pending',
 ): JsonValue {
   const stage0Samples: JsonValue[] = state.samples.map((sample) => sampleSummaryJson(sample));
   const stages: Record<string, JsonValue> = {};
@@ -165,7 +173,9 @@ export function buildStateFile(
         ? { status: stage0, samples: stage0Samples }
         : stage === '1a'
           ? { status: stage1a, samples: [] }
-          : { status: 'pending', samples: [] };
+          : stage === '1b'
+            ? { status: stage1b, samples: [] }
+            : { status: 'pending', samples: [] };
   }
   return { schemaVersion: 1, stages };
 }

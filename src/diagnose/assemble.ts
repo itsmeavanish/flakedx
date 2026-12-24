@@ -4,7 +4,7 @@ import type { DerivedState, Stage } from './state.ts';
 import type { Diagnosis, DiagnosisAction, DiagnosisRun, DiagnoseConfig, DiagnosisStep } from './types.ts';
 
 /**
- * The Stage 0 decision and the Stage 1a reading, as a pure function of
+ * The Stage 0 decision and the Stage 1a and 1b readings, as a pure function of
  * persisted results (spec section J): everything here is unit-tested without
  * running anything. The Attribution is decided only where the stages that ran
  * can decide it — f = 0 is not-flaky; everything else stays null with the
@@ -19,6 +19,18 @@ export interface ReverifyFinding {
   readonly unstableRuns: readonly string[];
   /** How many Runs were actually re-checked, five re-checks each. */
   readonly rechecked: number;
+}
+
+/** What Stage 1b found, or null when it did not run. */
+export interface ReplaysFinding {
+  /** How many replays each failing Run got. */
+  readonly count: number;
+  /** One entry per failing Run, in collection order. */
+  readonly entries: readonly {
+    readonly parentSampleId: string;
+    readonly passes: number;
+    readonly anyPass: boolean;
+  }[];
 }
 
 /** What assembling a Diagnosis needs, all of it already measured. */
@@ -37,6 +49,8 @@ export interface AssembleInput {
   readonly reachedStage: Stage;
   /** Stage 1a's finding, or null when Stage 1a did not run. */
   readonly reverify: ReverifyFinding | null;
+  /** Stage 1b's finding, or null when Stage 1b did not run. */
+  readonly replays: ReplaysFinding | null;
 }
 
 /** The Agent caveat every report carries (ADR-0002). */
@@ -67,16 +81,32 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
         ? `All ${n} Runs failed. A systematic failure is only pronounced after stages 1a and above, which this Diagnosis was not asked to run.`
         : `Flaky: ${fails} of ${n} Runs failed. Attribution is decided by stages 1a and above, which this Diagnosis was not asked to run.`,
     );
-  } else {
-    // Stage 1a ran: the stage-0 reading stands on its own, and the finding
-    // lives in the `reverify` field, which the report renders as Stage 1a's
-    // result. Only what the stage could not do stays a caveat. The per-Run
-    // verdict is ticket 12's.
+  } else if (input.replays !== null) {
+    // Stage 1b ran: the findings of both stages live in their fields for the
+    // report to render. What is still missing is the verdict, and that is
+    // stage 2's evidence plus the procedure's verdict table (ticket 12).
     caveats.push(
       fails === n
-        ? `All ${n} Runs failed. A systematic failure is only pronounced after stages 1b and above, which this version does not implement.`
+        ? `All ${n} Runs failed. A systematic failure is only pronounced after stage 2 and above, which this version does not implement.`
         : `Flaky: ${fails} of ${n} Runs failed.`,
     );
+  } else if (!input.complete && input.reachedStage === '1b') {
+    // Stage 1b began but did not complete: nothing it gathered is a finding.
+    caveats.push(
+      fails === n
+        ? `All ${n} Runs failed. A systematic failure is only pronounced after stages 1b and above, which began but did not complete.`
+        : `Flaky: ${fails} of ${n} Runs failed.`,
+    );
+  } else {
+    // Stage 1a ran and the ask stopped there (stage 1b exists as of ticket 10):
+    // the reading defers to 1b the way it deferred to 1a before it existed.
+    caveats.push(
+      fails === n
+        ? `All ${n} Runs failed. A systematic failure is only pronounced after stages 1b and above, which this Diagnosis was not asked to run.`
+        : `Flaky: ${fails} of ${n} Runs failed.`,
+    );
+  }
+  if (input.reverify !== null) {
     const skipped = n - input.reverify.rechecked;
     if (skipped > 0) {
       caveats.push(
@@ -114,6 +144,17 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
         : {
             flakyVerifier: input.reverify.flakyVerifier,
             unstableRuns: [...input.reverify.unstableRuns],
+          },
+    replays:
+      input.replays === null
+        ? null
+        : {
+            count: input.replays.count,
+            entries: input.replays.entries.map((entry) => ({
+              parentSampleId: entry.parentSampleId,
+              passes: entry.passes,
+              anyPass: entry.anyPass,
+            })),
           },
     runs: input.runs,
     attribution:
