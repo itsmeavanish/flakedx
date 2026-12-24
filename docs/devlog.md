@@ -81,3 +81,7 @@ the whole class of provider-shape bugs: the fixture now pins the real shape.
 Cost so far today: 5 of 100 requests (3 voided runs, 1 probe, and the rerun
 below).
 
+The rerun, after the fix: **the first live Run passed.** k=1, 2 requests,
+740 tokens, 6.8 s — gpt-oss-20b called `write_file`, the verifier confirmed
+`note.txt`, exit 0. Total spent today: 6 of 100.
+
