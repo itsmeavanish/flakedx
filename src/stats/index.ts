@@ -1,2 +1,8 @@
-export { ALPHA, CONFIDENCE_LEVEL, failureBound, rate } from './statistics.ts';
-export type { Rate } from './statistics.ts';
+export {
+  ALPHA,
+  CONFIDENCE_LEVEL,
+  detectionLimit,
+  failureBound,
+  rate,
+} from './statistics.ts';
+export type { DetectionLimit, Rate } from './statistics.ts';

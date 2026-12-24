@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ALPHA, CONFIDENCE_LEVEL, failureBound, rate } from './index.ts';
+import { ALPHA, CONFIDENCE_LEVEL, detectionLimit, failureBound, rate } from './index.ts';
 
 // Every expected literal below comes from an independent computation, never
 // from this module:
@@ -95,4 +95,28 @@ test('failureBound covers its whole domain', () => {
   assert.throws(() => failureBound(13, 12), RangeError);
   assert.throws(() => failureBound(0, 0), RangeError);
   assert.throws(() => failureBound(1.5, 12), RangeError);
+});
+
+test('detectionLimit(20) gives about 3.4% at 50% and 13.9% at 95%', () => {
+  const { at50, at95 } = detectionLimit(20);
+  assert.ok(Math.abs(at50 - 0.034) <= 0.002, `at50 was ${at50}`);
+  assert.ok(Math.abs(at95 - 0.139) <= 0.002, `at95 was ${at95}`);
+});
+
+test('detectionLimit matches the closed form for any trial count', () => {
+  // The rate with a q chance of staying unseen over t independent trials
+  // solves (1 - rate)^t = q, so rate = 1 - q^(1/t).
+  for (const trials of [1, 12, 40, 7, 100]) {
+    const { at50, at95 } = detectionLimit(trials);
+    assert.ok(Math.abs(at50 - (1 - 0.5 ** (1 / trials))) < 1e-15);
+    assert.ok(Math.abs(at95 - (1 - 0.05 ** (1 / trials))) < 1e-15);
+  }
+  // One trial: a coin is caught half the time, a 95% rate almost surely.
+  assert.deepEqual(detectionLimit(1), { at50: 0.5, at95: 0.95 });
+});
+
+test('detectionLimit rejects a trial count below one', () => {
+  assert.throws(() => detectionLimit(0), RangeError);
+  assert.throws(() => detectionLimit(-5), RangeError);
+  assert.throws(() => detectionLimit(2.5), RangeError);
 });

@@ -72,3 +72,27 @@ export function failureBound(failures: number, n: number): number {
   }
   return betaQuantile(1 - ALPHA, failures + 1, n - failures);
 }
+
+/**
+ * The Detection limit (CONTEXT.md): the misbehaviour rate with a given
+ * chance of at least one hit in `trials` independent trials — at50 for a
+ * 50% chance, at95 for a 95% chance. The rate whose probability of staying
+ * unseen over the trials is 0.5 or alpha, that is 1 - q^(1/trials).
+ */
+export function detectionLimit(trials: number): DetectionLimit {
+  requireCount('detectionLimit: trials', trials, 1);
+  return { at50: unseenRate(0.5, trials), at95: unseenRate(ALPHA, trials) };
+}
+
+/** The Detection limit shape; contracts section 18 embeds it beside `trials`. */
+export interface DetectionLimit {
+  /** The rate with a 50% chance of at least one hit in the trials. */
+  at50: number;
+  /** The rate with a 95% chance of at least one hit in the trials. */
+  at95: number;
+}
+
+/** 1 - q^(1/trials): the rate that stays unseen with probability q. */
+function unseenRate(q: number, trials: number): number {
+  return 1 - Math.exp(Math.log(q) / trials);
+}
