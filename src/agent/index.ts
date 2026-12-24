@@ -19,3 +19,5 @@ export { classifyResponse } from './decision.ts';
 export type { ResponsePlan } from './decision.ts';
 export { loadPolicyModel } from './policy.ts';
 export type { PolicyContext } from './policy.ts';
+export { tapeModel } from './tape-model.ts';
+export type { TapeBlobReader } from './tape-model.ts';
