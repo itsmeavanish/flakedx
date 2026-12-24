@@ -393,3 +393,100 @@ test('a finished Tape accepts no further events', async (t) => {
   const tape = await readTape(sampleDir, servicesOn(time));
   assert.equal(tape.events.length, 2);
 });
+
+/** A tape with three model responses and actions and observations around them. */
+async function threeStepTape(sampleDir: string, time: VirtualTime): Promise<void> {
+  const writer = await TapeWriter.open({ sampleDir, services: servicesOn(time), started });
+  await writer.append('model_request', { messages: 1 });
+  await writer.append('model_response', { decision: { text: 'first' } });
+  await writer.append('action', { id: 'c-00000001', name: 'read_file' });
+  await writer.append('observation', { toolCallId: 'c-00000001', text: 'one' });
+  await writer.append('model_request', { messages: 3 });
+  await writer.append('model_response', { decision: { text: 'second' } });
+  await writer.append('action', { id: 'c-00000002', name: 'run_tests' });
+  await writer.append('observation', { toolCallId: 'c-00000002', text: 'two' });
+  await writer.append('action', { id: 'c-00000003', name: 'read_file' });
+  await writer.append('observation', { toolCallId: 'c-00000003', text: 'three' });
+  await writer.append('model_response', { decision: { text: 'third' } });
+  await writer.append('action', { id: 'c-00000004', name: 'write_file' });
+  await writer.append('observation', { toolCallId: 'c-00000004', text: 'four' });
+  await writer.append('verifier', { exitCode: 0, outcome: 'pass' });
+  await writer.finish({
+    outcome: 'pass',
+    void: null,
+    incomplete: false,
+    requests: 3,
+    tokens: 900,
+  });
+}
+
+test('Steps are derived from the three model responses, with the right members', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  await threeStepTape(sampleDir, time);
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, true);
+  assert.equal(tape.events.length, 16); // started + 15 recorded events
+
+  assert.deepEqual(
+    tape.steps.map((step) => step.step),
+    [1, 2, 3],
+  );
+
+  // Step 1: first response, its action and observation, up to the second response
+  const [first, second, third] = tape.steps;
+  assert.deepEqual(
+    first.actions.map((event) => (event.data as { id: string }).id),
+    ['c-00000001'],
+  );
+  assert.deepEqual(
+    first.observations.map((event) => (event.data as { toolCallId: string }).toolCallId),
+    ['c-00000001'],
+  );
+  assert.deepEqual(
+    first.events.map((event) => event.seq),
+    [3, 4, 5, 6],
+  );
+
+  // Step 2: two actions with their observations
+  assert.deepEqual(
+    second.actions.map((event) => (event.data as { id: string }).id),
+    ['c-00000002', 'c-00000003'],
+  );
+  assert.deepEqual(
+    second.observations.map((event) => (event.data as { toolCallId: string }).toolCallId),
+    ['c-00000002', 'c-00000003'],
+  );
+  assert.deepEqual(
+    second.events.map((event) => event.seq),
+    [7, 8, 9, 10, 11],
+  );
+
+  // Step 3 runs to the end of the tape
+  assert.deepEqual(
+    third.actions.map((event) => (event.data as { id: string }).id),
+    ['c-00000004'],
+  );
+  assert.deepEqual(
+    third.observations.map((event) => (event.data as { toolCallId: string }).toolCallId),
+    ['c-00000004'],
+  );
+  assert.deepEqual(
+    third.events.map((event) => event.seq),
+    [12, 13, 14, 15, 16],
+  );
+  assert.equal(third.events[third.events.length - 1].kind, 'sample_finished');
+
+  // anything before the first model response belongs to no Step
+  const inSteps = new Set(tape.steps.flatMap((step) => step.events.map((event) => event.seq)));
+  assert.deepEqual([...inSteps].sort((a, b) => a - b), Array.from({ length: 14 }, (_, i) => i + 3));
+  assert.equal(tape.events[0].kind, 'sample_started');
+  assert.equal(tape.events[1].kind, 'model_request');
+
+  // the stored step field agrees with the derived boundaries
+  assert.deepEqual(
+    tape.events.map((event) => event.step),
+    [null, null, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3],
+  );
+});
