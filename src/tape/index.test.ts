@@ -215,3 +215,47 @@ test('a tampered prev caught even when the tamperer recomputes the hash', async 
   assert.equal(tape.firstBadEvent?.reason, 'prev-mismatch');
   assert.equal(tape.firstBadEvent?.seq, 3);
 });
+
+test('a final line without a newline is ignored and reported as a torn tail', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  await writtenTape(sampleDir, time);
+  const path = join(sampleDir, 'events.jsonl');
+  await writeFile(path, '{"seq":7,"prev"', { flag: 'a' }); // a crash mid-write
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, true);
+  assert.equal(tape.events.length, 6);
+  assert.equal(tape.tornTail?.line, 7);
+  assert.equal(tape.tornTail?.reason, 'missing-newline');
+});
+
+test('a final line that does not parse is ignored and reported as a torn tail', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  await writtenTape(sampleDir, time);
+  const path = join(sampleDir, 'events.jsonl');
+  await writeFile(path, 'not json at all\n', { flag: 'a' });
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, true);
+  assert.equal(tape.events.length, 6);
+  assert.equal(tape.tornTail?.line, 7);
+  assert.equal(tape.tornTail?.reason, 'unparseable');
+});
+
+test('an unparseable line that is not the final one breaks the chain', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  await writtenTape(sampleDir, time);
+  const path = join(sampleDir, 'events.jsonl');
+  const lines = (await readFile(path, 'utf8')).split('\n');
+  lines[2] = 'garbage';
+  await writeFile(path, lines.join('\n'));
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, false);
+  assert.equal(tape.firstBadEvent?.line, 3);
+  assert.equal(tape.firstBadEvent?.seq, null);
+  assert.equal(tape.firstBadEvent?.reason, 'unparseable');
+});
