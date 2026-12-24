@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRng, createVirtualTime, systemServices, type Services } from './index.ts';
+import {
+  createRng,
+  createVirtualTime,
+  systemServices,
+  type Services,
+} from './index.ts';
 
 test('createVirtualTime starts its clock at the start time and advances it by every sleep', async () => {
   const time = createVirtualTime(1_000);
@@ -21,7 +26,11 @@ test('createVirtualTime starts at the epoch by default and its clock can be adva
 
 test('a virtual clock and sleeper bundle into Services with a seeded Rng', async () => {
   const time = createVirtualTime();
-  const services: Services = { clock: time.clock, rng: createRng(9), sleeper: time.sleeper };
+  const services: Services = {
+    clock: time.clock,
+    rng: createRng(9),
+    sleeper: time.sleeper,
+  };
   const before = services.clock.now();
   await services.sleeper.sleep(10);
   assert.equal(services.clock.now(), before + 10);

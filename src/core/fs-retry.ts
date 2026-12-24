@@ -16,16 +16,17 @@ const TRANSIENT_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY']);
  * the injected sleeper: up to five attempts in all. Any other error, and the
  * last one after five, is rethrown unchanged for the caller to interpret.
  */
-export async function withFsRetry<T>(services: Services, operation: () => T | Promise<T>): Promise<T> {
-  let failedAttempts = 0;
-  for (;;) {
+export async function withFsRetry<T>(
+  services: Services,
+  operation: () => T | Promise<T>,
+): Promise<T> {
+  for (let failedAttempts = 0; ; failedAttempts += 1) {
     try {
       return await operation();
     } catch (error) {
-      const wait = DELAYS_MS[failedAttempts];
-      if (wait === undefined || !isTransient(error)) throw error;
-      failedAttempts += 1;
-      await services.sleeper.sleep(wait);
+      // Five attempts in all, so the fifth failure has no wait left after it.
+      if (failedAttempts === DELAYS_MS.length || !isTransient(error)) throw error;
+      await services.sleeper.sleep(DELAYS_MS[failedAttempts]);
     }
   }
 }

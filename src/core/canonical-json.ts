@@ -9,25 +9,23 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
-/** A JSON object. */
-export type JsonObject = { [key: string]: JsonValue };
-
 /**
  * The canonical form of a JSON value: keys in UTF-8 byte order, no whitespace.
  * Any value that is not JSON throws an `ApparatusError` naming its path.
  */
 export function canonicalJson(value: JsonValue): string {
   const out: string[] = [];
-  write(value, '$', out);
+  append(value, '$', out);
   return out.join('');
 }
 
-function write(value: JsonValue, path: string, out: string[]): void {
+/** Appends the canonical text of `value` to `out`. `path` locates it, and names it in an error. */
+function append(value: JsonValue, path: string, out: string[]): void {
   if (Array.isArray(value)) {
     out.push('[');
     value.forEach((item, index) => {
       if (index > 0) out.push(',');
-      write(item, `${path}[${index}]`, out);
+      append(item, `${path}[${index}]`, out);
     });
     out.push(']');
     return;
@@ -40,17 +38,17 @@ function write(value: JsonValue, path: string, out: string[]): void {
     entries.forEach((entry, index) => {
       if (index > 0) out.push(',');
       out.push(`${JSON.stringify(entry.key)}:`);
-      write(entry.item, `${path}.${entry.key}`, out);
+      append(entry.item, `${path}.${entry.key}`, out);
     });
     out.push('}');
     return;
   }
   if (typeof value === 'number' && !Number.isFinite(value)) {
-    throw notJson(`the non-finite number ${value}`, path);
+    throw notJsonError(`the non-finite number ${value}`, path);
   }
   // The type rules the next case out; a cast or a stray `undefined` can still bring one here.
   if (value !== null && !isScalar(value)) {
-    throw notJson(`a value of type ${typeof value}`, path);
+    throw notJsonError(`a value of type ${typeof value}`, path);
   }
   out.push(JSON.stringify(value));
 }
@@ -58,7 +56,7 @@ function write(value: JsonValue, path: string, out: string[]): void {
 const isScalar = (value: unknown): boolean =>
   typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean';
 
-const notJson = (what: string, path: string): ApparatusError =>
+const notJsonError = (what: string, path: string): ApparatusError =>
   new ApparatusError(`Canonical JSON cannot represent ${what}, found at ${path}`);
 
 /**

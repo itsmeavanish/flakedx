@@ -23,9 +23,13 @@ test('canonicalJson orders keys by UTF-8 bytes, not by UTF-16 code units', () =>
 });
 
 test("canonicalJson's key order is the order of the keys' UTF-8 bytes", () => {
-  const keys = ['', 'z', 'Z', '0', '~', '\u007f', 'é', '€', '\uE000', '\uFFFD', '\u{10000}', '\u{1F600}', '\u{10FFFF}'];
+  const keys = [
+    '', 'z', 'Z', '0', '~', '\u007f', 'é', '€', '\uE000', '\uFFFD', '\u{10000}', '\u{1F600}', '\u{10FFFF}',
+  ];
   // The oracle is the standard library's own UTF-8 encoder.
-  const byBytes = [...keys].sort((x, y) => Buffer.compare(Buffer.from(x, 'utf8'), Buffer.from(y, 'utf8')));
+  const byBytes = [...keys].sort((x, y) =>
+    Buffer.compare(Buffer.from(x, 'utf8'), Buffer.from(y, 'utf8')),
+  );
   const shuffled = Object.fromEntries([...keys].reverse().map((key) => [key, 0]));
   // Read the order from the text itself: a JavaScript object moves integer-like
   // keys such as "0" to the front, which would hide the order being tested.
@@ -66,34 +70,31 @@ test('canonicalJson writes primitives as JSON does', () => {
   assert.equal(canonicalJson({}), '{}');
 });
 
+/** True when `error` is the ApparatusError canonicalJson raises, and it names `path`. */
+const apparatusErrorAt =
+  (path: string) =>
+  (error: unknown): boolean =>
+    error instanceof ApparatusError &&
+    error.class === 'apparatus' &&
+    error.message.includes(path);
+
 test('canonicalJson rejects a non-finite number and names its path', () => {
-  assert.throws(
-    () => canonicalJson({ stage0: { rate: Number.NaN } }),
-    (error: unknown) =>
-      error instanceof ApparatusError &&
-      error.class === 'apparatus' &&
-      error.message.includes('$.stage0.rate'),
-  );
+  assert.throws(() => canonicalJson({ stage0: { rate: Number.NaN } }), apparatusErrorAt('$.stage0.rate'));
   assert.throws(
     () => canonicalJson({ a: [1, Number.POSITIVE_INFINITY] }),
-    (error: unknown) =>
-      error instanceof ApparatusError && error.message.includes('$.a[1]'),
+    apparatusErrorAt('$.a[1]'),
   );
-  assert.throws(
-    () => canonicalJson(-Number.POSITIVE_INFINITY),
-    (error: unknown) => error instanceof ApparatusError && error.message.includes('$'),
-  );
+  assert.throws(() => canonicalJson(-Number.POSITIVE_INFINITY), apparatusErrorAt('$'));
 });
 
 test('canonicalJson rejects a value that is not JSON at all', () => {
   assert.throws(
     () => canonicalJson({ count: undefined as unknown as number }),
-    (error: unknown) =>
-      error instanceof ApparatusError && error.message.includes('$.count'),
+    apparatusErrorAt('$.count'),
   );
+  assert.throws(() => canonicalJson({ big: 1n as unknown as number }), apparatusErrorAt('$.big'));
   assert.throws(
-    () => canonicalJson({ big: 1n as unknown as number }),
-    ApparatusError,
+    () => canonicalJson([undefined as unknown as null]),
+    apparatusErrorAt('$[0]'),
   );
-  assert.throws(() => canonicalJson([undefined as unknown as null]), ApparatusError);
 });

@@ -20,7 +20,10 @@ function scriptedRng(digits: number[]): Rng {
 }
 
 test('an identifier is its prefix plus the hex digits the Rng supplies', () => {
-  assert.equal(newSampleId(scriptedRng([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])), 's-0123456789ab');
+  assert.equal(
+    newSampleId(scriptedRng([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])),
+    's-0123456789ab',
+  );
   assert.equal(newDiagnosisId(scriptedRng([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4])), 'd-fedcba987654');
   assert.equal(newToolCallId(scriptedRng([10, 11, 12, 13, 14, 15, 0, 1])), 'c-abcdef01');
 });

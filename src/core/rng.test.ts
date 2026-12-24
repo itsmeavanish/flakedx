@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import * as fc from 'fast-check';
 import { createRng, cryptoRng, type Rng } from './index.ts';
 
+// Every literal below is the output of an independent reference: a line-by-line
+// transcription of PractRand's Raw::sfc32 (src/RNGs/sfc.cpp), seeded and forked
+// as contracts section 4 says. Nothing here recomputes them, so a change to the
+// generator cannot be hidden by changing the test the same way.
+
 const draws = (rng: Rng, count: number): number[] =>
   Array.from({ length: count }, () => rng.next());
 
@@ -39,10 +44,14 @@ test('int(maxExclusive) reproduces the reference sequences', () => {
 
 test('int(maxExclusive) stays an integer inside [0, maxExclusive) for every range', () => {
   fc.assert(
-    fc.property(fc.integer({ min: 1, max: 4294967296 }), fc.integer({ min: 0, max: 4294967295 }), (maxExclusive, seed) => {
-      const value = createRng(seed).int(maxExclusive);
-      return Number.isInteger(value) && value >= 0 && value < maxExclusive;
-    }),
+    fc.property(
+      fc.integer({ min: 1, max: 4294967296 }),
+      fc.integer({ min: 0, max: 4294967295 }),
+      (maxExclusive, seed) => {
+        const value = createRng(seed).int(maxExclusive);
+        return Number.isInteger(value) && value >= 0 && value < maxExclusive;
+      },
+    ),
   );
 });
 
@@ -67,7 +76,10 @@ test('createRng rejects a seed that is not an integer in [0, 2^32)', () => {
 
 // Reference output of the stream forked from seed 42 under the label "policy".
 const POLICY_STREAM = [
-  0.13862540246918797, 0.8348201506305486, 0.09963387693278491, 0.7411486913915724,
+  0.13862540246918797,
+  0.8348201506305486,
+  0.09963387693278491,
+  0.7411486913915724,
 ];
 
 test('fork(label) draws the reference stream for that seed and label', () => {
@@ -112,10 +124,16 @@ test('forking the same label again gives the same stream again', () => {
 
 test('a fork of a fork depends on both labels', () => {
   assert.deepEqual(draws(createRng(1).fork('sample').fork('3'), 4), [
-    0.71838872670196, 0.7912509019952267, 0.027600691420957446, 0.31404350278899074,
+    0.71838872670196,
+    0.7912509019952267,
+    0.027600691420957446,
+    0.31404350278899074,
   ]);
   assert.deepEqual(draws(createRng(1).fork('other').fork('3'), 4), [
-    0.9351782808080316, 0.9044258447829634, 0.19562111794948578, 0.9013014615047723,
+    0.9351782808080316,
+    0.9044258447829634,
+    0.19562111794948578,
+    0.9013014615047723,
   ]);
 });
 

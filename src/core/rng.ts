@@ -13,8 +13,10 @@ export interface Rng {
   fork(label: string): Rng;
 }
 
-const SIZE = 4294967296; // 2 ** 32
-const GOLDEN = 0x9e3779b9;
+/** 2 ** 32: every word of the generator is below it, and all arithmetic wraps at it. */
+const MODULUS = 4294967296;
+/** The fractional part of the golden ratio, as 32 bits; used once, to spread the seed. */
+const GOLDEN_RATIO = 0x9e3779b9;
 
 /** MurmurHash3's fmix32: a bijection on 32 bits that spreads nearby inputs apart. */
 function mix(x: number): number {
@@ -26,16 +28,17 @@ function mix(x: number): number {
 
 /** A deterministic `Rng`. `seed` is an integer in [0, 2^32). */
 export function createRng(seed: number): Rng {
-  if (!Number.isInteger(seed) || seed < 0 || seed >= SIZE) {
+  if (!Number.isInteger(seed) || seed < 0 || seed >= MODULUS) {
     throw new RangeError(`Rng seed must be an integer in [0, 2^32), not ${seed}`);
   }
 
   // sfc32 (Blackman and Vigna, 2021), stepped as PractRand's Raw::sfc32.
   let a = 0;
   let b = seed;
-  let c = mix(seed ^ GOLDEN);
+  let c = mix(seed ^ GOLDEN_RATIO);
   let counter = 1;
 
+  /** One raw 32-bit word: sfc32's step. */
   const word = (): number => {
     const t = (a + b + counter) >>> 0;
     counter = (counter + 1) >>> 0;
@@ -48,16 +51,16 @@ export function createRng(seed: number): Rng {
   for (let i = 0; i < 12; i++) word();
 
   return {
-    next: () => word() / SIZE,
+    next: () => word() / MODULUS,
     int: (maxExclusive: number): number => {
-      if (!Number.isInteger(maxExclusive) || maxExclusive < 1 || maxExclusive > SIZE) {
+      if (!Number.isInteger(maxExclusive) || maxExclusive < 1 || maxExclusive > MODULUS) {
         throw new RangeError(
           `maxExclusive must be an integer from 1 to 2^32, not ${maxExclusive}`,
         );
       }
       // Rejection sampling: the words below the last multiple of maxExclusive
       // map onto the range uniformly; the rest are discarded.
-      const limit = SIZE - (SIZE % maxExclusive);
+      const limit = MODULUS - (MODULUS % maxExclusive);
       for (;;) {
         const value = word();
         if (value < limit) return value % maxExclusive;
@@ -72,7 +75,7 @@ export function createRng(seed: number): Rng {
  * at the edge and passes the result down; tests pass `createRng(seed)`.
  */
 export function cryptoRng(): Rng {
-  return createRng(randomInt(0, SIZE));
+  return createRng(randomInt(0, MODULUS));
 }
 
 const FNV_OFFSET = 0x811c9dc5;
