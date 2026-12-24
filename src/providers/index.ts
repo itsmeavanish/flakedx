@@ -1,0 +1,9 @@
+/**
+ * The providers module's whole public surface (contracts sections 11 and 12):
+ * the OpenAI-compatible client, the presets, the limiter, the daily ledger and
+ * the budget. Imports come from `core` and, for types only, from `agent`.
+ */
+export { GROQ_PRESET, PRESETS } from './presets.ts';
+export type { ProviderPreset } from './presets.ts';
+export { buildRequestBody, estimateRequestTokens } from './body.ts';
+export type { JsonObject } from './body.ts';
