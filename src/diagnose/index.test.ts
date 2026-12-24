@@ -7,8 +7,8 @@ import { createServer, type Server } from 'node:http';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
 import { utcDate } from '../providers/index.ts';
 import { runDiagnose } from './index.ts';
-import { LOCK_NAME } from './lock.ts';
-import { FLAKEDX_VERSION } from './version.ts';
+import { LOCK_NAME } from './index.ts';
+import { FLAKEDX_VERSION } from './index.ts';
 
 type T = import('node:test').TestContext;
 

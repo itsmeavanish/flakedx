@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { assembleDiagnosis } from '../diagnose/assemble.ts';
 import type { DerivedState, SampleSummary } from '../diagnose/state.ts';
 import type { Diagnosis, DiagnosisRun } from '../diagnose/types.ts';
-import { diagnosisToMarkdown } from './markdown.ts';
+import { diagnosisToMarkdown } from './index.ts';
 
 // The Markdown report is generated from the JSON by a pure function
 // (contracts section 21): nothing here runs anything.

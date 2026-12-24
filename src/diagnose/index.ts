@@ -13,7 +13,7 @@ import {
 } from '../core/index.ts';
 import { AGENT_PROFILE, runSample, type SampleResult } from '../agent/index.ts';
 import { createBudget, createProviderModel, PRESETS, type Budget } from '../providers/index.ts';
-import { diagnosisToMarkdown } from '../report/index.ts';
+import { REPORT_FILE, diagnosisToMarkdown } from '../report/index.ts';
 import { loadTask, type LoadedTask } from '../task/index.ts';
 import { readTape } from '../tape/index.ts';
 import { assembleDiagnosis, summarizeRun } from './assemble.ts';
@@ -316,7 +316,7 @@ async function writeDiagnosisFiles(
   await writeJsonAtomic(services, path.join(diagnosisDir, 'diagnosis.json'), asJson(diagnosis));
   await writeTextAtomic(
     services,
-    path.join(diagnosisDir, 'report.md'),
+    path.join(diagnosisDir, REPORT_FILE),
     diagnosisToMarkdown(diagnosis),
   );
   return diagnosis;
@@ -390,5 +390,22 @@ function asJson(value: unknown): JsonValue {
   return value as JsonValue;
 }
 
-export { FLAKEDX_VERSION } from './version.ts';
-export { versionsCompatible } from './version.ts';
+// The module's whole surface: the orchestrator, the pieces tickets 09+ build
+// the later stages from, and the types they agree on.
+export { FLAKEDX_VERSION, versionsCompatible } from './version.ts';
+export { acquireLock, LOCK_NAME, STALE_LOCK_MS } from './lock.ts';
+export type { AcquireLockOptions, LockHandle } from './lock.ts';
+export { assembleDiagnosis, summarizeRun } from './assemble.ts';
+export type { AssembleInput } from './assemble.ts';
+export { buildStateFile, deriveState, samplesDir, STAGES } from './state.ts';
+export type { DerivedState, SampleSummary, Stage, StageStatus } from './state.ts';
+export type {
+  Diagnosis,
+  DiagnosisAction,
+  DiagnosisAttribution,
+  DiagnosisRun,
+  DiagnosisStep,
+  DiagnoseConfig,
+  Stage0,
+} from './types.ts';
+export { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';

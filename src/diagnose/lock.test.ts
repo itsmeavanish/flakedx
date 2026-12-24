@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ApparatusError, createRng, createVirtualTime, type Services } from '../core/index.ts';
-import { acquireLock, LOCK_NAME, STALE_LOCK_MS } from './lock.ts';
+import { acquireLock, LOCK_NAME, STALE_LOCK_MS } from './index.ts';
 
 type T = import('node:test').TestContext;
 

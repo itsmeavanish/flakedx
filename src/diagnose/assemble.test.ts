@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleDiagnosis } from './assemble.ts';
-import { summarizeRun } from './assemble.ts';
+import { assembleDiagnosis } from './index.ts';
+import { summarizeRun } from './index.ts';
 import { deriveSteps, type TapeEvent, type TapeReadResult } from '../tape/index.ts';
-import type { DerivedState, SampleSummary } from './state.ts';
-import type { DiagnosisRun } from './types.ts';
+import type { DerivedState, SampleSummary } from './index.ts';
+import type { DiagnosisRun } from './index.ts';
 
 // The procedure's Stage 0 decision is a pure function of persisted results
 // (spec section J): every table row is tested here without running anything.

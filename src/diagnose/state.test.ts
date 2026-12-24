@@ -7,7 +7,7 @@ import { createRng, createVirtualTime, newSampleId, type Services } from '../cor
 import { loadTask, type LoadedTask } from '../task/index.ts';
 import { runSample } from '../agent/index.ts';
 import type { ModelPort } from '../agent/index.ts';
-import { deriveState } from './state.ts';
+import { deriveState } from './index.ts';
 
 type T = import('node:test').TestContext;
 
