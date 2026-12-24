@@ -1,5 +1,4 @@
 import { test } from 'node:test';
-import assert from 'node:assert/strict';
 import * as fc from 'fast-check';
 import { detectionLimit, failureBound, rate } from './index.ts';
 
