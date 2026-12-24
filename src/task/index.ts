@@ -11,6 +11,7 @@ export type {
   TaskExpected,
   TaskManifest,
   TaskVerifier,
+  TaskVia,
   WorkspaceToolName,
 } from './manifest.ts';
 

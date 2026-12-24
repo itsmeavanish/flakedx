@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
-import { ApparatusError, type Services } from '../core/index.ts';
+import { ApparatusError, type Rng, type Services } from '../core/index.ts';
 import {
   restore,
   snapshotWithContents,
@@ -101,7 +101,7 @@ export async function reverifyRuns(options: ReverifyOptions): Promise<ReverifyRe
 async function reverifyRun(
   task: LoadedTask,
   services: Services,
-  seeds: ReturnType<Services['rng']['fork']>,
+  seeds: Rng,
   samplesDir: string,
   reverifyDir: string,
   run: ReverifyRun,

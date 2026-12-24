@@ -237,9 +237,10 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         }
         // A mid-collection abort still leaves an honest, incomplete record.
         state = await deriveState(services, diagnosisDir);
-        await writeDiagnosisFiles(
-          services, diagnosisDir, task, config, state, [], false, 'stopped by a failure', '0', null, 'pending',
-        );
+        await writeDiagnosisFiles({
+          services, diagnosisDir, task, config, state, runs: [], complete: false,
+          stoppedReason: 'stopped by a failure', reachedStage: '0', reverify: null, stage1a: 'pending',
+        });
         throw error;
       }
       // A Policy Model's calls are charged from its result (ticket 06): the
@@ -313,17 +314,17 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         // that names the stage it died in.
         state = await deriveState(services, diagnosisDir);
         const partialRuns = await readRunSummaries(services, diagnosisDir, state);
-        await writeDiagnosisFiles(
-          services, diagnosisDir, task, config, state, partialRuns, false, 'stopped by a failure',
-          '1a', null, 'stopped',
-        );
+        await writeDiagnosisFiles({
+          services, diagnosisDir, task, config, state, runs: partialRuns, complete: false,
+          stoppedReason: 'stopped by a failure', reachedStage: '1a', reverify: null, stage1a: 'stopped',
+        });
         throw error;
       }
     }
 
     const complete = stage0Complete;
     const runs = await readRunSummaries(services, diagnosisDir, state);
-    const diagnosis = await writeDiagnosisFiles(
+    const diagnosis = await writeDiagnosisFiles({
       services,
       diagnosisDir,
       task,
@@ -331,11 +332,11 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       state,
       runs,
       complete,
-      stopReason,
+      stoppedReason: stopReason,
       reachedStage,
       reverify,
-      stage1aStatus,
-    );
+      stage1a: stage1aStatus,
+    });
     if (!complete && (stopReason === 'budget' || stopReason === 'daily-limit')) {
       progress(
         `${stopReason === 'budget' ? 'request budget' : 'daily allowance'} exhausted at ` +
@@ -352,20 +353,29 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
   }
 }
 
+/** Everything writing the Diagnosis's three files needs, in one place. */
+interface WriteDiagnosisInput {
+  readonly services: Services;
+  readonly diagnosisDir: string;
+  readonly task: LoadedTask;
+  readonly config: DiagnoseConfig;
+  readonly state: DerivedState;
+  readonly runs: DiagnosisRun[];
+  /** Whether the stage the command asked for was reached. */
+  readonly complete: boolean;
+  /** Why it stopped, when it is not complete. */
+  readonly stoppedReason: string | null;
+  /** The last stage the procedure actually reached. */
+  readonly reachedStage: Stage;
+  /** Stage 1a's finding, or null when Stage 1a did not run. */
+  readonly reverify: ReverifyFinding | null;
+  /** Stage 1a's status in `state.json`; `pending` when it never started. */
+  readonly stage1a: StageStatus;
+}
+
 /** Writes `diagnosis.json`, `report.md` and the state's final status. */
-async function writeDiagnosisFiles(
-  services: Services,
-  diagnosisDir: string,
-  task: LoadedTask,
-  config: DiagnoseConfig,
-  state: DerivedState,
-  runs: DiagnosisRun[],
-  complete: boolean,
-  stoppedReason: string | null,
-  reachedStage: Stage,
-  reverify: ReverifyFinding | null,
-  stage1a: StageStatus,
-): Promise<Diagnosis> {
+async function writeDiagnosisFiles(input: WriteDiagnosisInput): Promise<Diagnosis> {
+  const { services, diagnosisDir, task, config, state, runs, complete } = input;
   const diagnosis = assembleDiagnosis({
     diagnosisId: path.basename(diagnosisDir),
     task: { id: task.manifest.id, title: task.manifest.title, hash: task.contentHash },
@@ -373,14 +383,14 @@ async function writeDiagnosisFiles(
     state,
     runs,
     complete,
-    stoppedReason,
-    reachedStage,
-    reverify,
+    stoppedReason: input.stoppedReason,
+    reachedStage: input.reachedStage,
+    reverify: input.reverify,
   });
   await writeJsonAtomic(
     services,
     path.join(diagnosisDir, 'state.json'),
-    buildStateFile(state, complete ? 'done' : 'stopped', stage1a),
+    buildStateFile(state, complete ? 'done' : 'stopped', input.stage1a),
   );
   await writeJsonAtomic(services, path.join(diagnosisDir, 'diagnosis.json'), asJson(diagnosis));
   await writeTextAtomic(
@@ -471,7 +481,10 @@ async function runStage1a(
   if (
     existing !== null &&
     existing.length === runIds.length &&
-    existing.every((entry, index) => entry.sampleId === runIds[index])
+    existing.every(
+      (entry, index) =>
+        entry.sampleId === runIds[index] && entry.originalOutcome === valid[index].outcome,
+    )
   ) {
     progress('stage 1a: the experiment record on disk already covers these Runs; it is reused');
     const unstableRuns = existing.filter((entry) => entry.unstable).map((entry) => entry.sampleId);
@@ -519,15 +532,16 @@ async function readReverifyRecord(
   return checkedReverifyEntries(value);
 }
 
-/** The record's shape, checked as strictly as the state is: the four fields,
- * outcomes in {pass, fail}, five repeats or none (a Run that could not be
- * re-checked), and `unstable` agreeing with its own data. */
+/** The record's shape, checked as strictly as the state is: exactly the four
+ * fields, outcomes in {pass, fail}, five repeats or none (a Run that could not
+ * be re-checked), and `unstable` agreeing with its own data. */
 function checkedReverifyEntries(value: JsonValue): readonly ReverifyEntry[] | null {
   if (!Array.isArray(value)) return null;
   const entries: ReverifyEntry[] = [];
   for (const item of value) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
     const record = item as Record<string, unknown>;
+    if (Object.keys(record).length !== 4) return null;
     if (
       typeof record['sampleId'] !== 'string' ||
       (record['originalOutcome'] !== 'pass' && record['originalOutcome'] !== 'fail') ||
