@@ -3,10 +3,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ConfigurationError, type Clock, type Rng, type Services } from '../core/index.ts';
 import type { JsonValue } from '../core/index.ts';
-import { childEnvironment } from './child-env.ts';
 import { planChild } from './child-plan.ts';
-import { runChild, type ChildResult } from './child.ts';
+import type { ChildResult } from './child.ts';
 import type { Tool, ToolResult } from './create.ts';
+import { launchChild, type ChildLaunch } from './launch.ts';
 import { byByteOrder } from './order.ts';
 
 /** `^[a-z][a-z0-9_]{0,39}$`, the shape of every tool name the Model can call. */
@@ -108,12 +108,9 @@ export function taskTool(
   definition: TaskToolDefinition,
   deps: {
     rng: Rng;
-    sandbox: string;
-    taskDir: string;
-    clockOffsetMs: number;
     services: Services;
     seeds: Rng;
-  },
+  } & ChildLaunch,
 ): Tool {
   const ctx: TaskToolContext = {
     sandboxPath: deps.sandbox,
@@ -127,18 +124,7 @@ export function taskTool(
         comspec: process.env['ComSpec'] ?? 'cmd.exe',
         context: `task tool "${definition.name}"`,
       });
-      const seed = deps.seeds.int(2 ** 32);
-      return runChild(deps.services, {
-        plan,
-        cwd: deps.sandbox,
-        env: childEnvironment(process.env, {
-          seed,
-          clockOffsetMs: deps.clockOffsetMs,
-          workspace: deps.sandbox,
-          taskDir: deps.taskDir,
-        }),
-        timeoutMs: options.timeoutMs,
-      });
+      return launchChild(deps, plan, options.timeoutMs);
     },
   };
   return {

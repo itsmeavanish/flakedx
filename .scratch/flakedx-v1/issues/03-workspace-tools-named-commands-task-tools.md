@@ -43,18 +43,21 @@ ToolResult     { text: string; isError: boolean }
 // For the Verifier (contracts section 7 applies to it too), the same pieces a
 // named command is made of are exported:
 planChild(argv: readonly string[], options: PlanOptions): ChildPlan
+launchChild(launch: ChildLaunch, plan: ChildPlan, timeoutMs: number): Promise<ChildResult>
+//   ChildLaunch = { services, seeds, sandbox, taskDir, clockOffsetMs }.
+//   launchChild draws one fresh seed from `seeds` and runs the child under the
+//   whole contract: cwd the sandbox, allowlisted env plus FLAKEDX_*.
+runChild(services, { plan, cwd, env, timeoutMs }): Promise<ChildResult>   // the layer under launchChild
 childEnvironment(parentEnv, { seed, clockOffsetMs, workspace, taskDir }): Record<string, string>
-runChild(services, { plan, cwd, env, timeoutMs }): Promise<ChildResult>
 childObservation(result: ChildResult): string
 isChildError(result: ChildResult): boolean
 buildCommandLine(argv: readonly string[]): string   // the pure, unit-tested quoting
 capForModel(text): string; capChildOutput(text): string   // 4000 / 16000 caps
-loadTaskTools(taskDir, relative): Promise<TaskToolDefinition[]>   // used by createTools
 // Types also exported: ChildPlan, PlanOptions, ChildResult, RunChildOptions,
-// TaskToolDefinition, TaskToolContext, plus everything above.
+// ChildLaunch, TaskToolDefinition, TaskToolContext, plus everything above.
 ```
 
-A Verifier run is: `planChild(manifest.verifier.argv, ...)`, then `runChild(services, { plan, cwd: sandbox, env: childEnvironment(process.env, { seed, ... }), timeoutMs: manifest.verifier.timeoutMs })`, drawing the seed from the Sample's own fork — the same way `tools` draws one per invocation. Exit code zero is a pass; a timeout is a fail with reason `verifier_timeout`; a start failure is the `ConfigurationError` the taxonomy already assigns it.
+A Verifier run is: `planChild(manifest.verifier.argv, ...)` at Task load, then `launchChild({ services, seeds: <the Sample's own fork>, sandbox, taskDir, clockOffsetMs }, plan, manifest.verifier.timeoutMs)`. Exit code zero is a pass; a timeout is a fail with reason `verifier_timeout`; a start failure is the `ConfigurationError` the taxonomy already assigns it.
 
 ## Comments — contract additions needed
 

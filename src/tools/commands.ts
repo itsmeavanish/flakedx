@@ -1,21 +1,14 @@
-import { ConfigurationError, type Rng, type Services } from '../core/index.ts';
+import { ConfigurationError } from '../core/index.ts';
 import type { TaskCommand } from '../task/index.ts';
-import { childEnvironment } from './child-env.ts';
 import type { ChildPlan } from './child-plan.ts';
+import { launchChild, type ChildLaunch } from './launch.ts';
 import { childObservation, isChildError } from './observation.ts';
-import { runChild } from './child.ts';
 import type { Tool, ToolResult } from './create.ts';
 
 /** What a named command needs beyond its manifest entry. */
-export interface NamedCommandDeps {
+export interface NamedCommandDeps extends ChildLaunch {
   /** Resolved at manifest load, so a missing program fails before any Sample. */
   readonly plan: ChildPlan;
-  readonly sandbox: string;
-  readonly taskDir: string;
-  readonly clockOffsetMs: number;
-  readonly services: Services;
-  /** The one stream every child seed is drawn from, one fresh draw per invocation. */
-  readonly seeds: Rng;
 }
 
 /**
@@ -37,18 +30,8 @@ export function namedCommandTool(command: TaskCommand, deps: NamedCommandDeps): 
       if (Object.keys(args).length > 0) {
         return { text: `${command.name} takes no arguments`, isError: true };
       }
-      const seed = deps.seeds.int(2 ** 32);
-      const env = childEnvironment(process.env, {
-        seed,
-        clockOffsetMs: deps.clockOffsetMs,
-        workspace: deps.sandbox,
-        taskDir: deps.taskDir,
-      });
       try {
-        const result = await runChild(
-          deps.services,
-          { plan: deps.plan, cwd: deps.sandbox, env, timeoutMs: command.timeoutMs },
-        );
+        const result = await launchChild(deps, deps.plan, command.timeoutMs);
         return { text: childObservation(result), isError: isChildError(result) };
       } catch (cause) {
         // A start failure the load-time resolution could not see: honest, but
