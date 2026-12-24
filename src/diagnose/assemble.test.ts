@@ -1,0 +1,196 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { assembleDiagnosis } from './assemble.ts';
+import { summarizeRun } from './assemble.ts';
+import { deriveSteps, type TapeEvent, type TapeReadResult } from '../tape/index.ts';
+import type { DerivedState, SampleSummary } from './state.ts';
+import type { DiagnosisRun } from './types.ts';
+
+// The procedure's Stage 0 decision is a pure function of persisted results
+// (spec section J): every table row is tested here without running anything.
+
+const TASK = { id: 'fixture-task', title: 'Fixture task', hash: 'a'.repeat(64) };
+
+function summary(sampleId: string, outcome: 'pass' | 'fail' | null, voidReason: string | null): SampleSummary {
+  return {
+    sampleId,
+    kind: 'run',
+    outcome,
+    void: voidReason,
+    incomplete: false,
+    requests: 4,
+    tokens: 60,
+    durationMs: 100,
+    finishedAtMs: 0,
+  };
+}
+
+function stateOf(samples: SampleSummary[], spent = { requests: 0, tokens: 0 }): DerivedState {
+  return { samples, discarded: [], spent };
+}
+
+function configOf(k: number): import('./types.ts').DiagnoseConfig {
+  return { k, maxStage: '0', provider: null, model: null, maxRequests: null };
+}
+
+const RUN: DiagnosisRun = { sampleId: 's-run000000001', outcome: 'pass', verdict: null, steps: [] };
+
+test('f = 0: not-flaky, with the exact failure bound and the detection limit beside it', () => {
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'pass', null), summary('s-v', null, 'length')];
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000001',
+    task: TASK,
+    config: configOf(2),
+    state: stateOf(samples, { requests: 13, tokens: 195 }),
+    runs: [RUN, { ...RUN, sampleId: 's-b' }],
+    complete: true,
+    stoppedReason: null,
+  });
+
+  assert.equal(diagnosis.schemaVersion, 1);
+  assert.equal(diagnosis.completeness.complete, true);
+  assert.equal(diagnosis.completeness.reachedStage, '0');
+  assert.equal(diagnosis.completeness.reason, null);
+  assert.deepEqual(diagnosis.stage0, {
+    k: 2,
+    passes: 2,
+    fails: 0,
+    voids: 1,
+    rate: { proportion: 1, lower: 0.3423802271436074, upper: 1 },
+    failureBound: 0.7763932022500211,
+  });
+  assert.equal(diagnosis.attribution?.value, 'not-flaky');
+  assert.deepEqual(diagnosis.attribution?.counts, { 'environment-direct': 0, 'environment-indirect': 0, model: 0 });
+  assert.deepEqual(diagnosis.detectionLimit?.trials, 2);
+  assert.deepEqual(diagnosis.tapes, ['s-a', 's-b', 's-v']);
+  assert.deepEqual(diagnosis.cost, { requests: 13, tokens: 195, durationMs: 300 });
+  // The reference Agent caveat is always there; no flaky wording when f = 0.
+  assert.equal(diagnosis.caveats.some((caveat) => caveat.includes('Flaky')), false);
+  assert.equal(
+    diagnosis.caveats.includes("Results describe FlakeDx's reference Agent (profile a1), not any other agent."),
+    true,
+  );
+});
+
+test('0 < f < n: the Attribution stays null and the caveat says flaky, exactly', () => {
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000002',
+    task: TASK,
+    config: configOf(3),
+    state: stateOf([summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'pass', null)]),
+    runs: [],
+    complete: true,
+    stoppedReason: null,
+  });
+
+  assert.equal(diagnosis.attribution, null);
+  assert.equal(
+    diagnosis.caveats.includes('Flaky: 1 of 3 Runs failed. Attribution is decided by stages 1a and above, which this version does not implement.'),
+    true,
+  );
+  assert.equal(diagnosis.stage0.failureBound, 0.8646496378284161); // failureBound(1, 3)
+  assert.equal(diagnosis.stage0.rate?.proportion, 2 / 3);
+});
+
+test('f = n: every Run failed; systematic is not pronounced at Stage 0', () => {
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000003',
+    task: TASK,
+    config: configOf(2),
+    state: stateOf([summary('s-a', 'fail', null), summary('s-b', 'fail', null)]),
+    runs: [],
+    complete: true,
+    stoppedReason: null,
+  });
+
+  assert.equal(diagnosis.attribution, null);
+  assert.equal(
+    diagnosis.caveats.includes('All 2 Runs failed. A systematic failure is only pronounced after stages 1a and above, which this version does not implement.'),
+    true,
+  );
+  assert.equal(diagnosis.stage0.rate?.lower, 0);
+  assert.equal(diagnosis.stage0.failureBound, 1);
+});
+
+test('an incomplete Diagnosis keeps its numbers and names why it stopped', () => {
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000004',
+    task: TASK,
+    config: configOf(3),
+    state: stateOf([summary('s-a', 'pass', null)], { requests: 4, tokens: 60 }),
+    runs: [],
+    complete: false,
+    stoppedReason: 'budget',
+  });
+
+  assert.equal(diagnosis.completeness.complete, false);
+  assert.equal(diagnosis.completeness.reachedStage, '0');
+  assert.equal(diagnosis.completeness.reason, 'budget');
+  assert.equal(diagnosis.caveats.includes('Incomplete: the request budget ran out before Stage 0 could finish.'), true);
+  assert.equal(diagnosis.stage0.k, 3);
+  assert.equal(diagnosis.stage0.passes, 1);
+});
+
+test('a budget Void is not a replaced Void, and with no Run at all no rate is invented', () => {
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000005',
+    task: TASK,
+    config: configOf(2),
+    state: stateOf([summary('s-x', null, 'budget')], { requests: 1, tokens: 0 }),
+    runs: [],
+    complete: false,
+    stoppedReason: 'budget',
+  });
+
+  assert.equal(diagnosis.stage0.voids, 0);
+  assert.equal(diagnosis.stage0.rate, null);
+  assert.equal(diagnosis.stage0.failureBound, null);
+  assert.equal(diagnosis.detectionLimit, null);
+  assert.equal(diagnosis.attribution, null);
+  assert.equal(
+    diagnosis.caveats.includes('No valid Run completed, so no pass rate or bound is computed.'),
+    true,
+  );
+});
+
+// ---- summarizeRun: a Run's Steps, from its Tape -------------------------
+
+function event(seq: number, kind: TapeEvent['kind'], data: unknown, step: number | null = null): TapeEvent {
+  return { seq, prev: 'genesis', hash: `h${seq}`, t: seq, step, kind, data: data as never };
+}
+
+function readOf(events: TapeEvent[], readBlob: (hash: string) => Promise<string> = async () => ''): TapeReadResult {
+  return { ok: true, events, steps: deriveSteps(events), tornTail: null, firstBadEvent: null, readBlob };
+}
+
+test('summarizeRun derives Steps with per-tool occurrences and resolved blob references', async () => {
+  const read = readOf(
+    [
+      event(1, 'sample_started', { sampleId: 's-run000000001', kind: 'run', outcome: null }),
+      event(2, 'model_response', {}, 1),
+      event(3, 'action', { toolCallId: 'c-1', name: 'read_file', args: { path: 'a.txt' } }, 1),
+      event(4, 'observation', { toolCallId: 'c-1', name: 'read_file', content: 'first', isError: false }, 1),
+      event(5, 'model_response', {}, 2),
+      event(6, 'action', { toolCallId: 'c-2', name: 'read_file', args: { path: { blob: 'b-args', bytes: 5 } } }, 2),
+      event(7, 'observation', { toolCallId: 'c-2', name: 'read_file', content: { blob: 'b-obs', bytes: 6 }, isError: false }, 2),
+      event(8, 'model_response', {}, 3),
+      event(9, 'action', { toolCallId: 'c-3', name: 'run_tests', args: {} }, 3),
+      event(10, 'observation', { toolCallId: 'c-3', name: 'run_tests', content: 'exit 1', isError: true }, 3),
+      event(11, 'sample_finished', { outcome: 'fail', void: null }, 3),
+    ],
+    async (hash) => (hash === 'b-args' ? 'b.txt' : 'second'),
+  );
+
+  const run = await summarizeRun(read);
+  assert.equal(run.sampleId, 's-run000000001');
+  assert.equal(run.outcome, 'fail');
+  assert.equal(run.verdict, null);
+  assert.equal(run.steps.length, 3);
+  assert.deepEqual(run.steps[0].actions, [{ name: 'read_file', args: { path: 'a.txt' }, occurrence: 1 }]);
+  assert.deepEqual(run.steps[0].observations, ['first']);
+  assert.equal(run.steps[0].isError, false);
+  // The second call of the same tool is occurrence 2, whatever its Step.
+  assert.deepEqual(run.steps[1].actions, [{ name: 'read_file', args: { path: 'b.txt' }, occurrence: 2 }]);
+  assert.deepEqual(run.steps[1].observations, ['second']);
+  assert.equal(run.steps[2].isError, true);
+});
