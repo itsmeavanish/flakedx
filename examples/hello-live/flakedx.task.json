@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "hello-live",
+  "title": "Hello live: the smallest live task",
+  "instruction": "Create a file named note.txt in the workspace whose content is exactly the word hello (a trailing newline is fine). Use the write_file tool. Then reply with a short summary and no tool calls.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 4,
+  "workspaceTools": ["read_file", "write_file", "list_dir"],
+  "commands": [],
+  "verifier": { "argv": ["node", "check.mjs"], "timeoutMs": 30000 },
+  "drawSeed": 20261225
+}

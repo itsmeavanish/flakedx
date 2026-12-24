@@ -48,6 +48,55 @@ test('a 200 with tool calls is a usable decision carrying the provider message v
   assert.equal(response.stopReason, 'tool_calls');
 });
 
+test('a 200 whose message omits content entirely (Groq gpt-oss tool calls) is a usable decision', () => {
+  // Real body observed live on 2026-12-25: gpt-oss-20b answers a tool call
+  // with no `content` key at all (OpenAI always sends null) and a `reasoning`
+  // field. A missing content is null; the missing key must not void the Sample.
+  const body = JSON.stringify({
+    id: 'chatcmpl-94692296',
+    object: 'chat.completion',
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: 'assistant',
+          reasoning: 'User wants to create note.txt.',
+          tool_calls: [
+            {
+              id: 'fc_94f98019',
+              type: 'function',
+              function: { name: 'write_file', arguments: '{"content":"hello","path":"note.txt"}' },
+            },
+          ],
+        },
+        logprobs: null,
+        finish_reason: 'tool_calls',
+      },
+    ],
+    usage: {
+      queue_time: 0.047,
+      prompt_tokens: 149,
+      prompt_time: 0.007,
+      completion_tokens: 49,
+      total_tokens: 198,
+      completion_tokens_details: { reasoning_tokens: 21 },
+    },
+    system_fingerprint: 'fp_c5a89987dc',
+    x_groq: { id: 'req_01mamsap5yeafbzfb55yerzhpy', seed: 517367372 },
+    service_tier: 'on_demand',
+  });
+  const parsed = parseResponse(200, {}, body);
+  assert.equal(parsed.kind, 'ok');
+  if (parsed.kind !== 'ok') return;
+  assert.deepEqual(parsed.response.decision, {
+    text: null,
+    actions: [{ id: 'fc_94f98019', name: 'write_file', args: { content: 'hello', path: 'note.txt' } }],
+    malformed: null,
+  });
+  assert.deepEqual(parsed.response.usage, { inputTokens: 149, outputTokens: 49 });
+  assert.equal(parsed.response.stopReason, 'tool_calls');
+});
+
 test('a 200 with plain text and finish_reason stop maps to a final answer', () => {
   const body = JSON.stringify({
     choices: [
