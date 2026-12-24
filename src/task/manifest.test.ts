@@ -11,8 +11,16 @@ const services = (): Services => {
   return { clock: time.clock, rng: createRng(1), sleeper: time.sleeper };
 };
 
+/** The manifest fixture, typed so field mutations in the table below typecheck. */
+type ManifestFixture = {
+  [key: string]: unknown;
+  commands: Array<Record<string, unknown>>;
+  verifier: Record<string, unknown>;
+  expected: { attribution: string; decidingStep: unknown; [key: string]: unknown };
+};
+
 /** A manifest in which every optional field is present and valid. */
-function fullManifest(): Record<string, unknown> {
+function fullManifest(): ManifestFixture {
   return {
     schemaVersion: 1,
     id: 'flaky-verifier-a',
@@ -90,9 +98,9 @@ test('optional fields default: ignore [], retryable false, no tools, no expected
   delete manifest.ignore;
   delete manifest.taskTools;
   delete manifest.volatileFields;
-  delete manifest.expected;
+  delete (manifest as { expected?: unknown }).expected;
   delete manifest.policy;
-  delete manifest.commands[0].retryable;
+  delete (manifest.commands[0] as { retryable?: unknown }).retryable;
   const dir = makeTaskDir(t, fullTaskFiles(manifest));
 
   const task = await loadTask(dir, services());
@@ -130,7 +138,7 @@ test('a missing manifest, unparseable JSON and a non-object each name the file',
 /** Runs loadTask on a full manifest with one mutation and asserts the rejection. */
 async function assertRejected(
   t: import('node:test').TestContext,
-  mutate: (manifest: Record<string, unknown>) => void,
+  mutate: (manifest: ManifestFixture) => void,
   expected: RegExp,
 ): Promise<void> {
   const manifest = fullManifest();
@@ -145,7 +153,7 @@ async function assertRejected(
 }
 
 test('validation errors name the field and the file', async (t) => {
-  const cases: Array<[string, (m: Record<string, unknown>) => void, RegExp]> = [
+  const cases: Array<[string, (m: ManifestFixture) => void, RegExp]> = [
     ['missing id', (m) => delete m.id, /"id"/],
     ['unknown top-level field', (m) => (m.surprise = 1), /"surprise"/],
     ['wrong schemaVersion', (m) => (m.schemaVersion = 2), /"schemaVersion"/],

@@ -90,7 +90,8 @@ test('the hash changes when a non-ignored file changes, moves or appears', async
   );
   assert.notEqual(changed.contentHash, before.contentHash);
 
-  const { 'workspace/app.js': _app, ...withoutApp } = baseFiles();
+  const withoutApp = baseFiles();
+  delete withoutApp['workspace/app.js'];
   const moved = await loadTask(
     makeTaskDir(t, { ...withoutApp, 'workspace/app2.js': APP_CONTENT }),
     services(),

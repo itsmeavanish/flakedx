@@ -154,7 +154,7 @@ function verifier(manifestPath: string, value: Record<string, unknown>): TaskVer
 
 function drawSeed(manifestPath: string, value: Record<string, unknown>): number {
   const seed = requireField(manifestPath, value, 'drawSeed');
-  if (!Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32) {
+  if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32) {
     throw fieldError(manifestPath, 'drawSeed', 'an integer in [0, 2^32)', shown(seed));
   }
   return seed;
@@ -239,7 +239,7 @@ function integerAtLeast(
   field = key,
 ): number {
   const number = requireField(manifestPath, value, key, field);
-  if (!Number.isInteger(number) || number < minimum) {
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < minimum) {
     throw fieldError(manifestPath, field, `an integer >= ${minimum}`, shown(number));
   }
   return number;
