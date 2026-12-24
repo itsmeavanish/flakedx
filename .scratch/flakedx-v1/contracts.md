@@ -87,7 +87,7 @@ The generator behind `createRng` is sfc32 (Blackman and Vigna, 2021) with the st
 The filesystem retry helper is `withFsRetry(services, operation)`.
 
 - It runs `operation`, which may be synchronous or asynchronous, up to five times.
-- After a failure whose `code` is `EBUSY`, `EPERM` or `ENOTEMPTY` (the three forms a Windows sharing violation and a directory that is still being deleted take), it sleeps through `services.sleeper` for 25, 50, 100 then 200 ms and tries again.
+- After a failure whose `code` is `EBUSY`, `EPERM` or `ENOTEMPTY` (the three forms a Windows sharing violation and a directory that is still being deleted take), it sleeps through `services.sleeper` for 100, 200, 400 then 800 ms and tries again: about 1.5 s in all, because a copy that fails costs a Void and a Void costs a Model request to replace.
 - After the fifth failure it rethrows the last error unchanged; the caller decides what it means (section 12: retry, then Void).
 - Any other error is rethrown at once, without sleeping.
 
