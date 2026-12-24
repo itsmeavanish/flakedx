@@ -1,6 +1,8 @@
 import { ConfigurationError, type Services } from '../core/index.ts';
 import type { JsonValue } from '../core/index.ts';
 import type { LoadedTask } from '../task/index.ts';
+import { planChild } from './child-plan.ts';
+import { namedCommandTool } from './commands.ts';
 import { workspaceTool } from './workspace.ts';
 
 /** A tool as the Model sees it (contracts section 9). */
@@ -45,7 +47,7 @@ export interface CreateToolsOptions {
  * replays draw the same seeds in the same order.
  */
 export async function createTools(options: CreateToolsOptions): Promise<Tool[]> {
-  const { task, sandbox, services } = options;
+  const { task, sandbox, services, clockOffsetMs } = options;
   const manifest = task.manifest;
   const tools: Tool[] = [];
   const origins = new Map<string, string>();
@@ -59,8 +61,26 @@ export async function createTools(options: CreateToolsOptions): Promise<Tool[]> 
     tools.push(tool);
   };
 
+  // One stream for every child seed the Sample draws, forked under a label no
+  // tool or command can share (their names allow no "-"), so replays reproduce
+  // the same seeds in the same order whatever the agent's own draws do.
+  const seeds = services.rng.fork('flakedx-child-seeds');
+
   for (const name of manifest.workspaceTools) {
     add(workspaceTool(name, sandbox, services), 'the "workspaceTools" list');
+  }
+  for (const command of manifest.commands) {
+    const plan = planChild(command.argv, {
+      sandbox,
+      pathEnv: process.env['PATH'] ?? '',
+      platform: process.platform,
+      comspec: process.env['ComSpec'] ?? 'cmd.exe',
+      context: `command "${command.name}"`,
+    });
+    add(
+      namedCommandTool(command, { plan, sandbox, taskDir: task.dir, clockOffsetMs, services, seeds }),
+      `the command "${command.name}"`,
+    );
   }
   return tools;
 }
