@@ -2,7 +2,7 @@
 // no knowledge of experiments and no early-stopping rule — only the numbers
 // FlakeDx prints about certainty. Confidence is 95% throughout, defined once
 // here and printed once in each report.
-import { inverseErrorFunction } from './numerics.ts';
+import { betaQuantile, inverseErrorFunction } from './numerics.ts';
 
 /** One minus the confidence level. Every interval and bound derives from it. */
 export const ALPHA = 0.05;
@@ -49,4 +49,26 @@ function requireCount(name: string, value: number, minimum: number): void {
   if (!Number.isInteger(value) || value < minimum) {
     throw new RangeError(`${name} must be an integer of at least ${minimum}, got ${value}`);
   }
+}
+
+/**
+ * The one-sided exact (Clopper-Pearson) upper bound on the failure
+ * probability at CONFIDENCE_LEVEL: the largest failure rate p such that
+ * failures or fewer failures in n trials still has probability alpha. It is
+ * the 1 - alpha quantile of Beta(failures + 1, n - failures), solved through
+ * the regularised incomplete beta function. The only bound function in the
+ * codebase; every bound in every report comes from here.
+ */
+export function failureBound(failures: number, n: number): number {
+  requireCount('failureBound: failures', failures, 0);
+  requireCount('failureBound: n', n, 1);
+  if (failures > n) {
+    throw new RangeError(
+      `failureBound: failures must not exceed n, got failures ${failures} and n ${n}`,
+    );
+  }
+  if (failures === n) {
+    return 1;
+  }
+  return betaQuantile(1 - ALPHA, failures + 1, n - failures);
 }

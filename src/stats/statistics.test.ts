@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ALPHA, CONFIDENCE_LEVEL, rate } from './index.ts';
+import { ALPHA, CONFIDENCE_LEVEL, failureBound, rate } from './index.ts';
 
 // Every expected literal below comes from an independent computation, never
 // from this module:
@@ -49,4 +49,50 @@ test('rate rejects counts out of range or not integers', () => {
   assert.throws(() => rate(0, 0), RangeError);
   assert.throws(() => rate(2.5, 10), RangeError);
   assert.throws(() => rate(Number.NaN, 10), RangeError);
+});
+
+// P(X <= k) for X ~ Binomial(n, p), summed straight from the pmf. This is
+// the independent method: it shares no code with the incomplete beta route
+// the module takes.
+function binomialCdfAtMost(k: number, n: number, p: number): number {
+  let term = (1 - p) ** n;
+  let sum = term;
+  for (let i = 1; i <= k; i += 1) {
+    term *= ((n - i + 1) / i) * (p / (1 - p));
+    sum += term;
+  }
+  return sum;
+}
+
+test('failureBound(0, n) equals the closed form 1 - alpha^(1/n)', () => {
+  // With zero failures the exact one-sided bound solves (1 - p)^n = alpha.
+  assert.ok(Math.abs(failureBound(0, 12) - (1 - 0.05 ** (1 / 12))) < 1e-12);
+  assert.ok(Math.abs(failureBound(0, 8) - (1 - 0.05 ** (1 / 8))) < 1e-12);
+  // The values the ticket publishes, with its tolerance.
+  assert.ok(Math.abs(failureBound(0, 12) - 0.221) <= 0.002);
+  assert.ok(Math.abs(failureBound(0, 8) - 0.312) <= 0.002);
+});
+
+test('failureBound(3, 12) is the exact upper bound the binomial verifies', () => {
+  const bound = failureBound(3, 12);
+  // Independent reference: bisection on a BigInt-scaled, directly summed
+  // binomial CDF. (The ticket's printed 0.5403 contradicts its own
+  // verification method; see the ticket's comments section.)
+  assert.ok(Math.abs(bound - 0.5273266036) < 1e-8, `bound was ${bound}`);
+  // The ticket's own check: at the bound, P(X <= 3) is exactly alpha, so a
+  // misbehaviour rate this high leaves a 95% chance of at least one hit.
+  assert.ok(
+    Math.abs(binomialCdfAtMost(3, 12, bound) - ALPHA) < 1e-9,
+    `P(X <= 3) was ${binomialCdfAtMost(3, 12, bound)}`,
+  );
+});
+
+test('failureBound covers its whole domain', () => {
+  assert.equal(failureBound(12, 12), 1);
+  assert.equal(failureBound(1, 1), 1);
+  assert.ok(failureBound(0, 1) > 0.94 && failureBound(0, 1) < 0.96);
+  assert.throws(() => failureBound(-1, 12), RangeError);
+  assert.throws(() => failureBound(13, 12), RangeError);
+  assert.throws(() => failureBound(0, 0), RangeError);
+  assert.throws(() => failureBound(1.5, 12), RangeError);
 });
