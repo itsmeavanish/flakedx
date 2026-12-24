@@ -16,7 +16,7 @@ import { createBudget, createProviderModel, PRESETS, type Budget } from '../prov
 import { REPORT_FILE, diagnosisToMarkdown } from '../report/index.ts';
 import { loadTask, type LoadedTask } from '../task/index.ts';
 import { readTape } from '../tape/index.ts';
-import { assembleDiagnosis, summarizeRun } from './assemble.ts';
+import { assembleDiagnosis, summarizeRun, type ReverifyFinding } from './assemble.ts';
 import { acquireLock } from './lock.ts';
 import { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
 import { buildStateFile, deriveState, samplesDir, type DerivedState, type Stage } from './state.ts';
@@ -223,7 +223,9 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         }
         // A mid-collection abort still leaves an honest, incomplete record.
         state = await deriveState(services, diagnosisDir);
-        await writeDiagnosisFiles(services, diagnosisDir, task, config, state, [], false, 'stopped by a failure');
+        await writeDiagnosisFiles(
+          services, diagnosisDir, task, config, state, [], false, 'stopped by a failure', '0', null,
+        );
         throw error;
       }
       // A Policy Model's calls are charged from its result (ticket 06): the
@@ -271,6 +273,8 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       runs,
       complete,
       stopReason,
+      '0',
+      null,
     );
     if (!complete && (stopReason === 'budget' || stopReason === 'daily-limit')) {
       progress(
@@ -298,6 +302,8 @@ async function writeDiagnosisFiles(
   runs: DiagnosisRun[],
   complete: boolean,
   stoppedReason: string | null,
+  reachedStage: Stage,
+  reverify: ReverifyFinding | null,
 ): Promise<Diagnosis> {
   const diagnosis = assembleDiagnosis({
     diagnosisId: path.basename(diagnosisDir),
@@ -307,6 +313,8 @@ async function writeDiagnosisFiles(
     runs,
     complete,
     stoppedReason,
+    reachedStage,
+    reverify,
   });
   await writeJsonAtomic(
     services,

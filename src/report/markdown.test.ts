@@ -33,6 +33,8 @@ function diagnosisOf(samples: SampleSummary[], runs: DiagnosisRun[] = [], comple
     runs,
     complete,
     stoppedReason: complete ? null : 'budget',
+    reachedStage: '0',
+    reverify: null,
   });
 }
 
