@@ -7,3 +7,5 @@ export { GROQ_PRESET, PRESETS } from './presets.ts';
 export type { ProviderPreset } from './presets.ts';
 export { buildRequestBody, estimateRequestTokens } from './body.ts';
 export type { JsonObject } from './body.ts';
+export { parseResponse } from './parse.ts';
+export type { ParsedResponse } from './parse.ts';
