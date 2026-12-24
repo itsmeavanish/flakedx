@@ -11,6 +11,7 @@ import {
   createRng,
   createVirtualTime,
   DailyLimitError,
+  RateLimitError,
   TransportError,
   type Services,
 } from '../core/index.ts';
@@ -147,6 +148,7 @@ interface Overrides {
   listeners?: ProviderListeners;
   timeoutMs?: number;
   retryBackoffMs?: readonly number[];
+  singleAttempt?: boolean;
 }
 
 /**
@@ -201,6 +203,7 @@ async function makeHarness(
     listeners: overrides.listeners,
     timeoutMs: overrides.timeoutMs,
     retryBackoffMs: overrides.retryBackoffMs,
+    ...(overrides.singleAttempt !== undefined ? { singleAttempt: overrides.singleAttempt } : {}),
   });
   return { model, sleeps: services.sleeps, services, requests: local.requests, ledgerPath };
 }
@@ -522,4 +525,23 @@ test('a missing API key is a configuration error before any request', async () =
     }),
     ConfigurationError,
   );
+});
+
+test('singleAttempt makes at most one wire request, whatever comes back', async (t) => {
+  // The smoke script's guarantee: one real request is its whole budget, so
+  // neither a 429 nor a 5xx may be retried.
+  const throttled = await makeHarness(
+    t,
+    (_req, res) => respond(res, 429, '{"error":{"message":"slow down"}}', { 'retry-after': '1' }),
+    { preset: FAST_PRESET, singleAttempt: true },
+  );
+  await assert.rejects(throttled.model.complete(REQUEST), RateLimitError);
+  assert.equal(throttled.requests.length, 1);
+
+  const broken = await makeHarness(t, (_req, res) => respond(res, 500, 'boom'), {
+    preset: FAST_PRESET,
+    singleAttempt: true,
+  });
+  await assert.rejects(broken.model.complete(REQUEST), TransportError);
+  assert.equal(broken.requests.length, 1);
 });

@@ -101,6 +101,13 @@ export interface ProviderModelOptions {
    * socket attempts would take seconds: the policy is asserted, not endured.
    */
   readonly retryBackoffMs?: readonly number[];
+  /**
+   * Make at most one wire attempt: a 429 or a transport failure escapes at
+   * once instead of being waited out or retried. The smoke script's guarantee
+   * — its one request is its whole budget — not for a Diagnosis, whose
+   * bounded patience is the taxonomy's own policy.
+   */
+  readonly singleAttempt?: boolean;
 }
 
 /** How often the timeout watch looks at the injected clock. */
@@ -219,7 +226,7 @@ export async function createProviderModel(options: ProviderModelOptions): Promis
         }
         if (error instanceof RateLimitError) {
           rateWaits += 1;
-          if (rateWaits > MAX_RATE_WAITS) {
+          if (options.singleAttempt === true || rateWaits > MAX_RATE_WAITS) {
             budget?.charge(1, 0);
             throw error;
           }
@@ -229,7 +236,7 @@ export async function createProviderModel(options: ProviderModelOptions): Promis
         }
         // TransportError: network, timeout, 408 or 5xx.
         transportAttempts += 1;
-        if (transportAttempts >= MAX_TRANSPORT_ATTEMPTS) {
+        if (options.singleAttempt === true || transportAttempts >= MAX_TRANSPORT_ATTEMPTS) {
           budget?.charge(1, 0);
           throw error;
         }
