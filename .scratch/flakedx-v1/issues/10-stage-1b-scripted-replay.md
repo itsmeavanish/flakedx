@@ -4,13 +4,41 @@
 
 **Blocked by:** 09 — Stage 1a: Verifier replay, proven on the Flaky Verifier task
 
-**Status:** ready-for-agent
+**Status:** done (branch `ticket/10-stage-1b-scripted-replay`)
 
-- [ ] A Scripted replay re-issues exactly the recorded Actions in order and makes no Model call
-- [ ] Each replay uses a fresh sandbox and a fresh draw seed; its Tape has kind `scripted-replay` and names its parent Run
-- [ ] Twelve replays run per failing Run; the count is overridable so tests run fast
-- [ ] The experiment record has the shape in `contracts.md` section 17, including `anyPass`
-- [ ] When no replay passes, the report prints the exact bound on the replay pass rate (about 22% after twelve)
-- [ ] The seeded Task `intermittent-tool-a` loads cleanly: a named command that errors about 30% of the time using only the child contract's seed, a Verifier that requires what that command produces, and a Policy Model that gives up when the command errors
-- [ ] In that Task a failing Run's Actions are sufficient to pass; a fixed-seed diagnosis shows passing replays
-- [ ] On a deterministic Task no replay passes and the bound is printed
+- [x] A Scripted replay re-issues exactly the recorded Actions in order and makes no Model call
+- [x] Each replay uses a fresh sandbox and a fresh draw seed; its Tape has kind `scripted-replay` and names its parent Run
+- [x] Twelve replays run per failing Run; the count is overridable so tests run fast
+- [x] The experiment record has the shape in `contracts.md` section 17, including `anyPass`
+- [x] When no replay passes, the report prints the exact bound on the replay pass rate (about 22% after twelve)
+- [x] The seeded Task `intermittent-tool-a` loads cleanly: a named command that errors about 30% of the time using only the child contract's seed, a Verifier that requires what that command produces, and a Policy Model that gives up when the command errors
+- [x] In that Task a failing Run's Actions are sufficient to pass; a fixed-seed diagnosis shows passing replays
+- [x] On a deterministic Task no replay passes and the bound is printed
+
+## Comments — contract additions needed
+
+Add to contracts section 23 as the as-built additions of this ticket:
+
+1. **A `replays` field in the Diagnosis (section 18's shape, extended).** Section 18 names no home for Stage 1b's finding, yet the report is generated purely from the Diagnosis JSON. The Diagnosis now carries
+   `replays: { count, entries: [{ parentSampleId, passes, anyPass }] } | null`
+   — `count` is `config.scriptedReplays`, the entries are one per failing Run in collection order, and `null` means the stage did not run (or began and did not complete). Tickets 11-12 read it for the verdict table: "the Run is verifier-unstable, **or any of its replays passed** → Environment (direct)".
+2. **`config.scriptedReplays` (section 17's `request.json` config, extended).** The recorded config gains `scriptedReplays: number` (default 12, the spec's twelve). It is an option of `runDiagnose`, not a CLI flag — section 20's grammar is unchanged; the flag exists so tests (and only tests) shrink the count. On resume the recorded value wins (like `k`), and the replays record is trusted only when every entry holds exactly that many samples, so a stale-count record simply re-runs (the stage is free).
+3. **Replay Samples are full Tapes under `experiments/`, unlike Stage 1a's record-only re-checks (section 13's `scripted-replay` kind, now used).** Ticket 09 left this for ticket 10 to re-decide: with real Actions in play the replay earns a Tape. Each replay is a Sample of kind `scripted-replay` whose directory is `experiments/replays/<parentSampleId>/<n>/` — `events.jsonl` and `blobs/` beside its kept sandbox at `fdx/<sampleId>`, the same layout a Run's directory has — so `samples/` stays Stage 0's alone and `deriveState` never lists a replay as a Run. `sample_started` records the parent, the replay's own draw seed, `modelIdentity: "none/scripted-replay"` (there is no Model; the field says so rather than lying), and the events are `snapshot`/`action`/`observation`/`verifier` only: **no `model_request` or `model_response` event ever appears**, `sample_finished` carries `requests: 0`, and because `cost` is Tape-derived under `samples/`, Stage 1b adds exactly zero requests to the Diagnosis (asserted in tests).
+4. **The replays' seed pools (section 4's forks, named).** Draw seeds come from the Diagnosis's rng forked under `'flakedx-replay-seeds'`, drawn per replay in collection order with the pinned order `runSample` established (Sample id first, then the draw seed). Within one replay the Environment runs on `createRng(drawSeed)` exactly as a Run does, so the command's child seeds (the `FLAKEDX_SEED` luck) fork from `'flakedx-child-seeds'` and the Verifier's from `'flakedx-verifier-seeds'` — reproducible from the replay's draw seed alone, and the Verifier's seed never moves with the number of Actions re-issued.
+5. **`--max-stage` default stays `0`** (ticket 07's deferral of section 20's `2` continues): 1b exists, 2 does not; the default becomes 2 when it does. The refusal message now names all three implemented stages. A resume keeps the RECORDED maxStage (ticket 09's rule, unchanged).
+6. **Wording this ticket re-decides, for tickets 11-12 to quote.** With Stage 1a run and the ask stopping there, the all-fail caveat reads `All N Runs failed. A systematic failure is only pronounced after stages 1b and above, which this Diagnosis was not asked to run.` (ticket 09's version said "this version does not implement" — no longer true). With Stage 1b run it reads `… after stage 2 and above, which this version does not implement.`; when 1b began but died: `… after stages 1b and above, which began but did not complete.` The Markdown stage-1b section prints, per failing Run, `N of M replays passed — the Run's Actions can succeed; the Environment decided its Outcome.` or `0 of M replays passed — the Actions fail on their own; the replay pass rate is at most 0.2209 (95%, one-sided).` (exact `failureBound(0, M)`).
+
+## Deviations
+
+- **Stage ordering: the orchestrator runs Stage 1b unconditionally after 1a whenever failing Runs exist, regardless of the re-verify outcome.** The briefing's parenthetical ("none are verifier-unstable") is NOT how the orchestrator gates, and per its own CAREFUL note that is deliberate: spec section J's stage-1b row says "for each failing Run", and the combination of a verifier-unstable Run with passing replays is exactly what the verdict table's first row absorbs (both roads lead to Environment (direct), decided in ticket 12). A test pins this: on `flaky-verifier-a` at `--max-stage 1b`, the verifier-unstable failing Run still gets its twelve-minus-configured replays.
+- **The "deterministic environment" criterion is proven on a deterministic-Verifier Task, not on `flaky-verifier-a`.** The ticket's parenthetical names `flaky-verifier-a`, but that Task's Verifier is the seeded flakiness itself and the Verifier runs for real in every replay with a fresh seed — so its failing Runs' replays mostly PASS (which the spec's verdict table expects and the test in the previous deviation shows). The criterion's substance — no replay can change the Outcome, all fail, the bound prints — is pinned on a Task whose policy writes the wrong word on a fixed draw and whose Verifier judges deterministically (`src/diagnose/index.test.ts`, "a Task with a deterministic environment"), and end-to-end at the default twelve through the CLI (`src/cli/spawn.test.ts`).
+- `cost.requests` for a policy-driven Diagnosis includes Stage 0's policy calls only; replays are free, and a test asserts the exact count (12 for k = 6) after Stage 1b ran.
+- The `ReplaysFinding`/`DiagnosisReplays` `passes` count is derived in the orchestrator from the record, not stored in the record itself (the record keeps section 17's exact four fields).
+
+## As-built interface (for tickets 11 and 12)
+
+- `experiments` (this ticket's addition):
+  `replayFailingRuns(options): Promise<ReplaysResult>`; constants `SCRIPTED_REPLAYS = 12`, `REPLAY_SEED_LABEL = 'flakedx-replay-seeds'`. Types: `ReplayOptions { task, services, runs: [{ sampleId }], samplesDir, replaysDir, replays?, secrets? }`, `ReplayEntry { parentSampleId, mode: 'flat', samples: [{ sampleId, outcome }], anyPass }`, `ReplaysResult { entries }`, `ReplayRun`, `ReplaySample`. Paced mode (ticket 20) extends the `mode` field; record `"flat"` for now.
+- `diagnose`: `DiagnoseOptions` gains `scriptedReplays?: number`; `DiagnoseConfig` gains `scriptedReplays: number` (in `request.json`); `Diagnosis` gains `replays: { count, entries } | null`; `state.ts` exports `stageAtLeast(reached, wanted)` and `buildStateFile(state, stage0, stage1a?, stage1b?)`; `state.json`'s stage `1b` entry lists no Samples (the record is `experiments/replays.json`; replay Tapes live under `experiments/replays/`). The stage's resume rule: the record is reused when it parses, carries exactly the four section-17 fields, covers exactly the current failing Run ids in order with exactly `scriptedReplays` samples each, and `anyPass` agrees with its own samples.
+- Ticket 12 consumes, per failing Run: `reverify.unstableRuns` (stage 1a) and `replays.entries[].anyPass` (stage 1b) for the verdict table's first row; the Markdown already prints the Environment-decided sentence verbatim. Ticket 11's canonical form does not touch this stage.
+- The seeded Task `tasks/intermittent-tool-a/` is committed: manifest with `expected { attribution: environment-direct, decidingStep { tool: build_report, occurrence: 1 }, via: replay }`, `drawSeed` 20261225, `maxSteps` 2, no workspace tools, one command `build_report` (`node build_report.mjs`), a deterministic Verifier (`node verify.mjs`) requiring exactly `report.txt` = `quarterly revenue: 42 units`, and a policy that builds once and ends (failure summary on error, never a retry). Fixed-seed facts for tests: with services seed 1, k = 6 draws outcomes pass/fail/pass/pass/pass/fail; with `scriptedReplays: 3` the two failing Runs' replays draw [pass, pass, pass] and [pass, pass, fail].
