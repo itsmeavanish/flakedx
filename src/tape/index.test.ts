@@ -259,3 +259,55 @@ test('an unparseable line that is not the final one breaks the chain', async (t)
   assert.equal(tape.firstBadEvent?.seq, null);
   assert.equal(tape.firstBadEvent?.reason, 'unparseable');
 });
+
+test('a payload over 64 KiB becomes a content-addressed blob that round-trips', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  const big = `start ${'x'.repeat(70_000)} end`;
+  const writer = await TapeWriter.open({ sampleDir, services: servicesOn(time), started });
+  await writer.append('observation', { toolCallId: 'c-00000001', text: big });
+
+  const log = await readFile(join(sampleDir, 'events.jsonl'), 'utf8');
+  assert.ok(!log.includes('xxxx'), 'the oversized payload is not inline');
+  const event = JSON.parse(log.trimEnd().split('\n')[1]) as {
+    data: { text: { blob: string; bytes: number } };
+  };
+  assert.equal(event.data.text.bytes, Buffer.byteLength(big));
+  const blobHash = event.data.text.blob;
+  assert.equal(blobHash, sha256Hex(big));
+  assert.equal(await readFile(join(sampleDir, 'blobs', blobHash), 'utf8'), big);
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, true); // the chain covers the reference, not the bytes
+  assert.equal(await tape.readBlob(blobHash), big);
+});
+
+test('a payload nested deep and one of exactly 64 KiB stay inline', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  const exactly = 'y'.repeat(65_536);
+  const heavy = 'z'.repeat(65_537);
+  const writer = await TapeWriter.open({ sampleDir, services: servicesOn(time), started });
+  await writer.append('observation', {
+    toolCallId: 'c-00000001',
+    parts: [{ text: exactly }, [heavy]],
+  });
+
+  const log = await readFile(join(sampleDir, 'events.jsonl'), 'utf8');
+  assert.ok(log.includes(exactly), 'a 64 KiB payload is inline');
+  assert.ok(!log.includes(heavy.slice(0, 100)), 'a nested over-size payload is extracted');
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, true);
+  const parts = (tape.events[1].data as { parts: [{ text: string }, [{ blob: string }]] }).parts;
+  assert.equal(parts[0].text, exactly);
+  const blobHash = parts[1][0].blob;
+  assert.equal(await tape.readBlob(blobHash), heavy);
+});
+
+test('readBlob refuses a name that is not a hash', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  await writtenTape(sampleDir, time);
+  const tape = await readTape(sampleDir, servicesOn(time));
+  await assert.rejects(tape.readBlob('../../events.jsonl'), /not a blob hash/);
+});

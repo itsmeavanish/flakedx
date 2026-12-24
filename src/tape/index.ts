@@ -1,5 +1,6 @@
-import { mkdir, open, readFile, type FileHandle } from 'node:fs/promises';
+import { mkdir, open, readFile, writeFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Buffer } from 'node:buffer';
 import {
   ApparatusError,
   canonicalJson,
@@ -218,14 +219,39 @@ export class TapeWriter {
     return this.recorded;
   }
 
+  /** Writes one blob, content-addressed: the same content is written once. */
+  private async writeBlob(content: string): Promise<void> {
+    const hash = sha256Hex(content);
+    const path = join(this.sampleDir, 'blobs', hash);
+    await withFsRetry(this.services, async () => {
+      await mkdir(join(this.sampleDir, 'blobs'), { recursive: true });
+      try {
+        await writeFile(path, content, { flag: 'wx' });
+      } catch (error) {
+        if (!isErrno(error, 'EEXIST')) throw error;
+        const existing = await readFile(path, 'utf8');
+        if (existing !== content) {
+          throw new ApparatusError(`Blob ${path} exists with different content than its hash`);
+        }
+      }
+    });
+  }
+
   private async writeEvent(kind: EventKind, data: JsonValue, t: number): Promise<TapeEvent> {
+    // Oversized strings leave the log: they are written to blobs first, so the
+    // reference in the event never dangles.
+    const blobs: string[] = [];
+    const stored = extractBlobs(data, blobs);
+    for (const content of blobs) {
+      await this.writeBlob(content);
+    }
     const unsigned = {
       seq: this.seq + 1,
       prev: this.prev,
       t,
       step: this.stepCount === 0 ? null : this.stepCount,
       kind,
-      data,
+      data: stored,
     };
     const hash = sha256Hex(canonicalJson(unsigned));
     // No `TapeEvent` annotation: an interface would not be assignable to
@@ -256,6 +282,29 @@ function isErrno(error: unknown, code: string): boolean {
     typeof error.code === 'string' &&
     error.code === code
   );
+}
+
+/**
+ * Replaces every string over `BLOB_INLINE_MAX_BYTES` UTF-8 bytes with a
+ * reference to the blob it is written to, collecting the contents to persist.
+ * Strings at or under the threshold stay inline.
+ */
+function extractBlobs(value: JsonValue, blobs: string[]): JsonValue {
+  if (typeof value === 'string') {
+    const bytes = Buffer.byteLength(value, 'utf8');
+    if (bytes <= BLOB_INLINE_MAX_BYTES) return value;
+    blobs.push(value);
+    return { blob: sha256Hex(value), bytes };
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => extractBlobs(item, blobs));
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, extractBlobs(item, blobs)]),
+    );
+  }
+  return value;
 }
 
 const EVENT_KINDS: ReadonlySet<string> = new Set<string>([
