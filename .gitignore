@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Environment and secrets
+.env
+.env.*
+*.session.json
+*.cookies.json
+
+# Experiment artifacts: tapes, cassettes and recorded runs
+runs/
+tapes/
+*.tape/
+coverage/
+
+# Scratch space for local issue tracking (specs and tickets are kept; see below)
+.scratch/tmp/
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

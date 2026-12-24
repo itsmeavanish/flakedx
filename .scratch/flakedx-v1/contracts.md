@@ -1,0 +1,329 @@
+# FlakeDx v1: shared contracts
+
+Read with `spec.md` in this directory. The spec says what and why; this file pins the shapes that separate tickets must agree on. When a ticket needs a detail that is missing here, the ticket adds it here first.
+
+Line references in the two adversarial reviews pointed at an earlier revision of the spec; everything below supersedes it.
+
+## 1. Module map
+
+One package, no runtime dependencies. Each module is a directory under `src/` with an `index.ts` as its only public surface. Modules import each other only through `index.ts`, except that anyone may import `core`.
+
+| Module | Owns |
+| --- | --- |
+| `core` | Identifiers, hashing, canonical JSON, the injected services, the error classes |
+| `task` | The manifest schema, loading and validation, the Task content hash |
+| `sandbox` | Copying a template, confinement, snapshots, restore, child-process execution |
+| `tools` | Workspace tools, named commands, loading task tools, tool declaration to the Model |
+| `agent` | The Agent loop, the Model port, the Agent profile, the Tape Model and Policy Model loaders |
+| `providers` | The OpenAI-compatible client, presets, limiter, daily ledger, budget |
+| `tape` | Writing, reading and verifying Tapes; deriving Steps |
+| `experiments` | The runner that executes one Sample in a given kind; Verifier replay, Scripted replay, Paced replay, Probe |
+| `stats` | Statistics; pure |
+| `diagnose` | The procedure as a pure decision, the orchestrator that runs stages, persistence and resume |
+| `report` | Diagnosis to JSON, Markdown and HTML |
+| `cli` | Argument parsing and command dispatch |
+| `bench` | Loading seeded tasks, the offline and live benchmark, scoring |
+
+## 2. Toolchain rules (binding, verified on the dev machine)
+
+- Node 25: pinned in `engines`, in the version file, and in CI. CI runs on Linux and Windows.
+- TypeScript: strict, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `allowImportingTsExtensions`, no emit, NodeNext resolution. Relative imports carry the `.ts` extension. No `enum`, no parameter properties, no `namespace`. Type-only imports use `import type`, and typecheck runs in CI so an `import type` of a missing module is caught.
+- Tests: Node's built-in runner, strict assertions, files named `*.test.ts` next to the code. fast-check for property tests.
+- A `.gitattributes` with `* -text`: no line-ending conversion anywhere, so digests match across operating systems.
+- Filesystem mutations go through one retry helper (up to five attempts with backoff) because antivirus software causes transient locking on Windows.
+- Sandboxes live under a short root: the OS temp directory, then `fdx`, then the diagnosis id. The real long paths must stay under 200 characters.
+
+## 3. Identifiers, hashing, time
+
+- Hashes are SHA-256, lowercase hex.
+- Canonical JSON: keys sorted by UTF-8 byte order, no insignificant whitespace, UTF-8, finite numbers only.
+- Sample id: `s-` plus 12 hex characters. Diagnosis id: `d-` plus 12 hex characters. Tool call id: `c-` plus 8 hex characters.
+- Time is integer milliseconds since the epoch, from the injected clock. Timestamps are printed as ISO 8601 in UTC.
+
+## 4. Injected services
+
+Every module that needs time, randomness or waiting receives them; nothing reads the system clock, `Math.random` or a real timer directly.
+
+```
+Clock      { now(): number }                         ms since epoch
+Rng        { next(): number; int(maxExclusive): number; fork(label: string): Rng }
+Sleeper    { sleep(ms: number): Promise<void> }
+Services   { clock, rng, sleeper }
+```
+
+`fork(label)` returns an independent stream, so a sub-part cannot change another's sequence by drawing a different number of times.
+
+## 5. Task manifest
+
+A Task is a directory containing `flakedx.task.json`:
+
+```
+{
+  "schemaVersion": 1,
+  "id": "flaky-verifier-a",                       // ^[a-z0-9][a-z0-9-]{1,63}$
+  "title": "Flaky verifier, instance A",
+  "instruction": "Implement slugify in src/slug.js ...",   // the user message
+  "workspace": "./workspace",                     // copied for every Sample
+  "ignore": ["node_modules", ".git"],             // never copied, hashed or snapshotted
+  "maxSteps": 6,
+  "workspaceTools": ["read_file", "write_file", "list_dir"],
+  "commands": [
+    { "name": "run_tests", "description": "Run the test suite",
+      "argv": ["node", "--test"], "timeoutMs": 60000, "retryable": true }
+  ],
+  "taskTools": "./tools",                         // optional directory of *.mts
+  "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 60000 },
+  "drawSeed": 20261222,
+  "volatileFields": ["timestamp", "durationMs"],  // optional
+  "expected": {                                   // optional; used for scoring
+    "attribution": "environment-direct", "decidingStep": null, "via": "verifier"
+  },
+  "policy": "./policy.mts"                        // optional fake Model
+}
+```
+
+- The system prompt is not in the manifest; it comes from the Agent profile.
+- Command names match `^[a-z][a-z0-9_]{0,39}$` and become zero-argument opaque tools.
+- `expected.attribution` is one of the Attribution values in section 18. `expected.decidingStep` is `null` or `{ "tool": "run_tests", "occurrence": 1 }`, identifying an Action by tool name and which time that tool was called in the Run.
+- The Task content hash is the SHA-256 of the canonical listing (relative path, content hash) of every file in the directory except `ignore` entries.
+- Validation errors name the field and the file.
+
+## 6. Built-in workspace tools
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `read_file` | `path` | File content as text |
+| `write_file` | `path`, `content` | Bytes written; creates parent directories |
+| `list_dir` | `path` | Entries, one per line, directories suffixed `/`, sorted |
+| `delete_file` | `path` | Confirmation |
+
+Text shown to the Model is capped at 4,000 characters: the first 3,000, a line reading `[truncated N characters]`, then the last 1,000.
+
+Confinement: the resolved path must stay inside the sandbox. Refused: absolute paths, any `..` that escapes, alternate data streams (a `:` after the first character), Windows reserved names with or without an extension, names ending in a dot or a space, and any symlink or junction encountered on the way. On Windows containment is checked case-insensitively. A refusal is an error Observation.
+
+## 7. Child-process contract
+
+Named commands and the Verifier run as child processes and obey one contract:
+
+- Working directory: the sandbox.
+- Environment: an allowlist of operating-system variables only (`PATH`, `PATHEXT`, `SystemRoot`, `windir`, `COMSPEC`, `TEMP`, `TMP`, `HOME` or `USERPROFILE`, `LANG`) plus `FLAKEDX_SEED` (an integer, fresh for every invocation), `FLAKEDX_CLOCK_OFFSET_MS`, `FLAKEDX_WORKSPACE` and `FLAKEDX_TASK_DIR`. API keys are never passed. This also pins the locale and the PATH, so output does not depend on which shell launched FlakeDx.
+- Execution: no shell and no model-supplied text. On Windows an argv whose program is a `.cmd` or `.bat` shim (as `npm` and `npx` are) is run through `cmd.exe /d /s /c` with a string built from the manifest's own argv; every other program is resolved to an absolute path when the manifest loads and spawned directly.
+- stdin is closed. stdout and stderr are captured separately; each is capped at 16,000 characters (first 12,000, a truncation line, last 4,000).
+- On timeout the whole process tree is killed (`taskkill /PID <pid> /T /F` on Windows, a process group on POSIX), and completion is taken from the `exit` event, not `close`.
+- Result: `{ exitCode: number | null, timedOut: boolean, stdout, stderr, durationMs }`. The Observation text is the exit status, then stdout under a heading, then stderr under a heading. A nonzero exit or a timeout is an error Observation.
+- A Verifier pass is exit code zero. A Verifier timeout is a fail with reason `verifier_timeout`. A Verifier that cannot start is a configuration error.
+
+## 8. Task tools
+
+A task tool is an `.mts` file in the manifest's `taskTools` directory with a default export:
+
+```
+{ name, description, kind: "opaque", retryable?: boolean,
+  parameters: JSON Schema object,
+  invoke(args, ctx) => Promise<{ text: string; isError?: boolean }> }
+ctx = { sandboxPath, rng, clock, run(argv, { timeoutMs }) => child result }
+```
+
+Task tools run inside the FlakeDx process and are unrestricted code; a Task is trusted exactly as much as its author. Each Sample gives each tool an `rng` forked under the tool's name, so repetitions re-roll.
+
+## 9. Model port
+
+```
+ModelPort   { meta: { provider, model, sampling: Sampling },
+              complete(request: ModelRequest) => Promise<ModelResponse> }
+ModelRequest { messages: Message[], tools: ToolDeclaration[] }
+ToolDeclaration { name, description, parameters: JSON Schema object }
+
+Message
+  | { role: "system",    content }
+  | { role: "user",      content }
+  | { role: "assistant", content: string | null, actions: Action[], raw: unknown }
+  | { role: "tool",      toolCallId, name, content, isError }
+
+Action        { id, name, args: object }
+ModelResponse { decision, usage: { inputTokens, outputTokens },
+                stopReason: "end" | "tool_calls" | "length" | "content_filter" | "unknown" }
+Decision      { text: string | null, actions: Action[],
+                malformed: null | { reason, detail } }
+Sampling      { temperature: number | null, maxOutputTokens, reasoningEffort: "low" | "medium" | null }
+```
+
+`raw` is the provider's own assistant message. The Agent stores it untouched and resends it in later requests, because some providers reject a follow-up request without their extra fields.
+
+## 10. Agent profile
+
+Version string `a1`. Recorded on every Tape.
+
+- System prompt, fixed: "You are completing a task in a workspace. Use the tools provided. Check your work with the tools available. When the task is finished, reply with a short summary and no tool calls."
+- Observations are plain text (section 6 and 7 formats).
+- Sampling by preset; Groq's is `temperature: null`, `maxOutputTokens: 1024`, `reasoningEffort: "low"` until verified otherwise.
+- The loop executes Actions one at a time in the order given.
+
+## 11. Providers
+
+Preset: `{ name, baseUrl, envVar, defaultModel, limits: { rpm, rpd, tpm }, supportsReasoningEffort }`.
+
+| Preset | Base URL | Environment variable | Default Model | Limits (requests per minute, per day, tokens per minute) |
+| --- | --- | --- | --- | --- |
+| Groq | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `openai/gpt-oss-20b` | 10, 100, 8000 |
+
+- Non-streaming `POST /chat/completions` with `tools` and `tool_choice: "auto"`.
+- Response parsing is a pure function from the HTTP status, headers and body to either a `ModelResponse` or an error from the table in section 12.
+- The limiter is keyed by provider and model. Per-minute limits are a token bucket; tokens are estimated before a call (characters divided by four, plus the maximum output) and reconciled after it.
+- The daily ledger is `~/.flakedx/ledger.json`, keyed by provider, model and UTC date, written atomically after every call. A resumed or new Diagnosis reads it first.
+- Day-one experiment: send requests until one 429 arrives, record the headers and the reset behaviour in the devlog, and correct the preset. Whether limits are per model or per organisation is an open fact until then.
+
+## 12. Error taxonomy
+
+Every failure lands in exactly one row.
+
+| Condition | Class | Handling |
+| --- | --- | --- |
+| 429 with a wait of at most 120 seconds, or per-minute tokens exhausted | rate-limit | Wait, then retry. Recorded as `rate_limit_wait` |
+| 429 with zero daily requests remaining, or a wait over 120 seconds | daily-limit | Pause: persist, print the resume command. Exit 3 |
+| Network error, timeout, HTTP 408 or 5xx | transport | Retry with exponential backoff, up to 5 attempts |
+| HTTP 401 or 403 | configuration | Abort the Diagnosis. Exit 2 |
+| HTTP 400, 404, 413 or 422 | configuration or apparatus | Abort. Exit 2. Print the response body |
+| Success whose body is unparseable or empty, or whose stop reason is `length` | Void | The Sample is Void and is replaced |
+| Content that is not a usable decision (invalid arguments, unknown tool) | Malformed decision | Returned to the Model as an error Observation. Counted. The Step counts |
+| Three consecutive Voids while collecting Runs | apparatus | Abort. Exit 2 |
+| A request that could never fit the per-minute token limit | apparatus | Abort. Exit 2, with guidance |
+| Verifier cannot start | configuration | Abort. Exit 2 |
+| Verifier exceeds its timeout | fail | Outcome fail, reason `verifier_timeout` |
+| Copy or snapshot fails with a sharing violation | transient filesystem | Retry, then Void |
+| Budget exhausted before a Model call | budget | Stop cleanly. The Sample in flight is discarded. Diagnosis incomplete. Exit 3 |
+
+## 13. Tape
+
+A Sample's directory holds `events.jsonl`, an optional `blobs/` directory, and the sandbox when it is kept.
+
+- Line 1 is `sample_started` with: schema version 1, sample id, kind, parent sample id, draw seed, clock offset, Agent profile version, and the Model identity or policy name.
+- Every event: `{ seq, prev, hash, t, step, kind, data }`. `hash` is the SHA-256 of the canonical JSON of the event without `hash`; `prev` is the previous event's hash or `genesis`.
+- Kinds: `sample_started`, `model_request`, `model_response`, `action`, `observation`, `snapshot`, `verifier`, `sample_finished`, `rate_limit_wait`, `transport_retry`, `note`.
+- Payloads up to 64 KiB are inline. Larger ones are written to `blobs/<hash>` and referenced.
+- `sample_finished` carries `{ outcome, void, incomplete, requests, tokens, durationMs }`. Exactly one of a non-null `outcome` or a non-null `void` is set.
+- Reading: a last line without a newline, or one that fails to parse or verify, is a torn tail. It is ignored and reported. Every hash is rechecked on read.
+- Steps are derived, not stored. Step n starts at the n-th `model_response` and ends before the next one or at the end.
+- Secrets never reach the Tape: the environment allowlist keeps keys out of children, and any occurrence of a configured key's value in an Observation is replaced before it is written.
+
+Kinds of Sample: `run`, `verifier-replay`, `scripted-replay`, `paced-replay`, `probe`, `playback`, `frozen`.
+
+## 14. Snapshots
+
+```
+Snapshot { digest, files: [{ path, sha256, size }] }
+```
+
+- Paths are relative with `/` and sorted by UTF-8 byte order. Content is hashed as raw bytes. `digest` is the SHA-256 of the canonical JSON of `files`.
+- `ignore` entries are excluded. Directories are not represented. Symlinks and junctions are an error. Files over 1 MiB are an error; benchmark files are tiny.
+- Restore makes the sandbox equal to the snapshot: differing files are rewritten from blobs, extra files are deleted, and the read-only attribute is cleared first.
+- Modification times are not preserved. Tasks must not depend on them, and the report lists this as a limitation.
+- Snapshots are taken at start, before and after every opaque tool call, and at the end.
+
+## 15. Canonical form and comparison
+
+- Built-in masks: ISO 8601 timestamps, durations with a unit, UUIDs, hex strings of 16 or more characters, labelled process ids and ports, absolute paths, memory figures with a unit, and runs of whitespace.
+- Task-declared masks: for every name in `volatileFields`, the value of that key is masked whenever the text parses as JSON, whole or line by line.
+- Two answers to the same question are equal when their canonical text is equal and the workspace state they produced is equal. Material when not equal. Cosmetic when the raw text differs but the canonical text and state are equal.
+- A question is intermittent when its pooled answers include both an error and a success.
+
+## 16. Statistics
+
+Confidence is 95% throughout; alpha is 0.05; stated once in the report.
+
+- `rate(passes, n)`: proportion with Wilson interval.
+- `failureBound(failures, n)`: one-sided exact upper bound on the failure probability. The only bound function; used for every bound in the report.
+- `detectionLimit(trials)`: the misbehaviour rate with a 50% and a 95% chance of at least one hit in `trials` trials; that is `1 - 0.5^(1/trials)` and `1 - 0.05^(1/trials)`.
+- Later tiers add Fisher's exact test, Newcombe's interval, Holm's correction and a sample-size function.
+
+## 17. Diagnosis directory
+
+`runs/<diagnosisId>/` holds `request.json`, `diagnosis.json`, `state.json`, `samples/`, `experiments/` and a lock file.
+
+- `request.json`: `{ taskId, taskHash, flakedxVersion, config }`.
+- `diagnosis.json`: the Diagnosis (section 18), rewritten after every stage.
+- `state.json`: a cache derived from the Tapes on every resume, never trusted over them: per stage `pending | running | done | stopped`, and the Samples of each stage with their outcomes. Written atomically.
+- Lock: created exclusively; a second process on the same directory exits 2 unless told to force.
+- Resume refuses (exit 2) when the Task hash or the FlakeDx minor version differs. A Sample without `sample_finished` is discarded on resume; its requests stay charged.
+- The budget is per Diagnosis for its lifetime. The request ledger lives in `diagnosis.json` and is rewritten after every Model call.
+
+Experiment records:
+
+- `experiments/reverify.json`: `[{ sampleId, originalOutcome, repeats: ["pass" | "fail"], unstable }]`
+- `experiments/replays.json`: `[{ parentSampleId, mode: "flat" | "paced", samples: [{ sampleId, outcome }], anyPass }]`
+- `experiments/probe.json`: `[{ requestKey, questionKey, tool, args, onFailingPaths, recorded: [{ sampleId, step, text, stateDigest, isError }], live: [{ text, stateDigest, isError }], classification }]`
+
+## 18. Diagnosis shape
+
+```
+{
+  schemaVersion: 1, diagnosisId,
+  task: { id, title, hash },
+  request: { config },
+  completeness: { complete, reachedStage: "0" | "1a" | "1b" | "2", reason },
+  stage0: { k, passes, fails, voids, rate, failureBound },
+  reverify: { flakyVerifier, unstableRuns: [sampleId] },
+  runs: [{ sampleId, outcome, verdict, steps: [{ step, actions: [{ name, args, occurrence }], observations: [text], isError }] }],
+  attribution: {
+    value: "not-flaky" | "systematic" | "environment-direct" | "environment-indirect" | "model" | "mixed" | "undetermined",
+    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string] }],
+    counts: { "environment-direct": n, "environment-indirect": n, model: n }
+  },
+  decidingSteps: [{ sampleId, kind: "verifier" | "replay" | "steered" | "none" | "separating-set", actions: [{ tool, occurrence }], evidence }],
+  caveats: [string],
+  detectionLimit: { trials, at50, at95 },
+  cost: { requests, tokens, durationMs },
+  tapes: [sampleId]
+}
+```
+
+A verdict's `basis` lists the experiment results that produced it, in words.
+
+## 19. Policy Model
+
+`policy.mts` default-exports a factory, called once per Sample:
+
+```
+createPolicy(ctx: { rng, clock, drawSeed }) => ModelPort
+```
+
+It receives the full message history in each request, so it can act on the last Observation. It is loaded by file URL. It is the Task author's statement of how a Model behaves in that class, and the offline benchmark measures the procedure against that statement.
+
+## 20. Command line
+
+```
+flakedx diagnose <task-dir>  [--k N] [--max-stage 0|1a|1b|2] [--provider NAME] [--model ID]
+                             [--max-requests N] [--out DIR] [--resume <diagnosis-dir>]
+flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]
+flakedx bench live <task-dir>... [--k N] [--max-requests N] [--resume <result-dir>]
+flakedx bench report <result-file>...
+flakedx replay <diagnosis-dir> --sample <id> --mode scripted    (later tier)
+flakedx show <diagnosis-dir>
+```
+
+- Defaults: `--k 10`, `--max-stage 2`, `--provider groq`, `--out runs/`, no budget cap unless given.
+- A Diagnosis that reached the stage it was asked for is complete (exit 0) whatever that stage was. Exit 3 means it was stopped by the budget or a daily limit before reaching it.
+- Exit codes: 0 complete, 1 usage error, 2 apparatus or configuration failure, 3 incomplete.
+- Progress is printed per Sample: kind, outcome, requests used, and the budget if one is set.
+- `show` prints the artifact paths and opens the HTML report unless told not to.
+
+## 21. Report contracts
+
+- JSON: section 18.
+- Markdown: headline, the stage table, each verdict with its basis, Deciding steps, caveats, detection limit, cost. Every piece of Model or tool text sits in a fenced block.
+- HTML: one file, no external assets, no JavaScript. Steps are `<details>` elements. All text is escaped for its context (text node or attribute value). Nothing is embedded as data; the page is rendered on the server side.
+
+## 22. Benchmark results
+
+```
+{
+  schemaVersion: 1, taskId, taskHash, mode: "offline" | "live",
+  provider, model, flakedxVersion,
+  replicates: [{ diagnosisId, attribution, expected, correct, decidingExpected, decidingActual, decidingRank, cost }],
+  scored: { attributionCorrect: n, attributionTotal: n, decidingCorrect: n, decidingTotal: n }
+}
+```
+
+- Offline: every seeded task, its Policy Model, N replicates over fresh draw seeds. The score table reports a confusion matrix of expected against actual Attribution with intervals, and never calls itself an accuracy on real Models.
+- Live: the named tasks with the live Model, as many replicates as the budget allows.
+- Both are resumable: a replicate is one Diagnosis directory; a result file lists the replicates it already has.
