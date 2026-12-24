@@ -286,10 +286,13 @@ export class TapeWriter {
   }
 
   private async writeEvent(kind: EventKind, data: JsonValue, t: number): Promise<TapeEvent> {
+    // Redaction comes first, so both the inline event and any blob hold the
+    // redacted form and the hash chain covers exactly what is on the disk.
+    const redacted = redactStrings(data, this.secrets);
     // Oversized strings leave the log: they are written to blobs first, so the
     // reference in the event never dangles.
     const blobs: string[] = [];
-    const stored = extractBlobs(data, blobs);
+    const stored = extractBlobs(redacted, blobs);
     for (const content of blobs) {
       await this.writeBlob(content);
     }
@@ -330,6 +333,28 @@ function isErrno(error: unknown, code: string): boolean {
     typeof error.code === 'string' &&
     error.code === code
   );
+}
+
+const REDACTED = '[redacted]';
+
+/** Replaces every occurrence of every secret in every string of `value`. */
+function redactStrings(value: JsonValue, secrets: readonly string[]): JsonValue {
+  if (typeof value === 'string') {
+    let out = value;
+    for (const secret of secrets) {
+      if (secret !== '') out = out.split(secret).join(REDACTED);
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactStrings(item, secrets));
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactStrings(item, secrets)]),
+    );
+  }
+  return value;
 }
 
 /**

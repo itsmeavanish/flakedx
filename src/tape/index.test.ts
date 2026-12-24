@@ -312,6 +312,58 @@ test('readBlob refuses a name that is not a hash', async (t) => {
   await assert.rejects(tape.readBlob('../../events.jsonl'), /not a blob hash/);
 });
 
+const API_KEY = 'gsk_ABC123XYZ456';
+
+test('a configured secret never reaches the log, and the chain covers the redacted form', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  const writer = await TapeWriter.open({
+    sampleDir,
+    services: servicesOn(time),
+    started,
+    secrets: [API_KEY, ''], // an empty secret is ignored
+  });
+  const event = await writer.append('observation', {
+    toolCallId: 'c-00000001',
+    text: `ran with ${API_KEY} and again ${API_KEY}`,
+    nested: { deeper: [`key=${API_KEY}`] },
+  });
+
+  const log = await readFile(join(sampleDir, 'events.jsonl'), 'utf8');
+  assert.ok(!log.includes(API_KEY), 'the secret is not on the disk');
+  assert.ok(log.includes('[redacted]'));
+  const observation = event.data as { text: string; nested: { deeper: string[] } };
+  assert.equal(observation.text, 'ran with [redacted] and again [redacted]');
+  assert.deepEqual(observation.nested.deeper, ['key=[redacted]']);
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, true); // the hash was computed over the redacted form
+});
+
+test('a secret inside an oversized payload is redacted in the blob too', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  const writer = await TapeWriter.open({
+    sampleDir,
+    services: servicesOn(time),
+    started,
+    secrets: [API_KEY],
+  });
+  const big = `${API_KEY} ${'x'.repeat(70_000)}`;
+  const event = await writer.append('observation', { text: big });
+
+  const log = await readFile(join(sampleDir, 'events.jsonl'), 'utf8');
+  assert.ok(!log.includes(API_KEY));
+  const { blob } = (event.data as { text: { blob: string } }).text;
+  const stored = await readFile(join(sampleDir, 'blobs', blob), 'utf8');
+  assert.ok(!stored.includes(API_KEY), 'the blob holds the redacted form');
+  assert.ok(stored.startsWith('[redacted] '));
+  assert.equal(stored.length, big.length - API_KEY.length + '[redacted]'.length);
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(await tape.readBlob(blob), stored);
+});
+
 test('finish records the outcome, the cost and the injected-clock duration', async (t) => {
   const sampleDir = await tempDir(t);
   const time = createVirtualTime(10_000);
