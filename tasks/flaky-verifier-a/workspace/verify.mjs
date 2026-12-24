@@ -14,7 +14,7 @@ let correct = false;
 try {
   correct = readFileSync("answer.txt", "utf8").trim() === "kumquat";
 } catch {
-  correct = false;
+  // answer.txt missing or unreadable: the check below fails on the initial false.
 }
 
 if (!correct) {

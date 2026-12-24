@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
-import { ApparatusError, withFsRetry, type Services } from '../core/index.ts';
+import { ApparatusError, type Services } from '../core/index.ts';
 import {
   restore,
   snapshotWithContents,
