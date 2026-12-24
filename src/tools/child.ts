@@ -50,17 +50,18 @@ export async function runChild(services: Services, options: RunChildOptions): Pr
 
   let exited = false;
   let exitCode: number | null = null;
-  let startFailure: Error | null = null;
+  // A holder, so the callbacks' assignments stay visible to the loop below.
+  const failure: { error: Error | null } = { error: null };
   child.on('exit', (code) => {
     exited = true;
     exitCode = code;
   });
   child.on('error', (error) => {
-    if (!exited && startFailure === null) startFailure = error;
+    if (!exited && failure.error === null) failure.error = error;
   });
 
   let timedOut = false;
-  while (!exited && startFailure === null) {
+  while (!exited && failure.error === null) {
     if (services.clock.now() - startedAt >= options.timeoutMs) {
       timedOut = true;
       killTree(child.pid);
@@ -69,9 +70,9 @@ export async function runChild(services: Services, options: RunChildOptions): Pr
     }
     await services.sleeper.sleep(POLL_MS);
   }
-  if (startFailure !== null && !exited) {
-    throw new ConfigurationError(`the child could not be started: ${startFailure.message}`, {
-      cause: startFailure,
+  if (failure.error !== null && !exited) {
+    throw new ConfigurationError(`the child could not be started: ${failure.error.message}`, {
+      cause: failure.error,
     });
   }
   return {
@@ -88,7 +89,7 @@ function launch(options: RunChildOptions) {
   const common = {
     cwd: options.cwd,
     env: options.env,
-    stdio: ['ignore', 'pipe', 'pipe'] as const,
+    stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     // POSIX children lead their own process group, so a timeout can kill the
     // group and any grandchild in it.
