@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer, type Server } from 'node:http';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
 import { utcDate } from '../providers/index.ts';
@@ -41,9 +42,10 @@ function virtualServices(): Services {
 
 /**
  * Writes a Task whose policy writes one file and finishes: two Model calls,
- * one Verifier run, a pass. `voiding` makes every call a Void instead.
+ * one Verifier run, a pass. `voiding` makes every call a Void instead;
+ * `verifierExit` makes the Verifier deterministic with that exit code.
  */
-function makeTaskDir(t: T, voiding = false): string {
+function makeTaskDir(t: T, voiding = false, verifierExit: 0 | 1 = 0): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-diag-task-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, 'workspace'));
@@ -59,7 +61,7 @@ function makeTaskDir(t: T, voiding = false): string {
       maxSteps: 4,
       workspaceTools: ['write_file'],
       commands: [],
-      verifier: { argv: [process.execPath, '-e', 'process.exit(0)'], timeoutMs: 20_000 },
+      verifier: { argv: [process.execPath, '-e', `process.exit(${verifierExit})`], timeoutMs: 20_000 },
       drawSeed: 20261222,
       policy: './policy.mts',
     }),
@@ -350,12 +352,286 @@ test('an unimplemented stage or an unknown provider is refused before anything i
   const taskDir = makeTaskDir(t);
   const outDir = makeOutDir(t);
   await assert.rejects(
-    runDiagnose({ taskDir, outDir, maxStage: '1a', services: virtualServices() }),
-    /stage 1a is not implemented/,
+    runDiagnose({ taskDir, outDir, maxStage: '1b', services: virtualServices() }),
+    /stage 1b is not implemented/,
+  );
+  await assert.rejects(
+    runDiagnose({ taskDir, outDir, maxStage: '2', services: virtualServices() }),
+    /stage 2 is not implemented/,
   );
   await assert.rejects(
     runDiagnose({ taskDir, outDir, provider: 'nope', services: virtualServices() }),
     /no provider named "nope"/,
   );
   assert.deepEqual(fs.readdirSync(outDir), []);
+});
+
+// ---- Stage 1a: the Verifier replay, wired into the orchestrator -----------
+
+/** The committed seeded Task's directory. */
+function seededTaskDir(): string {
+  return fileURLToPath(new URL('../../tasks/flaky-verifier-a', import.meta.url));
+}
+
+/** Reads the experiment record (contracts section 17). */
+function readReverify(dir: string): Array<Record<string, unknown>> {
+  return readJson(path.join(dir, 'experiments', 'reverify.json')) as unknown as Array<
+    Record<string, unknown>
+  >;
+}
+
+test('a fixed-seed diagnosis of flaky-verifier-a reaches stage 1a and reports the flaky Verifier', async (t) => {
+  const outDir = makeOutDir(t);
+  const lines: string[] = [];
+  const outcome = await runDiagnose({
+    taskDir: seededTaskDir(),
+    outDir,
+    k: 6,
+    maxStage: '1a',
+    services: realTimeServices(1),
+    onProgress: (line) => lines.push(line),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const dir = outcome.diagnosisDir;
+  const diagnosis = readJson(path.join(dir, 'diagnosis.json'));
+  assert.deepEqual(diagnosis['completeness'], { complete: true, reachedStage: '1a', reason: null });
+  // The pinned draw: 4 of 6 Runs passed, 2 failed — flaky.
+  const stage0 = diagnosis['stage0'] as Record<string, unknown>;
+  assert.equal(stage0['passes'], 4);
+  assert.equal(stage0['fails'], 2);
+  const runs = diagnosis['runs'] as Array<{ sampleId: string; outcome: string }>;
+  assert.equal(runs.length, 6);
+  const outcomes = new Map(runs.map((run) => [run.sampleId, run.outcome]));
+
+  // The experiment record (contracts section 17): one entry per Run, in order.
+  const record = readReverify(dir);
+  assert.equal(record.length, 6);
+  assert.deepEqual(
+    record.map((entry) => entry['sampleId']),
+    runs.map((run) => run.sampleId),
+  );
+  for (const entry of record) {
+    assert.deepEqual(Object.keys(entry).sort(), ['originalOutcome', 'repeats', 'sampleId', 'unstable']);
+    assert.equal(entry['originalOutcome'], outcomes.get(entry['sampleId'] as string));
+    const repeats = entry['repeats'] as string[];
+    assert.equal(repeats.length, 5);
+    for (const repeat of repeats) assert.ok(repeat === 'pass' || repeat === 'fail');
+    assert.equal(typeof entry['unstable'], 'boolean');
+  }
+
+  // The finding: the Verifier is flaky, and BOTH directions show — a failing
+  // Run whose verdict reproduced as a pass, and a passing Run whose did not.
+  const reverify = diagnosis['reverify'] as { flakyVerifier: boolean; unstableRuns: string[] };
+  assert.equal(reverify.flakyVerifier, true);
+  assert.ok(reverify.unstableRuns.length > 0);
+  for (const sampleId of reverify.unstableRuns) {
+    assert.ok(outcomes.has(sampleId), 'unstable Runs are actual Runs');
+  }
+  assert.ok(reverify.unstableRuns.some((sampleId) => outcomes.get(sampleId) === 'fail'));
+  assert.ok(reverify.unstableRuns.some((sampleId) => outcomes.get(sampleId) === 'pass'));
+  for (const entry of record) {
+    if (reverify.unstableRuns.includes(entry['sampleId'] as string)) {
+      assert.equal(entry['unstable'], true);
+    }
+  }
+
+  // The report shows the stage and its result.
+  const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.match(markdown, /## Stage 1a — Verifier replay/);
+  assert.match(markdown, /The Verifier is flaky: \d+ of 6 Runs' verdicts did not reproduce/);
+  assert.ok((diagnosis['caveats'] as string[]).includes('Flaky: 2 of 6 Runs failed.'));
+
+  // The state records the stage as done, and the re-check sandboxes are kept
+  // under the Diagnosis's experiments directory.
+  const stages = readJson(path.join(dir, 'state.json'))['stages'] as Record<string, Record<string, unknown>>;
+  assert.equal(stages['1a']?.['status'], 'done');
+  for (const run of runs) {
+    assert.ok(fs.existsSync(path.join(dir, 'experiments', 'reverify', run.sampleId)));
+  }
+  assert.ok(lines.some((line) => line.startsWith('stage 1a')));
+});
+
+test('a Task with a deterministic Verifier reports no Run unstable, whatever the mix', async (t) => {
+  // A stochastic policy: each Run writes the right or the wrong word by its own
+  // draw seed, so Stage 0 is flaky for the Model's sake — but the Verifier is
+  // deterministic, so no verdict may flip on a re-check.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-diag-stochastic-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'workspace'));
+  fs.writeFileSync(
+    path.join(dir, 'workspace', 'verify.mjs'),
+    [
+      'import { readFileSync } from "node:fs";',
+      'let ok = false;',
+      'try { ok = readFileSync("answer.txt", "utf8").trim() === "kumquat"; } catch { ok = false; }',
+      'process.exit(ok ? 0 : 1);',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(dir, 'flakedx.task.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'stochastic-policy',
+      title: 'Stochastic policy, deterministic verifier',
+      instruction: 'Write answer.txt then finish.',
+      workspace: './workspace',
+      ignore: [],
+      maxSteps: 2,
+      workspaceTools: ['write_file'],
+      commands: [],
+      verifier: { argv: ['node', 'verify.mjs'], timeoutMs: 20_000 },
+      drawSeed: 20261222,
+      policy: './policy.mts',
+    }),
+  );
+  fs.writeFileSync(
+    path.join(dir, 'policy.mts'),
+    [
+      'export default (ctx) => {',
+      '  let call = 0;',
+      '  const wrong = ctx.rng.int(2) === 1;',
+      '  return {',
+      "    meta: { provider: 'policy', model: 'stochastic-policy',",
+      '      sampling: { temperature: null, maxOutputTokens: 256, reasoningEffort: null } },',
+      '    complete: async () => {',
+      '      call += 1;',
+      '      if (call === 1) {',
+      '        return {',
+      '          decision: {',
+      "            text: 'Writing answer.txt.',",
+      "            actions: [{ id: 'c-1', name: 'write_file',",
+      `              args: { path: 'answer.txt', content: wrong ? 'wrong' : 'kumquat' } }],`,
+      '            malformed: null,',
+      '          },',
+      '          raw: null,',
+      '          usage: { inputTokens: 10, outputTokens: 5 },',
+      "          stopReason: 'tool_calls',",
+      '        };',
+      '      }',
+      '      return {',
+      "        decision: { text: 'Done.', actions: [], malformed: null },",
+      '        raw: null,',
+      '        usage: { inputTokens: 10, outputTokens: 5 },',
+      "        stopReason: 'end',",
+      '      };',
+      '    },',
+      '  };',
+      '};',
+    ].join('\n'),
+  );
+
+  const outDir = makeOutDir(t);
+  const outcome = await runDiagnose({
+    taskDir: dir,
+    outDir,
+    k: 4,
+    maxStage: '1a',
+    services: realTimeServices(60),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const diagnosis = outcome.diagnosis;
+  assert.equal(diagnosis.completeness.reachedStage, '1a');
+  assert.ok(diagnosis.stage0.fails >= 1, 'the mix must include a failing Run');
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  const record = readReverify(outcome.diagnosisDir);
+  assert.equal(record.length, 4);
+  for (const entry of record) assert.equal(entry['unstable'], false);
+  const markdown = fs.readFileSync(path.join(outcome.diagnosisDir, 'report.md'), 'utf8');
+  assert.match(markdown, /The Verifier is stable: every Run's verdict reproduced/);
+});
+
+test('an all-fail Task still runs stage 1a, per the procedure', async (t) => {
+  const taskDir = makeTaskDir(t, false, 1);
+  const outDir = makeOutDir(t);
+  const outcome = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 2,
+    maxStage: '1a',
+    services: realTimeServices(61),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const diagnosis = outcome.diagnosis;
+  assert.equal(diagnosis.completeness.reachedStage, '1a');
+  assert.equal(diagnosis.stage0.fails, 2);
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.ok(
+    diagnosis.caveats.includes(
+      'All 2 Runs failed. A systematic failure is only pronounced after stages 1b and above, which this version does not implement.',
+    ),
+  );
+  const record = readReverify(outcome.diagnosisDir);
+  assert.equal(record.length, 2);
+  for (const entry of record) assert.deepEqual(entry['repeats'], ['fail', 'fail', 'fail', 'fail', 'fail']);
+});
+
+test('a Task that is not flaky stops at stage 0 even when asked for 1a', async (t) => {
+  const taskDir = makeTaskDir(t);
+  const outDir = makeOutDir(t);
+  const outcome = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 2,
+    maxStage: '1a',
+    services: realTimeServices(62),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const diagnosis = outcome.diagnosis;
+  assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '0', reason: null });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.equal(fs.existsSync(path.join(outcome.diagnosisDir, 'experiments', 'reverify.json')), false);
+  const stages = readJson(path.join(outcome.diagnosisDir, 'state.json'))['stages'] as Record<
+    string,
+    Record<string, unknown>
+  >;
+  assert.equal(stages['1a']?.['status'], 'pending');
+});
+
+test('a budget-stopped --max-stage 1a Diagnosis resumes into stage 1a and never repeats it', async (t) => {
+  const outDir = makeOutDir(t);
+  // Seed 7: the first Run passes. The budget stops the collection after it.
+  const stopped = await runDiagnose({
+    taskDir: seededTaskDir(),
+    outDir,
+    k: 2,
+    maxStage: '1a',
+    maxRequests: 2,
+    services: realTimeServices(7),
+  });
+  assert.equal(stopped.exitCode, 3);
+  assert.equal(stopped.diagnosis.stage0.passes, 1);
+  assert.equal(fs.existsSync(path.join(stopped.diagnosisDir, 'experiments', 'reverify.json')), false);
+
+  // Seed 5: a resumed process draws no diagnosis id, so its first draw is the
+  // second Run — a failing one, so the pair is mixed and stage 1a runs. Its
+  // re-checks draw from this process's rng.
+  const resumed = await runDiagnose({
+    taskDir: seededTaskDir(),
+    resumeDir: stopped.diagnosisDir,
+    maxRequests: 20,
+    services: realTimeServices(5),
+  });
+  assert.equal(resumed.exitCode, 0);
+  assert.equal(resumed.diagnosis.completeness.reachedStage, '1a');
+  assert.equal(resumed.diagnosis.stage0.passes + resumed.diagnosis.stage0.fails, 2);
+  assert.equal(resumed.diagnosis.reverify.flakyVerifier, true);
+  const record = readReverify(resumed.diagnosisDir);
+  assert.equal(record.length, 2);
+
+  // A second resume reuses the record: the entries are byte-identical, the
+  // re-check seeds would differ if the stage had run again.
+  const before = fs.readFileSync(path.join(resumed.diagnosisDir, 'experiments', 'reverify.json'), 'utf8');
+  const again = await runDiagnose({
+    taskDir: seededTaskDir(),
+    resumeDir: resumed.diagnosisDir,
+    services: realTimeServices(4),
+  });
+  assert.equal(again.exitCode, 0);
+  const after = fs.readFileSync(path.join(again.diagnosisDir, 'experiments', 'reverify.json'), 'utf8');
+  assert.equal(after, before);
+  assert.equal(fs.readdirSync(path.join(again.diagnosisDir, 'samples')).length, 2);
 });

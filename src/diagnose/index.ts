@@ -12,14 +12,28 @@ import {
   type Services,
 } from '../core/index.ts';
 import { AGENT_PROFILE, runSample, type SampleResult } from '../agent/index.ts';
+import {
+  reverifyRuns,
+  REVERIFY_REPEATS,
+  type ReverifyEntry,
+  type ReverifyResult,
+} from '../experiments/index.ts';
 import { createBudget, createProviderModel, PRESETS, type Budget } from '../providers/index.ts';
 import { REPORT_FILE, diagnosisToMarkdown } from '../report/index.ts';
 import { loadTask, type LoadedTask } from '../task/index.ts';
-import { readTape } from '../tape/index.ts';
+import { readTape, type Outcome } from '../tape/index.ts';
 import { assembleDiagnosis, summarizeRun, type ReverifyFinding } from './assemble.ts';
 import { acquireLock } from './lock.ts';
 import { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
-import { buildStateFile, deriveState, samplesDir, type DerivedState, type Stage } from './state.ts';
+import {
+  buildStateFile,
+  deriveState,
+  samplesDir,
+  type DerivedState,
+  type SampleSummary,
+  type Stage,
+  type StageStatus,
+} from './state.ts';
 import type { Diagnosis, DiagnoseConfig, DiagnosisRun } from './types.ts';
 import { FLAKEDX_VERSION, versionsCompatible } from './version.ts';
 
@@ -88,9 +102,9 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     throw new ConfigurationError(`--k must be an integer of at least 1, got ${k}`);
   }
   const maxStage: Stage = options.maxStage ?? '0';
-  if (maxStage !== '0') {
+  if (maxStage !== '0' && maxStage !== '1a') {
     throw new ApparatusError(
-      `stage ${maxStage} is not implemented in this version; only --max-stage 0 exists`,
+      `stage ${maxStage} is not implemented in this version; only --max-stage 0 and --max-stage 1a exist`,
     );
   }
   const provider = options.provider ?? null;
@@ -224,7 +238,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         // A mid-collection abort still leaves an honest, incomplete record.
         state = await deriveState(services, diagnosisDir);
         await writeDiagnosisFiles(
-          services, diagnosisDir, task, config, state, [], false, 'stopped by a failure', '0', null,
+          services, diagnosisDir, task, config, state, [], false, 'stopped by a failure', '0', null, 'pending',
         );
         throw error;
       }
@@ -262,7 +276,52 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       }
     }
 
-    const complete = stopReason === null;
+    // ---- Stage 1a: the Verifier replay (spec section J) -------------------
+    // Stage 0 decided the Task is worth continuing on (k valid Runs, at least
+    // one failing — flaky or all-fail, and the procedure re-checks in both
+    // cases). The stage costs no Model requests, so the budget cannot stop it.
+    const stage0Complete = stopReason === null;
+    const valid = state.samples.filter(
+      (sample): sample is SampleSummary & { outcome: Outcome } => sample.outcome !== null,
+    );
+    const fails = valid.filter((sample) => sample.outcome === 'fail').length;
+
+    let reachedStage: Stage = '0';
+    let reverify: ReverifyFinding | null = null;
+    let stage1aStatus: StageStatus = 'pending';
+    if (stage0Complete && config.maxStage === '1a' && fails > 0) {
+      reachedStage = '1a';
+      stage1aStatus = 'running';
+      progress(`stage 1a: re-verifying ${valid.length} Runs' final workspaces (no model requests)`);
+      try {
+        const result = await runStage1a(services, diagnosisDir, task, valid, progress);
+        for (const problem of result.problems) {
+          progress(`stage 1a: Run ${problem.sampleId} could not be re-checked: ${problem.reason}`);
+        }
+        reverify = {
+          flakyVerifier: result.flakyVerifier,
+          unstableRuns: [...result.unstableRuns],
+          rechecked: result.entries.filter((entry) => entry.repeats.length > 0).length,
+        };
+        stage1aStatus = 'done';
+        progress(
+          `stage 1a: the Verifier is ${result.flakyVerifier ? 'flaky' : 'stable'}; ` +
+            `${result.unstableRuns.length} of ${valid.length} Runs unstable`,
+        );
+      } catch (error) {
+        // An abort inside Stage 1a still leaves an honest, incomplete record
+        // that names the stage it died in.
+        state = await deriveState(services, diagnosisDir);
+        const partialRuns = await readRunSummaries(services, diagnosisDir, state);
+        await writeDiagnosisFiles(
+          services, diagnosisDir, task, config, state, partialRuns, false, 'stopped by a failure',
+          '1a', null, 'stopped',
+        );
+        throw error;
+      }
+    }
+
+    const complete = stage0Complete;
     const runs = await readRunSummaries(services, diagnosisDir, state);
     const diagnosis = await writeDiagnosisFiles(
       services,
@@ -273,8 +332,9 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       runs,
       complete,
       stopReason,
-      '0',
-      null,
+      reachedStage,
+      reverify,
+      stage1aStatus,
     );
     if (!complete && (stopReason === 'budget' || stopReason === 'daily-limit')) {
       progress(
@@ -304,6 +364,7 @@ async function writeDiagnosisFiles(
   stoppedReason: string | null,
   reachedStage: Stage,
   reverify: ReverifyFinding | null,
+  stage1a: StageStatus,
 ): Promise<Diagnosis> {
   const diagnosis = assembleDiagnosis({
     diagnosisId: path.basename(diagnosisDir),
@@ -319,7 +380,7 @@ async function writeDiagnosisFiles(
   await writeJsonAtomic(
     services,
     path.join(diagnosisDir, 'state.json'),
-    buildStateFile(state, complete ? 'done' : 'stopped'),
+    buildStateFile(state, complete ? 'done' : 'stopped', stage1a),
   );
   await writeJsonAtomic(services, path.join(diagnosisDir, 'diagnosis.json'), asJson(diagnosis));
   await writeTextAtomic(
@@ -385,6 +446,113 @@ async function readRunSummaries(
     runs.push(await summarizeRun(read));
   }
   return runs;
+}
+
+/** The Stage 1a experiment record's file (contracts section 17). */
+function reverifyRecordFile(diagnosisDir: string): string {
+  return path.join(diagnosisDir, 'experiments', 'reverify.json');
+}
+
+/**
+ * Runs Stage 1a, or reuses the record a previous process already wrote for
+ * exactly these Runs: the record is the result, trusted the way the Tapes are
+ * once its shape checks out. A record that is absent, unparseable or does not
+ * match the Runs makes the stage simply run again — it costs no requests.
+ */
+async function runStage1a(
+  services: Services,
+  diagnosisDir: string,
+  task: LoadedTask,
+  valid: readonly (SampleSummary & { outcome: Outcome })[],
+  progress: (line: string) => void,
+): Promise<ReverifyResult> {
+  const runIds = valid.map((sample) => sample.sampleId);
+  const existing = await readReverifyRecord(services, diagnosisDir);
+  if (
+    existing !== null &&
+    existing.length === runIds.length &&
+    existing.every((entry, index) => entry.sampleId === runIds[index])
+  ) {
+    progress('stage 1a: the experiment record on disk already covers these Runs; it is reused');
+    const unstableRuns = existing.filter((entry) => entry.unstable).map((entry) => entry.sampleId);
+    return {
+      entries: existing,
+      flakyVerifier: unstableRuns.length > 0,
+      unstableRuns,
+      // The per-Run reasons are transient; the caveat is re-derived from the
+      // record's own repeats.
+      problems: [],
+    };
+  }
+  const result = await reverifyRuns({
+    task,
+    services,
+    runs: valid.map((sample) => ({ sampleId: sample.sampleId, outcome: sample.outcome })),
+    samplesDir: samplesDir(diagnosisDir),
+    reverifyDir: path.join(diagnosisDir, 'experiments', 'reverify'),
+  });
+  await writeJsonAtomic(services, reverifyRecordFile(diagnosisDir), reverifyRecordJson(result.entries));
+  return result;
+}
+
+/** The record as `experiments/reverify.json` holds it (contracts section 17). */
+function reverifyRecordJson(entries: readonly ReverifyEntry[]): JsonValue {
+  return entries.map((entry) => ({
+    sampleId: entry.sampleId,
+    originalOutcome: entry.originalOutcome,
+    repeats: [...entry.repeats],
+    unstable: entry.unstable,
+  }));
+}
+
+/** Reads the record; null when it is absent, unparseable or not well-formed. */
+async function readReverifyRecord(
+  services: Services,
+  diagnosisDir: string,
+): Promise<readonly ReverifyEntry[] | null> {
+  let value: JsonValue;
+  try {
+    value = await readJsonFile(reverifyRecordFile(diagnosisDir), services);
+  } catch {
+    return null;
+  }
+  return checkedReverifyEntries(value);
+}
+
+/** The record's shape, checked as strictly as the state is: the four fields,
+ * outcomes in {pass, fail}, five repeats or none (a Run that could not be
+ * re-checked), and `unstable` agreeing with its own data. */
+function checkedReverifyEntries(value: JsonValue): readonly ReverifyEntry[] | null {
+  if (!Array.isArray(value)) return null;
+  const entries: ReverifyEntry[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
+    const record = item as Record<string, unknown>;
+    if (
+      typeof record['sampleId'] !== 'string' ||
+      (record['originalOutcome'] !== 'pass' && record['originalOutcome'] !== 'fail') ||
+      typeof record['unstable'] !== 'boolean' ||
+      !Array.isArray(record['repeats'])
+    ) {
+      return null;
+    }
+    const repeats: Outcome[] = [];
+    for (const repeat of record['repeats']) {
+      if (repeat !== 'pass' && repeat !== 'fail') return null;
+      repeats.push(repeat);
+    }
+    if (repeats.length !== 0 && repeats.length !== REVERIFY_REPEATS) return null;
+    if (repeats.some((outcome) => outcome !== record['originalOutcome']) !== record['unstable']) {
+      return null;
+    }
+    entries.push({
+      sampleId: record['sampleId'],
+      originalOutcome: record['originalOutcome'],
+      repeats,
+      unstable: record['unstable'],
+    });
+  }
+  return entries;
 }
 
 /** The API key of a live provider, when the environment holds one. */
