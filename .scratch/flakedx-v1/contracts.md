@@ -26,18 +26,29 @@ One package, no runtime dependencies. Each module is a directory under `src/` wi
 
 ## 2. Toolchain rules (binding, verified on the dev machine)
 
-- Node 25: pinned in `engines`, in the version file, and in CI. CI runs on Linux and Windows.
-- TypeScript: strict, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `allowImportingTsExtensions`, no emit, NodeNext resolution. Relative imports carry the `.ts` extension. No `enum`, no parameter properties, no `namespace`. Type-only imports use `import type`, and typecheck runs in CI so an `import type` of a missing module is caught.
-- Tests: Node's built-in runner, strict assertions, files named `*.test.ts` next to the code. fast-check for property tests.
+Verified on 2026-12-24 with Node 25.2.1 and npm 11.6.2 on Windows 11.
+
+- Node 25: pinned in `engines`, in `.node-version`, and in CI (`.github/workflows/ci.yml`, on `ubuntu-latest` and `windows-latest`). `.npmrc` sets `engine-strict`, so `npm ci` refuses another major. `@types/node` is pinned to major 25, because its latest release documents Node 26.
+- Commands: `npm test` is `node --test "src/**/*.test.ts"`, `npm run typecheck` is `tsc --noEmit`, `npm run lint` is `eslint .`. They are listed in `AGENTS.md`.
+- Node 25 loads `.ts` directly by type stripping: no build step, no flag, no warning. Imports carry the `.ts` extension, and only erasable syntax runs; Node throws `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX` on anything else.
+- Compiler: `typescript` is pinned to `~6.0.3`, the newest release that ships the JavaScript compiler API. `npm install -D typescript` installs 7.1, whose package exports only `version`, and typescript-eslint 8.77 refuses it with `typescript-eslint does not support TS 7.0`. TypeScript 6.0.3 and 7.1.2 accept the same options and report the same errors on the same file, so one compiler serves both the typecheck and the lint; they are upgraded together once typescript-eslint supports 7. TypeScript 7 also refuses file arguments beside a `tsconfig.json` (TS5112), so the typecheck names none.
+- TypeScript: `strict`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `allowImportingTsExtensions`, `module` and `moduleResolution` `NodeNext`, `noEmit`, `target` and `lib` `esnext`, `types: ["node"]`. Relative imports carry the `.ts` extension. No `enum`, no parameter properties, no `namespace`. Type-only imports use `import type`, and typecheck runs in CI so an `import type` of a missing module is caught.
+- Proof of the three bans, each with a temporary file in `src/` and `npm run typecheck`, then removed: an `enum` fails with TS1294, a parameter property fails with TS1294, and `import type` of a missing module fails with TS2307. Node would have loaded the third file without complaint, because `import type` is erased; only the typecheck catches it.
+- Tests: Node's built-in runner, strict assertions, files named `*.test.ts` next to the code that import from the module's `index.ts`. The test script names its pattern because the default discovery runs every `*.test.js` in the repository too, which would one day include Task workspaces. Property tests use fast-check 5, which is ESM-only and has no default export: `import * as fc from 'fast-check'`.
+- Lint: ESLint 10 with typescript-eslint's `recommended` configuration, without type information, so the lint does not build a compiler program.
+- Development dependencies are only the compiler, the lint tooling, fast-check and Node's type definitions. There are no runtime dependencies.
 - A `.gitattributes` with `* -text`: no line-ending conversion anywhere, so digests match across operating systems.
-- Filesystem mutations go through one retry helper (up to five attempts with backoff) because antivirus software causes transient locking on Windows.
+- Filesystem mutations go through `withFsRetry` (section 4), because antivirus software causes transient locking on Windows.
 - Sandboxes live under a short root: the OS temp directory, then `fdx`, then the diagnosis id. The real long paths must stay under 200 characters.
 
 ## 3. Identifiers, hashing, time
 
 - Hashes are SHA-256, lowercase hex.
 - Canonical JSON: keys sorted by UTF-8 byte order, no insignificant whitespace, UTF-8, finite numbers only.
-- Sample id: `s-` plus 12 hex characters. Diagnosis id: `d-` plus 12 hex characters. Tool call id: `c-` plus 8 hex characters.
+- Sample id: `s-` plus 12 hex characters. Diagnosis id: `d-` plus 12 hex characters. Tool call id: `c-` plus 8 hex characters. Hex is lowercase.
+- `sha256Hex(text | bytes)` returns the hash. Text is hashed as UTF-8.
+- `canonicalJson(value)` returns the canonical form of any JSON value (`null`, a boolean, a finite number, a string, an array or an object). Keys are ordered by code point, which is the same as UTF-8 byte order; a lone surrogate is ordered by its code unit. Any value that is not JSON, such as a non-finite number, `undefined` or a bigint, throws an `ApparatusError` that names the path of the first one found.
+- Identifiers are drawn from a `Rng` the caller provides: `newSampleId`, `newDiagnosisId` and `newToolCallId`, one hex digit per `rng.int(16)`. Production code seeds one `Rng` from a cryptographic source once, at the edge (`cryptoRng()`, also the `rng` of `systemServices()`), and passes it down. Tests pass `createRng(seed)`. Nothing draws from `Math.random`.
 - Time is integer milliseconds since the epoch, from the injected clock. Timestamps are printed as ISO 8601 in UTC.
 
 ## 4. Injected services
@@ -52,6 +63,33 @@ Services   { clock, rng, sleeper }
 ```
 
 `fork(label)` returns an independent stream, so a sub-part cannot change another's sequence by drawing a different number of times.
+
+Constructors, all in `core`:
+
+```
+createRng(seed: number): Rng       deterministic; seed is an integer in [0, 2^32)
+cryptoRng(): Rng                   seeded from node:crypto
+systemServices(): Services         the system clock, cryptoRng() and a real timer
+createVirtualTime(startMs = 0)     { clock, sleeper, sleeps } for tests
+```
+
+- `systemServices()` is the only place that reads the system clock, a cryptographic source or a real timer.
+- `createVirtualTime` is what tests use. Its `sleep(ms)` records `ms` in `sleeps` and advances `clock` by `ms`, without waiting. Its `clock` is a `ManualClock`: a `Clock` with `advance(ms)`.
+- `createRng` throws a `RangeError` for any other seed.
+
+The generator behind `createRng` is sfc32 (Blackman and Vigna, 2021) with the step function of PractRand's `Raw::sfc32`. All arithmetic is modulo 2^32: `t = a + b + counter`, then `counter` goes up by one, `a = b ^ (b >>> 9)`, `b = c + (c << 3)`, `c = rotl(c, 21) + t`, and the output is `t`. The seed gives `a = 0`, `b = seed`, `c = mix(seed ^ 0x9e3779b9)`, `counter = 1`, where `mix` is MurmurHash3's `fmix32`, and 12 outputs are discarded first.
+
+- `next()` is `t / 2^32`: in [0, 1) with 32 bits of resolution.
+- `int(maxExclusive)` is uniform in [0, maxExclusive) for an integer `maxExclusive` from 1 to 2^32, by rejection sampling. Anything else throws a `RangeError`.
+- `fork(label)` returns `createRng` of a seed derived from the parent's own seed and the UTF-8 bytes of `label`: FNV-1a started at `seed ^ 0x811c9dc5`, then `mix`. A forked stream therefore depends on the root seed and the labels along its path, and on nothing else: not on how many numbers its parent or a sibling has drawn. Forking the same label again gives the same stream again.
+- `rng.test.ts` pins the first outputs of a fixed seed against a reference written independently from PractRand's C++, so a change to the generator is a visible change to every recorded draw seed.
+
+The filesystem retry helper is `withFsRetry(services, operation)`.
+
+- It runs `operation`, which may be synchronous or asynchronous, up to five times.
+- After a failure whose `code` is `EBUSY`, `EPERM` or `ENOTEMPTY` (the three forms a Windows sharing violation and a directory that is still being deleted take), it sleeps through `services.sleeper` for 25, 50, 100 then 200 ms and tries again.
+- After the fifth failure it rethrows the last error unchanged; the caller decides what it means (section 12: retry, then Void).
+- Any other error is rethrown at once, without sleeping.
 
 ## 5. Task manifest
 
@@ -192,6 +230,17 @@ Every failure lands in exactly one row.
 | Verifier exceeds its timeout | fail | Outcome fail, reason `verifier_timeout` |
 | Copy or snapshot fails with a sharing violation | transient filesystem | Retry, then Void |
 | Budget exhausted before a Model call | budget | Stop cleanly. The Sample in flight is discarded. Diagnosis incomplete. Exit 3 |
+
+The classes are in `core`. Each one extends `FlakeDxError`, so `error.class` is always one of the six names in the Class column above, and each constructor takes an optional `cause`.
+
+| Class | Error | Also carries |
+| --- | --- | --- |
+| rate-limit | `RateLimitError` | `waitMs`: the wait the provider asked for |
+| daily-limit | `DailyLimitError` | `waitMs`: the wait until the allowance returns, or `null` when the provider did not say |
+| transport | `TransportError` | |
+| configuration | `ConfigurationError` | |
+| apparatus | `ApparatusError` | |
+| budget | `BudgetError` | |
 
 ## 13. Tape
 
