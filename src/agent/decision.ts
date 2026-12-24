@@ -1,4 +1,4 @@
-import { isPlainObject } from './plain-object.ts';
+import { isPlainObject } from '../core/index.ts';
 import type { Observation } from './conversation.ts';
 import type { Action, ModelResponse } from './model.ts';
 import type { ToolDeclaration } from '../tools/index.ts';

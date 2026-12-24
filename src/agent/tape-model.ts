@@ -2,7 +2,7 @@ import { ApparatusError } from '../core/index.ts';
 import type { TapeEvent } from '../tape/index.ts';
 import { SAMPLING } from './profile.ts';
 import type { ModelPort, ModelResponse } from './model.ts';
-import { isPlainObject } from './plain-object.ts';
+import { isPlainObject } from '../core/index.ts';
 
 /**
  * The Tape Model: a fake Model that answers with a Tape's recorded Model
