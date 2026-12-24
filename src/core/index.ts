@@ -2,6 +2,7 @@ export { createRng, cryptoRng } from './rng.ts';
 export type { Rng } from './rng.ts';
 export { canonicalJson } from './canonical-json.ts';
 export type { JsonObject, JsonValue } from './canonical-json.ts';
+export { sha256Hex } from './hash.ts';
 export {
   ApparatusError,
   BudgetError,
