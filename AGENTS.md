@@ -28,9 +28,10 @@ that decides the outcome.
 - The Model never supplies shell text. Commands are named, fixed and declared
   by the Task.
 - A module is a directory under `src/` whose `index.ts` is its only public
-  surface. Tests sit beside the code and import from `./index.ts`. Only
-  erasable TypeScript runs: no `enum`, no parameter properties, and imports
-  carry the `.ts` extension.
+  surface. Its tests are `*.test.ts` files beside the code that import from
+  `./index.ts`; `src/toolchain.test.ts` guards the toolchain rules themselves.
+  Only erasable TypeScript runs: no `enum`, no parameter properties, and
+  imports carry the `.ts` extension.
 
 ## Commands
 
