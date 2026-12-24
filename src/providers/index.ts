@@ -19,3 +19,5 @@ export {
   utcDate,
 } from './ledger.ts';
 export type { DailyLedgerOptions, LedgerFile } from './ledger.ts';
+export { createBudget } from './budget.ts';
+export type { Budget, BudgetCap } from './budget.ts';
