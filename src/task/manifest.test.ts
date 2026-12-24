@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadTask } from './index.ts';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
 
@@ -154,7 +155,7 @@ async function assertRejected(
 }
 
 test('the seeded Task flaky-verifier-a loads cleanly', async () => {
-  const dir = path.fileURLToPath(new URL('../../../tasks/flaky-verifier-a', import.meta.url));
+  const dir = fileURLToPath(new URL('../../tasks/flaky-verifier-a', import.meta.url));
   const task = await loadTask(dir, services());
 
   assert.equal(task.manifest.id, 'flaky-verifier-a');
