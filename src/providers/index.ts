@@ -21,3 +21,10 @@ export {
 export type { DailyLedgerOptions, LedgerFile } from './ledger.ts';
 export { createBudget } from './budget.ts';
 export type { Budget, BudgetCap } from './budget.ts';
+export {
+  createProviderModel,
+  DEFAULT_SAMPLING,
+  DEFAULT_TRANSPORT_BACKOFF_MS,
+  VoidResponseError,
+} from './client.ts';
+export type { ProviderListeners, ProviderModelOptions } from './client.ts';
