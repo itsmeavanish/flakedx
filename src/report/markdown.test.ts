@@ -38,6 +38,28 @@ function diagnosisOf(samples: SampleSummary[], runs: DiagnosisRun[] = [], comple
   });
 }
 
+/** A Diagnosis whose Stage 1a ran, with the given finding. */
+function diagnosisOf1a(
+  samples: SampleSummary[],
+  runs: DiagnosisRun[],
+  reverify: { flakyVerifier: boolean; unstableRuns: string[] },
+): Diagnosis {
+  return assembleDiagnosis({
+    diagnosisId: 'd-000000000009',
+    task: TASK,
+    config: { k: samples.length, maxStage: '1a', provider: null, model: null, maxRequests: null },
+    state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
+    runs,
+    complete: true,
+    stoppedReason: null,
+    reachedStage: '1a',
+    reverify: {
+      ...reverify,
+      rechecked: samples.filter((sample) => sample.outcome !== null).length,
+    },
+  });
+}
+
 test('the all-pass report shows k, counts, the Wilson interval and both exact bounds', () => {
   const markdown = diagnosisToMarkdown(
     diagnosisOf([summary('s-a', 'pass', null), summary('s-b', 'pass', null), summary('s-v', null, 'length')]),
@@ -75,6 +97,41 @@ test('the flaky report names the pending attribution', () => {
   );
   assert.match(markdown, /Flaky: 1 of 3 Runs failed/);
   assert.match(markdown, /Attribution is decided by stages 1a and above/);
+});
+
+test("stage 1a ran and found a flaky Verifier: the report shows the stage, its result and the unstable Runs", () => {
+  const runs: DiagnosisRun[] = [
+    { sampleId: 's-a', outcome: 'pass', verdict: null, steps: [] },
+    { sampleId: 's-b', outcome: 'fail', verdict: null, steps: [] },
+    { sampleId: 's-c', outcome: 'pass', verdict: null, steps: [] },
+  ];
+  const markdown = diagnosisToMarkdown(
+    diagnosisOf1a(
+      [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'pass', null)],
+      runs,
+      { flakyVerifier: true, unstableRuns: ['s-a', 's-b'] },
+    ),
+  );
+
+  assert.match(markdown, /## Stage 1a — Verifier replay/);
+  assert.match(markdown, /- Complete: reached stage 1a/);
+  assert.match(markdown, /The Verifier is flaky: 2 of 3 Runs' verdicts did not reproduce over five re-checks each\./);
+  assert.match(markdown, /- s-a — original verdict pass/);
+  assert.match(markdown, /- s-b — original verdict fail/);
+  // The headline carries the finding, and the flaky reading stands bare.
+  assert.match(markdown, /Flaky: 1 of 3 Runs failed\. The Verifier is flaky: 2 of 3 verdicts did not reproduce\./);
+});
+
+test("stage 1a ran and the Verifier is stable: the report says so and lists nothing", () => {
+  const runs: DiagnosisRun[] = [{ sampleId: 's-a', outcome: 'fail', verdict: null, steps: [] }];
+  const markdown = diagnosisToMarkdown(
+    diagnosisOf1a([summary('s-a', 'fail', null)], runs, { flakyVerifier: false, unstableRuns: [] }),
+  );
+
+  assert.match(markdown, /## Stage 1a — Verifier replay/);
+  assert.match(markdown, /The Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore\./);
+  assert.match(markdown, /No Run is verifier-unstable\./);
+  assert.doesNotMatch(markdown, /original verdict/);
 });
 
 test('an incomplete report says so and invents no rate', () => {
