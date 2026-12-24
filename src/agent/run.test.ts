@@ -539,6 +539,67 @@ test('the budget hook stops the loop; the Sample is a discarded Void', async (t)
   assert.equal(finished['incomplete'], true);
 });
 
+test('a response the port voids finishes the Tape as a Void and is returned, not thrown', async (t) => {
+  const task = await makeTask(
+    t,
+    taskManifest({
+      workspaceTools: [],
+      commands: [],
+      verifier: { argv: [process.execPath, '-e', 'process.exit(0)'], timeoutMs: 20_000 },
+    }),
+    {},
+  );
+  // The Void row's carrier (ticket 06): an Error carrying a string voidReason.
+  // The loop never sees the providers module; the runner recognises the shape.
+  const voidError = new Error('the provider cut the answer off');
+  (voidError as { voidReason?: unknown }).voidReason = 'length';
+  const model: ModelPort = {
+    meta: { provider: 'scripted', model: 'scripted-test-model', sampling: { temperature: null, maxOutputTokens: 256, reasoningEffort: null } },
+    complete: async () => {
+      throw voidError;
+    },
+  };
+  const sampleDir = makeSampleDir(t);
+  const result = await runSample({ task, sampleDir, services: realTimeServices(13), model });
+
+  assert.equal(result.outcome, null);
+  assert.equal(result.void, 'length');
+  assert.equal(result.incomplete, true);
+  assert.equal(result.stopped, 'void');
+  assert.equal(result.requests, 1);
+  // The Tape finished honestly: a Void with no Outcome, no Verifier.
+  const read = await readWhole(sampleDir);
+  assert.equal(read.events.some((event) => event.kind === 'verifier'), false);
+  const finished = dataOf(read.events[read.events.length - 1]);
+  assert.equal(finished['void'], 'length');
+  assert.equal(finished['outcome'], null);
+  assert.equal(finished['incomplete'], true);
+  assert.equal(finished['requests'], 1);
+});
+
+test('an error without a voidReason still escapes the runner unfinished', async (t) => {
+  const task = await makeTask(
+    t,
+    taskManifest({
+      workspaceTools: [],
+      commands: [],
+      verifier: { argv: [process.execPath, '-e', 'process.exit(0)'], timeoutMs: 20_000 },
+    }),
+    {},
+  );
+  const model: ModelPort = {
+    meta: { provider: 'scripted', model: 'scripted-test-model', sampling: { temperature: null, maxOutputTokens: 256, reasoningEffort: null } },
+    complete: async () => {
+      throw new ConfigurationError('no key for this provider');
+    },
+  };
+  const sampleDir = makeSampleDir(t);
+  await assert.rejects(runSample({ task, sampleDir, services: realTimeServices(14), model }), ConfigurationError);
+  const read = await readWhole(sampleDir);
+  // Honestly unfinished: resume discards it, and its requests stay charged.
+  assert.equal(read.events.some((event) => event.kind === 'sample_finished'), false);
+});
+
 test('a draw seed is drawn from the caller rng when none is given, and recorded on the Tape', async (t) => {
   const task = await makeTask(
     t,

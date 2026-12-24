@@ -1,0 +1,175 @@
+import { readdir } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import path from 'node:path';
+import { withFsRetry, type JsonValue, type Services } from '../core/index.ts';
+import { readTape, type Outcome, type SampleKind, type TapeReadResult } from '../tape/index.ts';
+
+/**
+ * The Diagnosis's state, derived from the Tapes on every resume and never
+ * trusted over them (contracts section 17). `state.json` is only a cache of
+ * what this function answers from the Samples themselves.
+ */
+
+/** The stages a Diagnosis runs, in order (contracts section 18). */
+export const STAGES = ['0', '1a', '1b', '2'] as const;
+
+/** A stage's name. */
+export type Stage = (typeof STAGES)[number];
+
+/** A stage's status in `state.json`. */
+export type StageStatus = 'pending' | 'running' | 'done' | 'stopped';
+
+/** One finished Sample as the Tapes see it. */
+export interface SampleSummary {
+  readonly sampleId: string;
+  readonly kind: SampleKind;
+  readonly outcome: Outcome | null;
+  readonly void: string | null;
+  readonly incomplete: boolean;
+  readonly requests: number;
+  readonly tokens: number;
+  readonly durationMs: number;
+  /** The `sample_finished` event's timestamp: the collection order. */
+  readonly finishedAtMs: number;
+}
+
+/** Everything the Samples on the disk say, without trusting any cache. */
+export interface DerivedState {
+  /** Finished Samples, ordered by finish time then id. */
+  readonly samples: SampleSummary[];
+  /** Samples without a trustworthy finish event: discarded, their requests charged. */
+  readonly discarded: readonly string[];
+  /** What every Tape spent, the discarded ones included. */
+  readonly spent: { readonly requests: number; readonly tokens: number };
+}
+
+/** The directory that holds every Sample of a Diagnosis. */
+export function samplesDir(diagnosisDir: string): string {
+  return path.join(diagnosisDir, 'samples');
+}
+
+/**
+ * Reads every Sample directory and derives the state from its Tape. A Sample
+ * whose Tape has no verifiable `sample_finished` event is discarded — it never
+ * happened as a Run or a Void — but the requests its verified prefix recorded
+ * stay charged: a Model call spent is spent.
+ */
+export async function deriveState(services: Services, diagnosisDir: string): Promise<DerivedState> {
+  const root = samplesDir(diagnosisDir);
+  let entries: Dirent[];
+  try {
+    entries = await withFsRetry(services, () => readdir(root, { withFileTypes: true }));
+  } catch {
+    return { samples: [], discarded: [], spent: { requests: 0, tokens: 0 } };
+  }
+
+  const samples: SampleSummary[] = [];
+  const discarded: string[] = [];
+  let requests = 0;
+  let tokens = 0;
+
+  for (const entry of entries.sort(byName)) {
+    if (!entry.isDirectory()) continue;
+    const read = await readTape(path.join(root, entry.name), services).catch(() => null);
+    if (read === null) {
+      discarded.push(entry.name);
+      continue;
+    }
+    const summary = summarise(read);
+    requests += summary === null ? prefixRequests(read) : summary.requests;
+    tokens += summary === null ? prefixTokens(read) : summary.tokens;
+    if (summary === null) {
+      discarded.push(entry.name);
+    } else {
+      samples.push(summary);
+    }
+  }
+
+  samples.sort(byFinishThenId);
+  return { samples, discarded, spent: { requests, tokens } };
+}
+
+/** A Tape's `sample_finished` summary, or null when there is none to trust. */
+function summarise(read: TapeReadResult): SampleSummary | null {
+  const started = read.events[0];
+  if (started === undefined || started.kind !== 'sample_started') return null;
+  const last = read.events[read.events.length - 1];
+  if (last === undefined || last.kind !== 'sample_finished') return null;
+  const data = last.data as {
+    outcome: Outcome | null;
+    void: string | null;
+    incomplete: boolean;
+    requests: number;
+    tokens: number;
+    durationMs: number;
+  };
+  if (typeof data.requests !== 'number' || typeof data.tokens !== 'number') return null;
+  const begun = started.data as { sampleId: string; kind: SampleKind };
+  return {
+    sampleId: begun.sampleId,
+    kind: begun.kind,
+    outcome: data.outcome,
+    void: data.void,
+    incomplete: data.incomplete,
+    requests: data.requests,
+    tokens: data.tokens,
+    durationMs: typeof data.durationMs === 'number' ? data.durationMs : 0,
+    finishedAtMs: last.t,
+  };
+}
+
+function prefixRequests(read: TapeReadResult): number {
+  return read.events.filter((event) => event.kind === 'model_request').length;
+}
+
+function prefixTokens(read: TapeReadResult): number {
+  let tokens = 0;
+  for (const event of read.events) {
+    if (event.kind !== 'model_response') continue;
+    const usage = (event.data as { usage?: { inputTokens?: unknown; outputTokens?: unknown } }).usage;
+    if (
+      usage !== undefined &&
+      typeof usage.inputTokens === 'number' &&
+      typeof usage.outputTokens === 'number'
+    ) {
+      tokens += usage.inputTokens + usage.outputTokens;
+    }
+  }
+  return tokens;
+}
+
+function byName(a: { name: string }, b: { name: string }): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+function byFinishThenId(a: SampleSummary, b: SampleSummary): number {
+  if (a.finishedAtMs !== b.finishedAtMs) return a.finishedAtMs - b.finishedAtMs;
+  return a.sampleId < b.sampleId ? -1 : a.sampleId > b.sampleId ? 1 : 0;
+}
+
+/** The `state.json` value: the stages' statuses and their Samples. */
+export function buildStateFile(state: DerivedState, stage0: StageStatus): JsonValue {
+  const stage0Samples: JsonValue[] = state.samples.map((sample) => sampleSummaryJson(sample));
+  const stages: Record<string, JsonValue> = {};
+  for (const stage of STAGES) {
+    stages[stage] =
+      stage === '0'
+        ? { status: stage0, samples: stage0Samples }
+        : { status: 'pending', samples: [] };
+  }
+  return { schemaVersion: 1, stages };
+}
+
+function sampleSummaryJson(sample: SampleSummary): JsonValue {
+  return {
+    sampleId: sample.sampleId,
+    kind: sample.kind,
+    outcome: sample.outcome,
+    void: sample.void,
+    incomplete: sample.incomplete,
+    requests: sample.requests,
+    tokens: sample.tokens,
+    durationMs: sample.durationMs,
+    finishedAtMs: sample.finishedAtMs,
+  };
+}
