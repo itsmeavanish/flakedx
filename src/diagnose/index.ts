@@ -279,6 +279,9 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
           `flakedx diagnose ${options.taskDir} --resume ${diagnosisDir}`,
       );
     }
+    if (aborted) {
+      progress(`three consecutive Voids aborted the collection at ${validRuns(state)} of ${config.k} Runs`);
+    }
     return { exitCode: complete ? 0 : aborted ? 2 : 3, diagnosisDir, diagnosis };
   } finally {
     await lock.release();

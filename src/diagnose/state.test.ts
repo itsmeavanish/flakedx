@@ -150,10 +150,13 @@ test('finished Samples are summarised, and one without a finish event is discard
 
   const state = await deriveState(virtualServices(), dir);
   // Finish order: the Void never ran a Verifier, so its clock (advanced only
-  // by real child polls) stayed at zero and it finished first.
+  // by real child polls) stayed at zero and it finished first; the two
+  // verified Samples' relative order depends on real child durations, so only
+  // the Void's lead and the set are asserted.
+  assert.equal(state.samples[0]?.sampleId, voided);
   assert.deepEqual(
-    state.samples.map((sample) => sample.sampleId),
-    [voided, ...[good1, good2].sort()],
+    [...state.samples.map((sample) => sample.sampleId)].sort(),
+    [good1, voided, good2].sort(),
   );
   const voidSample = state.samples.find((sample) => sample.sampleId === voided);
   assert.equal(voidSample?.outcome, null);

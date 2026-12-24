@@ -5,6 +5,9 @@
   "description": "Differential diagnosis for flaky AI agents: run a task N times and attribute the variance to the model or the environment.",
   "type": "module",
   "license": "MIT",
+  "bin": {
+    "flakedx": "bin/flakedx.ts"
+  },
   "author": "Avanish Upadhyay",
   "engines": {
     "node": "25"
