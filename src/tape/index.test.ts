@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -142,4 +142,76 @@ test('readTape throws when events.jsonl cannot be read at all', async (t) => {
     readTape(sampleDir, servicesOn(createVirtualTime())),
     /cannot be read/,
   );
+});
+
+/** Rewrites line `lineNo` (1-based) of events.jsonl from the parsed event. */
+async function rewriteLine(
+  sampleDir: string,
+  lineNo: number,
+  change: (event: Record<string, unknown>) => void,
+): Promise<void> {
+  const path = join(sampleDir, 'events.jsonl');
+  const lines = (await readFile(path, 'utf8')).split('\n');
+  const event = JSON.parse(lines[lineNo - 1]) as Record<string, unknown>;
+  change(event);
+  lines[lineNo - 1] = JSON.stringify(event);
+  await writeFile(path, lines.join('\n'));
+}
+
+test('a changed byte in a middle event fails verification and names that event', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  await writtenTape(sampleDir, time);
+  await rewriteLine(sampleDir, 3, (event) => {
+    (event.data as Record<string, unknown>).name = 'write_file';
+  });
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, false);
+  assert.ok(tape.tornTail === null);
+  assert.equal(tape.firstBadEvent?.line, 3);
+  assert.equal(tape.firstBadEvent?.seq, 3);
+  assert.equal(tape.firstBadEvent?.reason, 'hash-mismatch');
+  // the verified prefix before the bad event is still returned
+  assert.equal(tape.events.length, 2);
+});
+
+test('a changed byte in the first event names the first event', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  await writtenTape(sampleDir, time);
+  await rewriteLine(sampleDir, 1, (event) => {
+    (event.data as Record<string, unknown>).drawSeed = 1;
+  });
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, false);
+  assert.equal(tape.firstBadEvent?.line, 1);
+  assert.equal(tape.firstBadEvent?.seq, 1);
+  assert.equal(tape.firstBadEvent?.reason, 'hash-mismatch');
+  assert.equal(tape.events.length, 0);
+});
+
+test('a tampered prev caught even when the tamperer recomputes the hash', async (t) => {
+  const sampleDir = await tempDir(t);
+  const time = createVirtualTime();
+  await writtenTape(sampleDir, time);
+  await rewriteLine(sampleDir, 3, (event) => {
+    event.prev = '0'.repeat(64);
+    event.hash = sha256Hex(
+      canonicalJson({
+        seq: event.seq,
+        prev: event.prev,
+        t: event.t,
+        step: event.step,
+        kind: event.kind,
+        data: event.data,
+      }),
+    );
+  });
+
+  const tape = await readTape(sampleDir, servicesOn(time));
+  assert.equal(tape.ok, false);
+  assert.equal(tape.firstBadEvent?.reason, 'prev-mismatch');
+  assert.equal(tape.firstBadEvent?.seq, 3);
 });
