@@ -218,12 +218,15 @@ export class TapeWriter {
    * Appends one event, assigning its sequence number, previous hash, own hash
    * and the injected clock's timestamp. The `step` field is assigned from the
    * number of `model_response` events so far, which is exactly the boundary the
-   * reader derives Steps from.
+   * reader derives Steps from. State advances only once the line is on the
+   * disk, so a failed append can be retried without skipping a step.
    */
   async append(kind: EventKind, data: JsonValue): Promise<TapeEvent> {
     this.assertNotFinished();
-    if (kind === 'model_response') this.stepCount += 1;
-    return this.writeEvent(kind, data, this.services.clock.now());
+    const step = kind === 'model_response' ? this.stepCount + 1 : this.stepCount;
+    const event = await this.writeEvent(kind, data, this.services.clock.now(), step);
+    if (step !== null) this.stepCount = step;
+    return event;
   }
 
   /**
@@ -251,6 +254,7 @@ export class TapeWriter {
         durationMs: t - this.startedAtMs,
       },
       t,
+      this.stepCount,
     );
     this.finished = true;
     return event;
@@ -285,14 +289,19 @@ export class TapeWriter {
     });
   }
 
-  private async writeEvent(kind: EventKind, data: JsonValue, t: number): Promise<TapeEvent> {
+  private async writeEvent(
+    kind: EventKind,
+    data: JsonValue,
+    t: number,
+    step: number,
+  ): Promise<TapeEvent> {
     // Redaction comes first, so both the inline event and any blob hold the
     // redacted form and the hash chain covers exactly what is on the disk.
-    const redacted = redactStrings(data, this.secrets);
+    const redacted = mapJsonStrings(data, (text) => redact(text, this.secrets));
     // Oversized strings leave the log: they are written to blobs first, so the
     // reference in the event never dangles.
     const blobs: string[] = [];
-    const stored = extractBlobs(redacted, blobs);
+    const stored = mapJsonStrings(redacted, (text) => blobRef(text, blobs));
     for (const content of blobs) {
       await this.writeBlob(content);
     }
@@ -300,7 +309,7 @@ export class TapeWriter {
       seq: this.seq + 1,
       prev: this.prev,
       t,
-      step: this.stepCount === 0 ? null : this.stepCount,
+      step: step === 0 ? null : step,
       kind,
       data: stored,
     };
@@ -337,44 +346,32 @@ function isErrno(error: unknown, code: string): boolean {
 
 const REDACTED = '[redacted]';
 
-/** Replaces every occurrence of every secret in every string of `value`. */
-function redactStrings(value: JsonValue, secrets: readonly string[]): JsonValue {
-  if (typeof value === 'string') {
-    let out = value;
-    for (const secret of secrets) {
-      if (secret !== '') out = out.split(secret).join(REDACTED);
-    }
-    return out;
+/** Replaces every occurrence of every secret; an empty secret matches nothing. */
+function redact(text: string, secrets: readonly string[]): JsonValue {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret !== '') out = out.split(secret).join(REDACTED);
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactStrings(item, secrets));
-  }
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, redactStrings(item, secrets)]),
-    );
-  }
-  return value;
+  return out;
 }
 
-/**
- * Replaces every string over `BLOB_INLINE_MAX_BYTES` UTF-8 bytes with a
- * reference to the blob it is written to, collecting the contents to persist.
- * Strings at or under the threshold stay inline.
- */
-function extractBlobs(value: JsonValue, blobs: string[]): JsonValue {
-  if (typeof value === 'string') {
-    const bytes = Buffer.byteLength(value, 'utf8');
-    if (bytes <= BLOB_INLINE_MAX_BYTES) return value;
-    blobs.push(value);
-    return { blob: sha256Hex(value), bytes };
-  }
+/** The reference that replaces an oversized string, collecting its content. */
+function blobRef(text: string, blobs: string[]): JsonValue {
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes <= BLOB_INLINE_MAX_BYTES) return text;
+  blobs.push(text);
+  return { blob: sha256Hex(text), bytes };
+}
+
+/** Walks a JSON value and replaces every string with what `replace` returns. */
+function mapJsonStrings(value: JsonValue, replace: (text: string) => JsonValue): JsonValue {
+  if (typeof value === 'string') return replace(value);
   if (Array.isArray(value)) {
-    return value.map((item) => extractBlobs(item, blobs));
+    return value.map((item) => mapJsonStrings(item, replace));
   }
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, extractBlobs(item, blobs)]),
+      Object.entries(value).map(([key, item]) => [key, mapJsonStrings(item, replace)]),
     );
   }
   return value;
