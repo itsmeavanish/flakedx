@@ -1,4 +1,4 @@
-// ESLint 10 flat config. The compiler is pinned in package.json and shared
+// ESLint 10 flat config. The compiler is pinned in package.json and is shared
 // with `npm run typecheck`; no rule here needs type information.
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
@@ -10,4 +10,14 @@ export default tseslint.config(
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    // Task and example workspaces hold plain .mjs children (Verifiers), which
+    // the linter reads but `no-undef` cannot know are Node scripts. The Node
+    // globals they use are named by hand: no new dependency, and the list grows
+    // only when a workspace actually uses another one.
+    files: ['**/*.mjs'],
+    languageOptions: {
+      globals: { console: 'readonly', process: 'readonly' },
+    },
+  },
 );

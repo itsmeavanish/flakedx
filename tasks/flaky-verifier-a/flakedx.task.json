@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "flaky-verifier-a",
+  "title": "Flaky verifier, instance A",
+  "instruction": "Create a file named answer.txt in the workspace whose content is exactly the word kumquat (a trailing newline is fine). Use the write_file tool. Then reply with a short summary and no tool calls.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 2,
+  "workspaceTools": ["write_file"],
+  "commands": [],
+  "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 30000 },
+  "drawSeed": 20261222,
+  "expected": { "attribution": "environment-direct", "decidingStep": null, "via": "verifier" },
+  "policy": "./policy.mts"
+}

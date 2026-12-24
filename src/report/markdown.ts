@@ -21,7 +21,7 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
     `- Asked for: k = ${diagnosis.request.config.k}, max-stage ${diagnosis.request.config.maxStage}, ` +
       `model: ${modelName(diagnosis)}`,
     completeness.complete
-      ? '- Complete: reached the stage it was asked for'
+      ? `- Complete: reached stage ${completeness.reachedStage}`
       : `- Incomplete: stopped by ${completeness.reason ?? 'the unknown'} at stage ${completeness.reachedStage}`,
     '',
   );
@@ -52,6 +52,8 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
       );
     }
   }
+
+  lines.push(...stage1a(diagnosis, n), '');
 
   lines.push('## Cost', '');
   lines.push(
@@ -96,10 +98,51 @@ function headline(diagnosis: Diagnosis): string[] {
       `Not flaky: 0 of ${n} Runs failed. The unseen failure rate is at most ${fixed(stage0.failureBound)} (95%, one-sided).`,
     ];
   }
+  const flakyVerifierLine =
+    diagnosis.completeness.reachedStage === '1a' && diagnosis.reverify.flakyVerifier
+      ? ` The Verifier is flaky: ${diagnosis.reverify.unstableRuns.length} of ${n} verdicts did not reproduce.`
+      : '';
   if (stage0.fails === n) {
-    return [`All ${n} Runs failed. Not yet called systematic: stages 1a and above can prove otherwise.`];
+    // Whichever stage this Diagnosis has not run yet is the one that could
+    // still prove the failures systematic.
+    const next = diagnosis.completeness.reachedStage === '1a' ? '1b' : '1a';
+    return [`All ${n} Runs failed. Not yet called systematic: stages ${next} and above can prove otherwise.${flakyVerifierLine}`];
   }
-  return [`Flaky: ${stage0.fails} of ${n} Runs failed.`];
+  return [`Flaky: ${stage0.fails} of ${n} Runs failed.${flakyVerifierLine}`];
+}
+
+/** The Stage 1a section, when the Diagnosis reached Stage 1a. */
+function stage1a(diagnosis: Diagnosis, n: number): string[] {
+  if (diagnosis.completeness.reachedStage !== '1a') return [];
+  const lines = ['## Stage 1a — Verifier replay', ''];
+  if (!diagnosis.completeness.complete) {
+    // The stage was reached but the Diagnosis stopped inside it: no finding.
+    lines.push('Stage 1a began but did not complete; no finding is recorded.', '');
+    return lines;
+  }
+  lines.push(
+    "Every Run's final workspace was restored and the Verifier ran five more times, " +
+      'each from a fresh restore and a fresh seed.',
+    '',
+  );
+  if (diagnosis.reverify.flakyVerifier) {
+    const unstable = diagnosis.reverify.unstableRuns.length;
+    lines.push(`The Verifier is flaky: ${unstable} of ${n} Runs' verdicts did not reproduce over five re-checks each.`, '');
+    lines.push('Unstable Runs:');
+    for (const sampleId of diagnosis.reverify.unstableRuns) {
+      const run = diagnosis.runs.find((entry) => entry.sampleId === sampleId);
+      lines.push(run === undefined ? `- ${sampleId}` : `- ${sampleId} — original verdict ${run.outcome}`);
+    }
+    lines.push('');
+    return lines;
+  }
+  lines.push(
+    "The Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore.",
+    '',
+    'No Run is verifier-unstable.',
+    '',
+  );
+  return lines;
 }
 
 function modelName(diagnosis: Diagnosis): string {

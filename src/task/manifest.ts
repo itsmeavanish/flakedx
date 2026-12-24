@@ -42,7 +42,17 @@ export interface TaskDecidingStep {
 export interface TaskExpected {
   readonly attribution: Attribution;
   readonly decidingStep: TaskDecidingStep | null;
+  /**
+   * The route the expected Attribution is decided by (contracts section 5):
+   * `verifier` a verdict that did not reproduce, `replay` Actions that passed
+   * when re-issued, `steered` an answer that steered the Model. Null when the
+   * Task does not say.
+   */
+  readonly via: TaskVia | null;
 }
+
+/** The routes an expected Environment attribution can be decided by. */
+export type TaskVia = 'verifier' | 'replay' | 'steered';
 
 /** The manifest of contracts section 5, after validation. */
 export interface TaskManifest {
@@ -171,6 +181,10 @@ function expected(manifestPath: string, value: Record<string, unknown>): TaskExp
   return {
     attribution: oneOfThe(ATTRIBUTIONS)(manifestPath, 'expected.attribution', entry.attribution) as Attribution,
     decidingStep: decidingStep(manifestPath, entry),
+    via:
+      entry.via === undefined
+        ? null
+        : (oneOfThe(VIA_ROUTES)(manifestPath, 'expected.via', entry.via) as TaskVia),
   };
 }
 
@@ -405,5 +419,8 @@ const TOP_LEVEL_FIELDS = new Set([
 
 const COMMAND_FIELDS = new Set(['name', 'description', 'argv', 'timeoutMs', 'retryable']);
 const VERIFIER_FIELDS = new Set(['argv', 'timeoutMs']);
-const EXPECTED_FIELDS = new Set(['attribution', 'decidingStep']);
+const EXPECTED_FIELDS = new Set(['attribution', 'decidingStep', 'via']);
+
+/** The values `expected.via` accepts, the three routes to an Environment verdict. */
+const VIA_ROUTES: readonly string[] = ['verifier', 'replay', 'steered'];
 const DECIDING_STEP_FIELDS = new Set(['tool', 'occurrence']);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadTask } from './index.ts';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
 
@@ -16,7 +17,7 @@ type ManifestFixture = {
   [key: string]: unknown;
   commands: Array<Record<string, unknown>>;
   verifier: Record<string, unknown>;
-  expected: { attribution: string; decidingStep: unknown; [key: string]: unknown };
+  expected: { attribution: string; decidingStep: unknown; via?: unknown };
 };
 
 /** A manifest in which every optional field is present and valid. */
@@ -43,7 +44,7 @@ function fullManifest(): ManifestFixture {
     verifier: { argv: ['node', 'verify.mjs'], timeoutMs: 60000 },
     drawSeed: 20261222,
     volatileFields: ['timestamp', 'durationMs'],
-    expected: { attribution: 'environment-direct', decidingStep: null },
+    expected: { attribution: 'environment-direct', decidingStep: null, via: 'verifier' },
     policy: './policy.mts',
   };
 }
@@ -90,6 +91,7 @@ test('loadTask returns the manifest with paths normalised and a content hash', a
   assert.equal(task.manifest.commands[0]?.retryable, true);
   assert.equal(task.manifest.expected?.attribution, 'environment-direct');
   assert.equal(task.manifest.expected?.decidingStep, null);
+  assert.equal(task.manifest.expected?.via, 'verifier');
   assert.match(task.contentHash, /^[0-9a-f]{64}$/);
 });
 
@@ -152,6 +154,25 @@ async function assertRejected(
   });
 }
 
+test('the seeded Task flaky-verifier-a loads cleanly', async () => {
+  const dir = fileURLToPath(new URL('../../tasks/flaky-verifier-a', import.meta.url));
+  const task = await loadTask(dir, services());
+
+  assert.equal(task.manifest.id, 'flaky-verifier-a');
+  assert.equal(task.manifest.maxSteps, 2);
+  assert.deepEqual(task.manifest.workspaceTools, ['write_file']);
+  assert.deepEqual(task.manifest.commands, []);
+  assert.deepEqual(task.manifest.verifier, { argv: ['node', 'verify.mjs'], timeoutMs: 30_000 });
+  assert.deepEqual(task.manifest.expected, {
+    attribution: 'environment-direct',
+    decidingStep: null,
+    via: 'verifier',
+  });
+  assert.equal(task.manifest.policy, 'policy.mts');
+  // The Verifier runs from the sandbox, so it lives in the workspace template.
+  assert.equal(fs.existsSync(path.join(dir, 'workspace', 'verify.mjs')), true);
+});
+
 test('validation errors name the field and the file', async (t) => {
   const cases: Array<[string, (m: ManifestFixture) => void, RegExp]> = [
     ['missing id', (m) => delete m.id, /"id"/],
@@ -187,7 +208,8 @@ test('validation errors name the field and the file', async (t) => {
     ['drawSeed beyond 2^32', (m) => (m.drawSeed = 2 ** 32), /drawSeed/],
     ['volatileFields duplicate', (m) => (m.volatileFields = ['a', 'a']), /volatileFields/],
     ['expected bad attribution', (m) => (m.expected.attribution = 'luck'), /expected\.attribution/],
-    ['expected unknown field', (m) => (m.expected.surprise = 1), /expected/],
+    ['expected bad via', (m) => (m.expected.via = 'vibes'), /expected\.via/],
+    ['expected unknown field', (m) => ((m.expected as Record<string, unknown>).surprise = 1), /expected/],
     ['decidingStep occurrence zero', (m) =>
       (m.expected.decidingStep = { tool: 'run_tests', occurrence: 0 }), /expected\.decidingStep\.occurrence/],
     ['decidingStep unknown field', (m) =>
