@@ -1,0 +1,232 @@
+import path from 'node:path';
+import {
+  ConfigurationError,
+  createRng,
+  newSampleId,
+  type JsonValue,
+  type Services,
+} from '../core/index.ts';
+import { createSandbox, snapshot } from '../sandbox/index.ts';
+import { TapeWriter, type Outcome, type SampleKind } from '../tape/index.ts';
+import type { LoadedTask } from '../task/index.ts';
+import {
+  childObservation,
+  createTools,
+  isChildError,
+  launchChild,
+  planChild,
+  type ChildLaunch,
+} from '../tools/index.ts';
+import { AGENT_PROFILE_VERSION } from './profile.ts';
+import { loadPolicyModel } from './policy.ts';
+import { runLoop } from './loop.ts';
+import type { ModelPort } from './model.ts';
+
+/**
+ * The runner: one Sample, start to finish. It creates the sandbox, opens the
+ * Tape, runs the Agent loop, then the Verifier, and closes the Tape with
+ * exactly one of an Outcome or a Void. Everything the Environment draws comes
+ * from one stream seeded by the draw seed, so a Sample is reproducible from
+ * its draw seed alone; the identity it does not control (the Sample id) comes
+ * from the caller's stream.
+ */
+
+/** What one Sample needs (contracts sections 5, 9, 13 and 19). */
+export interface RunSampleOptions {
+  /** The loaded Task this Sample executes. */
+  readonly task: LoadedTask;
+  /**
+   * The Model this Sample consults. When omitted, the Task's own policy is
+   * loaded and its factory called once, with this Sample's ctx.
+   */
+  readonly model?: ModelPort;
+  /** The Sample's directory: the Tape is written here, the sandbox kept under it. */
+  readonly sampleDir: string;
+  /** The caller's services; the Sample's own stream is seeded from the draw seed. */
+  readonly services: Services;
+  /** The Sample kind; `run` unless an experiment says otherwise. */
+  readonly kind?: SampleKind;
+  /** The Sample this one was forked from, or null for an original Run. */
+  readonly parent?: string | null;
+  /**
+   * The draw seed the Environment runs on. When omitted, one is drawn fresh
+   * from the caller's rng, so every execution gets its own.
+   */
+  readonly drawSeed?: number;
+  /** The Sample's clock offset, recorded and passed to every child. */
+  readonly clockOffsetMs?: number;
+  /** Values whose occurrences never reach the Tape. */
+  readonly secrets?: readonly string[];
+  /** The budget hook, checked before every Model call; ticket 06 wires it. */
+  readonly shouldStop?: () => boolean;
+  /** Where the sandbox is rooted; the Sample directory by default. */
+  readonly sandboxRoot?: string;
+}
+
+/** What one finished (or stopped) Sample reports to its caller. */
+export interface SampleResult {
+  readonly sampleId: string;
+  readonly kind: SampleKind;
+  readonly drawSeed: number;
+  /** The kept sandbox, so later experiments can restore from it. */
+  readonly sandbox: string;
+  readonly outcome: Outcome | null;
+  /** Why the apparatus could not complete the Sample, when it could not. */
+  readonly void: string | null;
+  /** True when the Model never gave a final answer, or the budget stopped it. */
+  readonly incomplete: boolean;
+  readonly stopped: 'final' | 'step-limit' | 'budget';
+  readonly finalText: string | null;
+  readonly requests: number;
+  readonly tokens: number;
+}
+
+/** Runs one Sample and returns what it came to. */
+export async function runSample(options: RunSampleOptions): Promise<SampleResult> {
+  const { task, services: caller } = options;
+  const manifest = task.manifest;
+  const kind = options.kind ?? 'run';
+  const parent = options.parent ?? null;
+  const clockOffsetMs = options.clockOffsetMs ?? 0;
+
+  // Identity first, then the draw seed, both from the caller's stream: the id
+  // must differ between Samples that share a draw seed (sandbox ids are
+  // single-use), while the Environment is reproducible from the seed alone.
+  const sampleId = newSampleId(caller.rng);
+  const drawSeed = options.drawSeed ?? caller.rng.int(2 ** 32);
+  const sampleServices: Services = {
+    clock: caller.clock,
+    sleeper: caller.sleeper,
+    rng: createRng(drawSeed),
+  };
+
+  // The Model before anything is spent on it: the caller's, or the Task's own
+  // policy, created by its factory once, with this Sample's ctx.
+  let model = options.model ?? null;
+  if (model === null) {
+    if (manifest.policy === null) {
+      throw new ConfigurationError(
+        `task ${manifest.id} declares no policy, and no Model was given for this Sample`,
+      );
+    }
+    model = await loadPolicyModel(task.dir, manifest, {
+      rng: sampleServices.rng.fork('flakedx-policy'),
+      clock: sampleServices.clock,
+      drawSeed,
+    });
+  }
+
+  const tape = await TapeWriter.open({
+    sampleDir: options.sampleDir,
+    services: caller,
+    started: {
+      sampleId,
+      kind,
+      parent,
+      drawSeed,
+      clockOffsetMs,
+      agentProfileVersion: AGENT_PROFILE_VERSION,
+      modelIdentity: `${model.meta.provider}/${model.meta.model}`,
+    },
+    secrets: options.secrets,
+  });
+
+  const sandbox = await createSandbox(sampleServices, {
+    id: sampleId,
+    templateDir: path.resolve(task.dir, ...manifest.workspace.split('/')),
+    ignore: manifest.ignore,
+    tempDir: options.sandboxRoot ?? options.sampleDir,
+  });
+
+  // A Verifier that cannot even be resolved aborts the Sample before a single
+  // Model request is spent on it; a start failure at run time aborts the same
+  // way, from `runChild` (contracts section 7).
+  const verifierPlan = planChild(manifest.verifier.argv, {
+    sandbox,
+    pathEnv: process.env['PATH'] ?? '',
+    platform: process.platform,
+    comspec: process.env['ComSpec'] ?? 'cmd.exe',
+    context: 'the verifier',
+  });
+
+  const tools = await createTools({ task, sandbox, services: sampleServices, clockOffsetMs });
+  const declarations = tools.map((tool) => tool.declaration);
+  // The manifest's own kinds decide which calls are opaque: everything the
+  // workspace tools list is transparent, commands and task tools are not.
+  const workspaceNames = new Set<string>(manifest.workspaceTools);
+  const snapshotOnce = async (): Promise<void> => {
+    const snap = await snapshot(sampleServices, sandbox);
+    await tape.append('snapshot', { digest: snap.digest, files: snap.files } as unknown as JsonValue);
+  };
+
+  await snapshotOnce();
+  const loop = await runLoop({
+    tape,
+    model,
+    tools,
+    declarations,
+    isOpaque: (name) => !workspaceNames.has(name),
+    instruction: manifest.instruction,
+    maxSteps: manifest.maxSteps,
+    shouldStop: options.shouldStop,
+    snapshot: snapshotOnce,
+  });
+  await snapshotOnce();
+
+  if (loop.stopped === 'budget') {
+    // The Sample in flight is discarded (contracts section 12): no Verifier
+    // runs, the Void says why, and the caller decides what happens next.
+    await tape.finish({
+      outcome: null,
+      void: 'budget',
+      incomplete: true,
+      requests: loop.requests,
+      tokens: loop.tokens,
+    });
+    return { sampleId, kind, drawSeed, sandbox, outcome: null, void: 'budget', incomplete: true, ...loop };
+  }
+
+  // The Verifier always runs on a finished or step-limited Sample, from its
+  // own seed pool, so a replay's verifier seed never moves with the Actions.
+  const verifierLaunch: ChildLaunch = {
+    services: sampleServices,
+    seeds: sampleServices.rng.fork('flakedx-verifier-seeds'),
+    sandbox,
+    taskDir: task.dir,
+    clockOffsetMs,
+  };
+  const result = await launchChild(verifierLaunch, verifierPlan, manifest.verifier.timeoutMs);
+  const outcome: Outcome = isChildError(result) ? 'fail' : 'pass';
+  await tape.append(
+    'verifier',
+    {
+      observation: childObservation(result),
+      exitCode: result.exitCode,
+      timedOut: result.timedOut,
+      durationMs: result.durationMs,
+      outcome,
+      reason: result.timedOut ? 'verifier_timeout' : null,
+    } as unknown as JsonValue,
+  );
+  const incomplete = loop.stopped === 'step-limit';
+  await tape.finish({
+    outcome,
+    void: null,
+    incomplete,
+    requests: loop.requests,
+    tokens: loop.tokens,
+  });
+  return {
+    sampleId,
+    kind,
+    drawSeed,
+    sandbox,
+    outcome,
+    void: null,
+    incomplete,
+    stopped: loop.stopped,
+    finalText: loop.finalText,
+    requests: loop.requests,
+    tokens: loop.tokens,
+  };
+}

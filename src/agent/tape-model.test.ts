@@ -105,7 +105,7 @@ test('an oversized recorded answer replays whole when a blob reader is given', a
       usage: { inputTokens: 0, outputTokens: 70_000 },
     },
   ]);
-  const referenced = events[1].data as { decision: { text: { blob: string } } };
+  const referenced = events[1].data as unknown as { decision: { text: { blob: string } } };
   assert.ok(typeof referenced.decision.text === 'object' && referenced.decision.text !== null);
 
   const model = tapeModel(events, readBlob);
@@ -115,7 +115,7 @@ test('an oversized recorded answer replays whole when a blob reader is given', a
   // Without a reader the reference is what the event holds; nothing is invented.
   const bare = tapeModel(events);
   const bareAnswer = await bare.complete({ messages: [], tools: [] });
-  assert.deepEqual((bareAnswer.decision.text as { blob: string }).blob, referenced.decision.text.blob);
+  assert.deepEqual((bareAnswer.decision.text as unknown as { blob: string }).blob, referenced.decision.text.blob);
 });
 
 test('the schema version of the tape the model replays is the current one', async () => {
