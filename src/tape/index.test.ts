@@ -8,6 +8,7 @@ import {
   createRng,
   createVirtualTime,
   sha256Hex,
+  type JsonValue,
   type Services,
   type VirtualTime,
 } from '../core/index.ts';
@@ -198,16 +199,15 @@ test('a tampered prev caught even when the tamperer recomputes the hash', async 
   await writtenTape(sampleDir, time);
   await rewriteLine(sampleDir, 3, (event) => {
     event.prev = '0'.repeat(64);
-    event.hash = sha256Hex(
-      canonicalJson({
-        seq: event.seq,
-        prev: event.prev,
-        t: event.t,
-        step: event.step,
-        kind: event.kind,
-        data: event.data,
-      }),
-    );
+    const unsigned = {
+      seq: event.seq,
+      prev: event.prev,
+      t: event.t,
+      step: event.step,
+      kind: event.kind,
+      data: event.data,
+    } as unknown as JsonValue; // parsed JSON, so it is a JSON value
+    event.hash = sha256Hex(canonicalJson(unsigned));
   });
 
   const tape = await readTape(sampleDir, servicesOn(time));
