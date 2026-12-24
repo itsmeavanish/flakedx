@@ -7,7 +7,7 @@ import {
   type Services,
 } from '../core/index.ts';
 import { createSandbox, snapshot } from '../sandbox/index.ts';
-import { TapeWriter, type Outcome, type SampleKind } from '../tape/index.ts';
+import { TapeWriter, type Outcome, type SampleKind, type TapeEvent } from '../tape/index.ts';
 import type { LoadedTask } from '../task/index.ts';
 import {
   childObservation,
@@ -75,7 +75,7 @@ export interface SampleResult {
   readonly void: string | null;
   /** True when the Model never gave a final answer, or the budget stopped it. */
   readonly incomplete: boolean;
-  readonly stopped: 'final' | 'step-limit' | 'budget';
+  readonly stopped: 'final' | 'step-limit' | 'budget' | 'void';
   readonly finalText: string | null;
   readonly requests: number;
   readonly tokens: number;
@@ -160,17 +160,49 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
   };
 
   await snapshotOnce();
-  const loop = await runLoop({
-    tape,
-    model,
-    tools,
-    declarations,
-    isOpaque: (name) => !workspaceNames.has(name),
-    instruction: manifest.instruction,
-    maxSteps: manifest.maxSteps,
-    shouldStop: options.shouldStop,
-    snapshot: snapshotOnce,
-  });
+  let loop;
+  try {
+    loop = await runLoop({
+      tape,
+      model,
+      tools,
+      declarations,
+      isOpaque: (name) => !workspaceNames.has(name),
+      instruction: manifest.instruction,
+      maxSteps: manifest.maxSteps,
+      shouldStop: options.shouldStop,
+      snapshot: snapshotOnce,
+    });
+  } catch (error) {
+    // The taxonomy's Void row, caught at the runner boundary: a response the
+    // port itself could not turn into a decision (ticket 06 sends it as an
+    // Error carrying a string `voidReason`). The Sample is a Void, is replaced
+    // by the caller, and its Tape finishes honestly — no Verifier runs on an
+    // execution that never ended. Anything else still escapes, unfinished.
+    const voidReason = voidReasonOf(error);
+    if (voidReason === null) throw error;
+    const spent = spentFromEvents(tape.events);
+    await tape.finish({
+      outcome: null,
+      void: voidReason,
+      incomplete: true,
+      requests: spent.requests,
+      tokens: spent.tokens,
+    });
+    return {
+      sampleId,
+      kind,
+      drawSeed,
+      sandbox,
+      outcome: null,
+      void: voidReason,
+      incomplete: true,
+      stopped: 'void',
+      finalText: null,
+      requests: spent.requests,
+      tokens: spent.tokens,
+    };
+  }
   await snapshotOnce();
 
   if (loop.stopped === 'budget') {
@@ -229,4 +261,33 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
     requests: loop.requests,
     tokens: loop.tokens,
   };
+}
+
+/** The Void row's carrier: an Error with a string `voidReason`, nothing else. */
+function voidReasonOf(error: unknown): string | null {
+  if (error instanceof Error && typeof (error as { voidReason?: unknown }).voidReason === 'string') {
+    return (error as unknown as { voidReason: string }).voidReason;
+  }
+  return null;
+}
+
+/** What the events already on the Tape say was spent; the loop's counters are
+ *  lost when it throws, but every call it made is already recorded. */
+function spentFromEvents(events: readonly TapeEvent[]): { requests: number; tokens: number } {
+  let requests = 0;
+  let tokens = 0;
+  for (const event of events) {
+    if (event.kind === 'model_request') requests += 1;
+    if (event.kind === 'model_response') {
+      const usage = (event.data as { usage?: { inputTokens?: unknown; outputTokens?: unknown } }).usage;
+      if (
+        usage !== undefined &&
+        typeof usage.inputTokens === 'number' &&
+        typeof usage.outputTokens === 'number'
+      ) {
+        tokens += usage.inputTokens + usage.outputTokens;
+      }
+    }
+  }
+  return { requests, tokens };
 }
