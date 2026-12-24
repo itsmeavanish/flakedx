@@ -14,6 +14,7 @@ import type { LoadedTask } from '../task/index.ts';
 import {
   childObservation,
   createTools,
+  hostPlanOptions,
   isChildError,
   launchChild,
   planChild,
@@ -184,13 +185,7 @@ async function replayOnce(input: {
   });
   const tools = await createTools({ task, sandbox, services, clockOffsetMs: 0 });
   const toolByName = new Map<string, Tool>(tools.map((tool) => [tool.declaration.name, tool] as const));
-  const verifierPlan = planChild(manifest.verifier.argv, {
-    sandbox,
-    pathEnv: process.env['PATH'] ?? '',
-    platform: process.platform,
-    comspec: process.env['ComSpec'] ?? 'cmd.exe',
-    context: 'the verifier',
-  });
+  const verifierPlan = planChild(manifest.verifier.argv, hostPlanOptions(sandbox, 'the verifier'));
   const workspaceNames = new Set<string>(manifest.workspaceTools);
   const snapshotOnce = async (): Promise<void> => {
     const snap = await snapshot(services, sandbox);

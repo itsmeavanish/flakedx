@@ -9,7 +9,7 @@ import {
   type SnapshotFile,
 } from '../sandbox/index.ts';
 import type { LoadedTask } from '../task/index.ts';
-import { isChildError, launchChild, planChild } from '../tools/index.ts';
+import { hostPlanOptions, isChildError, launchChild, planChild } from '../tools/index.ts';
 import { readTape, type Outcome, type TapeReadResult } from '../tape/index.ts';
 
 /**
@@ -143,13 +143,7 @@ async function reverifyRun(
   // The first restore creates the sandbox, so the Verifier's program can be
   // resolved against it (contracts section 7) before any re-check runs.
   await restore(services, sandboxDir, snap, readBlob);
-  const plan = planChild(task.manifest.verifier.argv, {
-    sandbox: sandboxDir,
-    pathEnv: process.env['PATH'] ?? '',
-    platform: process.platform,
-    comspec: process.env['ComSpec'] ?? 'cmd.exe',
-    context: 'the verifier',
-  });
+  const plan = planChild(task.manifest.verifier.argv, hostPlanOptions(sandboxDir, 'the verifier'));
 
   const repeats: Outcome[] = [];
   for (let repeat = 0; repeat < REVERIFY_REPEATS; repeat += 1) {

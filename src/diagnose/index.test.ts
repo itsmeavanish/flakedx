@@ -953,4 +953,22 @@ test('a resumed --max-stage 1b Diagnosis reuses the replays record and never rep
     replayDirs,
   );
   assert.equal(fs.readdirSync(path.join(again.diagnosisDir, 'samples')).length, 2);
+
+  // A crash inside stage 1b leaves replay Tapes behind but no record. The
+  // re-run must clear the stage's own directory and start over, not abort on
+  // the single-use sandbox ids and the Tape that refuses to be rewritten.
+  fs.rmSync(recordFile);
+  const redone = await runDiagnose({
+    taskDir,
+    resumeDir: first.diagnosisDir,
+    services: realTimeServices(65),
+  });
+  assert.equal(redone.exitCode, 0);
+  assert.equal(redone.diagnosis.completeness.reachedStage, '1b');
+  const fresh = readReplays(first.diagnosisDir);
+  assert.equal(fresh.length, 2);
+  for (const entry of fresh) {
+    assert.equal((entry['samples'] as unknown[]).length, 3);
+    assert.equal(entry['anyPass'], false);
+  }
 });

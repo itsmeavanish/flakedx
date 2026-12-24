@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
   ApparatusError,
@@ -307,8 +307,8 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     const valid = state.samples.filter(
       (sample): sample is SampleSummary & { outcome: Outcome } => sample.outcome !== null,
     );
-    const fails = valid.filter((sample) => sample.outcome === 'fail').length;
     const failing = valid.filter((sample) => sample.outcome === 'fail');
+    const fails = failing.length;
 
     let reachedStage: Stage = '0';
     let reverify: ReverifyFinding | null = null;
@@ -631,12 +631,18 @@ async function runStage1b(
     progress('stage 1b: the experiment record on disk already covers these Runs; it is reused');
     return { entries: existing };
   }
+  // The stage owns its directory wholesale: a crash inside it leaves replay
+  // Tapes beside no record, and those Tapes cannot be rewritten (a Sample
+  // directory is fresh, a sandbox id single-use). What is not covered by a
+  // trusted record is discarded, exactly as an unfinished Sample is.
+  const replaysDir = path.join(diagnosisDir, 'experiments', 'replays');
+  await withFsRetry(services, () => rm(replaysDir, { recursive: true, force: true }));
   const result = await replayFailingRuns({
     task,
     services,
     runs: failing.map((sample) => ({ sampleId: sample.sampleId })),
     samplesDir: samplesDir(diagnosisDir),
-    replaysDir: path.join(diagnosisDir, 'experiments', 'replays'),
+    replaysDir,
     replays: config.scriptedReplays,
     secrets,
   });

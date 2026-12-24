@@ -12,6 +12,7 @@ import type { LoadedTask } from '../task/index.ts';
 import {
   childObservation,
   createTools,
+  hostPlanOptions,
   isChildError,
   launchChild,
   planChild,
@@ -149,13 +150,7 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
   // A Verifier that cannot even be resolved aborts the Sample before a single
   // Model request is spent on it; a start failure at run time aborts the same
   // way, from `runChild` (contracts section 7).
-  const verifierPlan = planChild(manifest.verifier.argv, {
-    sandbox,
-    pathEnv: process.env['PATH'] ?? '',
-    platform: process.platform,
-    comspec: process.env['ComSpec'] ?? 'cmd.exe',
-    context: 'the verifier',
-  });
+  const verifierPlan = planChild(manifest.verifier.argv, hostPlanOptions(sandbox, 'the verifier'));
 
   const tools = await createTools({ task, sandbox, services: sampleServices, clockOffsetMs });
   const declarations = tools.map((tool) => tool.declaration);
