@@ -151,7 +151,14 @@ test('a Diagnosis collects k valid Runs, writes every artifact, and releases the
   const record = readJson(path.join(dir, 'request.json'));
   assert.equal(record['taskId'], 'diagnose-test');
   assert.equal(record['flakedxVersion'], FLAKEDX_VERSION);
-  assert.deepEqual(record['config'], { k: 2, maxStage: '0', provider: null, model: null, maxRequests: 10 });
+  assert.deepEqual(record['config'], {
+    k: 2,
+    maxStage: '0',
+    provider: null,
+    model: null,
+    maxRequests: 10,
+    scriptedReplays: 12,
+  });
 
   const diagnosis = readJson(path.join(dir, 'diagnosis.json'));
   assert.equal(diagnosis['schemaVersion'], 1);
@@ -352,16 +359,16 @@ test('an unimplemented stage or an unknown provider is refused before anything i
   const taskDir = makeTaskDir(t);
   const outDir = makeOutDir(t);
   await assert.rejects(
-    runDiagnose({ taskDir, outDir, maxStage: '1b', services: virtualServices() }),
-    /stage 1b is not implemented/,
-  );
-  await assert.rejects(
     runDiagnose({ taskDir, outDir, maxStage: '2', services: virtualServices() }),
     /stage 2 is not implemented/,
   );
   await assert.rejects(
     runDiagnose({ taskDir, outDir, provider: 'nope', services: virtualServices() }),
     /no provider named "nope"/,
+  );
+  await assert.rejects(
+    runDiagnose({ taskDir, outDir, scriptedReplays: 0, services: virtualServices() }),
+    /scriptedReplays must be an integer of at least 1/,
   );
   assert.deepEqual(fs.readdirSync(outDir), []);
 });
@@ -560,7 +567,7 @@ test('an all-fail Task still runs stage 1a, per the procedure', async (t) => {
   assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
   assert.ok(
     diagnosis.caveats.includes(
-      'All 2 Runs failed. A systematic failure is only pronounced after stages 1b and above, which this version does not implement.',
+      'All 2 Runs failed. A systematic failure is only pronounced after stages 1b and above, which this Diagnosis was not asked to run.',
     ),
   );
   const record = readReverify(outcome.diagnosisDir);
@@ -634,4 +641,334 @@ test('a budget-stopped --max-stage 1a Diagnosis resumes into stage 1a and never 
   const after = fs.readFileSync(path.join(again.diagnosisDir, 'experiments', 'reverify.json'), 'utf8');
   assert.equal(after, before);
   assert.equal(fs.readdirSync(path.join(again.diagnosisDir, 'samples')).length, 2);
+});
+
+// ---- Stage 1b: the Scripted replay, wired into the orchestrator ----------
+
+/** The committed intermittent-tool seeded Task's directory. */
+function intermittentTaskDir(): string {
+  return fileURLToPath(new URL('../../tasks/intermittent-tool-a', import.meta.url));
+}
+
+/** Reads the stage 1b experiment record (contracts section 17). */
+function readReplays(dir: string): Array<Record<string, unknown>> {
+  return readJson(path.join(dir, 'experiments', 'replays.json')) as unknown as Array<
+    Record<string, unknown>
+  >;
+}
+
+test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 1b and shows passing replays for failing Runs', async (t) => {
+  const outDir = makeOutDir(t);
+  const lines: string[] = [];
+  const outcome = await runDiagnose({
+    taskDir: intermittentTaskDir(),
+    outDir,
+    k: 6,
+    maxStage: '1b',
+    scriptedReplays: 3,
+    services: realTimeServices(1),
+    onProgress: (line) => lines.push(line),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const dir = outcome.diagnosisDir;
+  const diagnosis = readJson(path.join(dir, 'diagnosis.json'));
+  assert.deepEqual(diagnosis['completeness'], { complete: true, reachedStage: '1b', reason: null });
+  // The pinned draw: 4 of 6 Runs passed, 2 failed — flaky, and the Verifier is
+  // deterministic, so stage 1a finds nothing and stage 1b runs after it.
+  const stage0 = diagnosis['stage0'] as Record<string, unknown>;
+  assert.equal(stage0['passes'], 4);
+  assert.equal(stage0['fails'], 2);
+  const runs = diagnosis['runs'] as Array<{ sampleId: string; outcome: string }>;
+  const failing = runs.filter((run) => run.outcome === 'fail');
+
+  // The experiment record (contracts section 17): one entry per failing Run,
+  // in collection order, flat mode, `anyPass` agreeing with its own Samples.
+  const record = readReplays(dir);
+  assert.deepEqual(
+    record.map((entry) => entry['parentSampleId']),
+    failing.map((run) => run.sampleId),
+  );
+  assert.deepEqual(
+    record.map((entry) => (entry['samples'] as string[]).length !== 0),
+    [true, true],
+  );
+  const expectedOutcomes = [
+    ['pass', 'pass', 'pass'],
+    ['pass', 'pass', 'fail'],
+  ];
+  for (const [index, entry] of record.entries()) {
+    assert.deepEqual(Object.keys(entry).sort(), ['anyPass', 'mode', 'parentSampleId', 'samples']);
+    assert.equal(entry['mode'], 'flat');
+    const samples = entry['samples'] as Array<{ sampleId: string; outcome: string }>;
+    assert.equal(samples.length, 3);
+    assert.deepEqual(
+      samples.map((sample) => sample.outcome),
+      expectedOutcomes[index],
+    );
+    for (const sample of samples) assert.match(sample.sampleId, /^s-[0-9a-f]{12}$/);
+    assert.equal(entry['anyPass'], true);
+  }
+
+  // The replays are Samples of their own under experiments/, they consult no
+  // Model, and the stage added zero requests to the Diagnosis.
+  let replayTapes = 0;
+  for (const entry of record) {
+    const samples = entry['samples'] as Array<{ sampleId: string }>;
+    for (let replay = 1; replay <= samples.length; replay += 1) {
+      const replayDir = path.join(
+        dir,
+        'experiments',
+        'replays',
+        entry['parentSampleId'] as string,
+        String(replay),
+      );
+      const text = fs.readFileSync(path.join(replayDir, 'events.jsonl'), 'utf8');
+      assert.match(text, /"kind":"scripted-replay"/);
+      assert.ok(text.includes(`"parent":${JSON.stringify(entry['parentSampleId'])}`));
+      assert.equal(text.includes('"kind":"model_request"'), false);
+      assert.equal(text.includes('"kind":"model_response"'), false);
+      replayTapes += 1;
+    }
+  }
+  assert.equal(replayTapes, 6);
+  assert.equal((diagnosis['cost'] as Record<string, unknown>)['requests'], 12); // Stage 0's six Runs, two calls each
+
+  // The finding is in the Diagnosis for the report to render.
+  const replays = diagnosis['replays'] as {
+    count: number;
+    entries: Array<{ parentSampleId: string; passes: number; anyPass: boolean }>;
+  };
+  assert.equal(replays.count, 3);
+  assert.deepEqual(
+    replays.entries.map((entry) => [entry.parentSampleId, entry.passes, entry.anyPass]),
+    failing.map((run, index) => [run.sampleId, expectedOutcomes[index].filter((o) => o === 'pass').length, true]),
+  );
+
+  // The report shows the stage and per-Run counts; the state records both
+  // stages as done.
+  const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.match(markdown, /## Stage 1b — Scripted replay/);
+  assert.match(markdown, /3 of 3 replays passed/);
+  assert.match(markdown, /2 of 3 replays passed/);
+  assert.match(markdown, /the Environment decided its Outcome/);
+  const stages = readJson(path.join(dir, 'state.json'))['stages'] as Record<string, Record<string, unknown>>;
+  assert.equal(stages['1a']?.['status'], 'done');
+  assert.equal(stages['1b']?.['status'], 'done');
+  assert.ok(lines.some((line) => line.startsWith('stage 1b')));
+});
+
+test('stage 1b runs for a verifier-unstable failing Run too: the stage is unconditional after 1a', async (t) => {
+  const outDir = makeOutDir(t);
+  const outcome = await runDiagnose({
+    taskDir: seededTaskDir(),
+    outDir,
+    k: 4,
+    maxStage: '1b',
+    scriptedReplays: 3,
+    services: realTimeServices(1),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const diagnosis = outcome.diagnosis;
+  assert.equal(diagnosis.completeness.reachedStage, '1b');
+  // The pinned draw: 3 of 4 passed, and the seeded Verifier's flakiness shows
+  // in both directions — several verdicts did not reproduce, the failing Run's
+  // among them.
+  assert.equal(diagnosis.stage0.fails, 1);
+  assert.equal(diagnosis.reverify.flakyVerifier, true);
+  const failing = diagnosis.runs.filter((run) => run.outcome === 'fail');
+  assert.ok(
+    diagnosis.reverify.unstableRuns.includes(failing[0]?.sampleId ?? ''),
+    'the failing Run is verifier-unstable',
+  );
+
+  // Spec section J: the unstable Run still gets its replays — the verdict
+  // table that combines the two findings is ticket 12's, not the stage's.
+  const record = readReplays(outcome.diagnosisDir);
+  assert.deepEqual(
+    record.map((entry) => entry['parentSampleId']),
+    failing.map((run) => run.sampleId),
+  );
+  const samples = record[0]['samples'] as Array<{ outcome: string }>;
+  assert.equal(samples.length, 3);
+  assert.deepEqual(
+    samples.map((sample) => sample.outcome),
+    ['pass', 'pass', 'fail'],
+  );
+  assert.equal(record[0]['anyPass'], true);
+});
+
+test('a Task with a deterministic environment: no replay passes, and the report prints the exact bound', async (t) => {
+  // The stochastic policy of the stage-1a test: each Run writes the right or
+  // the wrong word by its own draw seed, and the Verifier judges
+  // deterministically. A failing Run's recorded Action wrote the wrong word,
+  // and no re-issue of it can change that.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-diag-detenv-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'workspace'));
+  fs.writeFileSync(
+    path.join(dir, 'workspace', 'verify.mjs'),
+    [
+      'import { readFileSync } from "node:fs";',
+      'let ok = false;',
+      'try { ok = readFileSync("answer.txt", "utf8").trim() === "kumquat"; } catch { ok = false; }',
+      'process.exit(ok ? 0 : 1);',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(dir, 'flakedx.task.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'deterministic-env',
+      title: 'Stochastic policy, deterministic environment',
+      instruction: 'Write answer.txt then finish.',
+      workspace: './workspace',
+      ignore: [],
+      maxSteps: 2,
+      workspaceTools: ['write_file'],
+      commands: [],
+      verifier: { argv: ['node', 'verify.mjs'], timeoutMs: 20_000 },
+      drawSeed: 20261222,
+      policy: './policy.mts',
+    }),
+  );
+  fs.writeFileSync(
+    path.join(dir, 'policy.mts'),
+    [
+      'export default (ctx) => {',
+      '  let call = 0;',
+      '  const wrong = ctx.rng.int(2) === 1;',
+      '  return {',
+      "    meta: { provider: 'policy', model: 'stochastic-policy',",
+      '      sampling: { temperature: null, maxOutputTokens: 256, reasoningEffort: null } },',
+      '    complete: async () => {',
+      '      call += 1;',
+      '      if (call === 1) {',
+      '        return {',
+      '          decision: {',
+      "            text: 'Writing answer.txt.',",
+      "            actions: [{ id: 'c-1', name: 'write_file',",
+      `              args: { path: 'answer.txt', content: wrong ? 'wrong' : 'kumquat' } }],`,
+      '            malformed: null,',
+      '          },',
+      '          raw: null,',
+      '          usage: { inputTokens: 10, outputTokens: 5 },',
+      "          stopReason: 'tool_calls',",
+      '        };',
+      '      }',
+      '      return {',
+      "        decision: { text: 'Done.', actions: [], malformed: null },",
+      '        raw: null,',
+      '        usage: { inputTokens: 10, outputTokens: 5 },',
+      "        stopReason: 'end',",
+      '      };',
+      '    },',
+      '  };',
+      '};',
+    ].join('\n'),
+  );
+
+  const outDir = makeOutDir(t);
+  // Seed 3, k = 4: the pinned draw is fail, fail, pass, pass. The default
+  // twelve replays run, none passes, and the exact bound is printed.
+  const outcome = await runDiagnose({
+    taskDir: dir,
+    outDir,
+    k: 4,
+    maxStage: '1b',
+    services: realTimeServices(3),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const diagnosis = outcome.diagnosis;
+  assert.equal(diagnosis.completeness.reachedStage, '1b');
+  assert.equal(diagnosis.stage0.fails, 2);
+  const record = readReplays(outcome.diagnosisDir);
+  assert.equal(record.length, 2);
+  for (const entry of record) {
+    const samples = entry['samples'] as Array<{ outcome: string }>;
+    assert.equal(samples.length, 12);
+    assert.deepEqual(samples.map((sample) => sample.outcome), Array.from({ length: 12 }, () => 'fail'));
+    assert.equal(entry['anyPass'], false);
+  }
+  const markdown = fs.readFileSync(path.join(outcome.diagnosisDir, 'report.md'), 'utf8');
+  assert.match(markdown, /0 of 12 replays passed/);
+  assert.match(markdown, /replay pass rate is at most 0\.2209 \(95%, one-sided\)/);
+});
+
+test('a Task that is not flaky stops at stage 0 even when asked for 1b', async (t) => {
+  const taskDir = makeTaskDir(t);
+  const outDir = makeOutDir(t);
+  const outcome = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 2,
+    maxStage: '1b',
+    services: realTimeServices(62),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  assert.deepEqual(outcome.diagnosis.completeness, { complete: true, reachedStage: '0', reason: null });
+  assert.equal(outcome.diagnosis.replays, null);
+  assert.equal(fs.existsSync(path.join(outcome.diagnosisDir, 'experiments', 'replays.json')), false);
+  const stages = readJson(path.join(outcome.diagnosisDir, 'state.json'))['stages'] as Record<
+    string,
+    Record<string, unknown>
+  >;
+  assert.equal(stages['1a']?.['status'], 'pending');
+  assert.equal(stages['1b']?.['status'], 'pending');
+});
+
+test('a resumed --max-stage 1b Diagnosis reuses the replays record and never repeats a replay', async (t) => {
+  const taskDir = makeTaskDir(t, false, 1);
+  const outDir = makeOutDir(t);
+  // An all-fail Task: every Run fails, both stages run, and the replays are
+  // recorded with three Samples per failing Run.
+  const first = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 2,
+    maxStage: '1b',
+    scriptedReplays: 3,
+    services: realTimeServices(63),
+  });
+  assert.equal(first.exitCode, 0);
+  assert.equal(first.diagnosis.completeness.reachedStage, '1b');
+  const recordFile = path.join(first.diagnosisDir, 'experiments', 'replays.json');
+  const before = fs.readFileSync(recordFile, 'utf8');
+  const replayDirs = fs.readdirSync(path.join(first.diagnosisDir, 'experiments', 'replays'));
+
+  const again = await runDiagnose({
+    taskDir,
+    resumeDir: first.diagnosisDir,
+    services: realTimeServices(64),
+  });
+  assert.equal(again.exitCode, 0);
+  assert.equal(again.diagnosis.completeness.reachedStage, '1b');
+  // The record is byte-identical: the stage did not run again.
+  assert.equal(fs.readFileSync(recordFile, 'utf8'), before);
+  assert.deepEqual(
+    fs.readdirSync(path.join(again.diagnosisDir, 'experiments', 'replays')),
+    replayDirs,
+  );
+  assert.equal(fs.readdirSync(path.join(again.diagnosisDir, 'samples')).length, 2);
+
+  // A crash inside stage 1b leaves replay Tapes behind but no record. The
+  // re-run must clear the stage's own directory and start over, not abort on
+  // the single-use sandbox ids and the Tape that refuses to be rewritten.
+  fs.rmSync(recordFile);
+  const redone = await runDiagnose({
+    taskDir,
+    resumeDir: first.diagnosisDir,
+    services: realTimeServices(65),
+  });
+  assert.equal(redone.exitCode, 0);
+  assert.equal(redone.diagnosis.completeness.reachedStage, '1b');
+  const fresh = readReplays(first.diagnosisDir);
+  assert.equal(fresh.length, 2);
+  for (const entry of fresh) {
+    assert.equal((entry['samples'] as unknown[]).length, 3);
+    assert.equal(entry['anyPass'], false);
+  }
 });

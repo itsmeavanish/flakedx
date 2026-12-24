@@ -34,6 +34,21 @@ export interface PlanOptions {
  * own argv, every argument quoted. No Model-supplied text can appear here: a
  * named command takes no arguments.
  */
+/**
+ * The plan options every in-process caller builds the same way: the sandbox
+ * the child runs in, the parent environment's `PATH` and `COMSPEC`, this
+ * process's platform, and the context that names the command in errors.
+ */
+export function hostPlanOptions(sandbox: string, context: string): PlanOptions {
+  return {
+    sandbox,
+    pathEnv: process.env['PATH'] ?? '',
+    platform: process.platform,
+    comspec: process.env['ComSpec'] ?? 'cmd.exe',
+    context,
+  };
+}
+
 export function planChild(argv: readonly string[], options: PlanOptions): ChildPlan {
   if (argv.length === 0) {
     throw new ConfigurationError(`${options.context}: argv must not be empty`);

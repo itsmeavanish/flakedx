@@ -8,6 +8,14 @@ import type { Diagnosis } from '../diagnose/types.ts';
  * than any run of backticks inside the text.
  */
 
+/** The procedure's stage order, for "is this stage at least that one". */
+const STAGE_ORDER = ['0', '1a', '1b', '2'] as const;
+
+/** Whether `reached` is at least `wanted` in the procedure's order. */
+function stageAtLeast(reached: Diagnosis['completeness']['reachedStage'], wanted: '1a' | '1b'): boolean {
+  return STAGE_ORDER.indexOf(reached) >= STAGE_ORDER.indexOf(wanted);
+}
+
 /** Renders the whole Diagnosis as Markdown. */
 export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
   const { stage0, completeness } = diagnosis;
@@ -54,6 +62,7 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
   }
 
   lines.push(...stage1a(diagnosis, n), '');
+  lines.push(...stage1b(diagnosis), '');
 
   lines.push('## Cost', '');
   lines.push(
@@ -99,13 +108,13 @@ function headline(diagnosis: Diagnosis): string[] {
     ];
   }
   const flakyVerifierLine =
-    diagnosis.completeness.reachedStage === '1a' && diagnosis.reverify.flakyVerifier
+    stageAtLeast(diagnosis.completeness.reachedStage, '1a') && diagnosis.reverify.flakyVerifier
       ? ` The Verifier is flaky: ${diagnosis.reverify.unstableRuns.length} of ${n} verdicts did not reproduce.`
       : '';
   if (stage0.fails === n) {
     // Whichever stage this Diagnosis has not run yet is the one that could
     // still prove the failures systematic.
-    const next = diagnosis.completeness.reachedStage === '1a' ? '1b' : '1a';
+    const next = STAGE_ORDER[STAGE_ORDER.indexOf(diagnosis.completeness.reachedStage) + 1];
     return [`All ${n} Runs failed. Not yet called systematic: stages ${next} and above can prove otherwise.${flakyVerifierLine}`];
   }
   return [`Flaky: ${stage0.fails} of ${n} Runs failed.${flakyVerifierLine}`];
@@ -113,10 +122,11 @@ function headline(diagnosis: Diagnosis): string[] {
 
 /** The Stage 1a section, when the Diagnosis reached Stage 1a. */
 function stage1a(diagnosis: Diagnosis, n: number): string[] {
-  if (diagnosis.completeness.reachedStage !== '1a') return [];
+  if (!stageAtLeast(diagnosis.completeness.reachedStage, '1a')) return [];
   const lines = ['## Stage 1a — Verifier replay', ''];
-  if (!diagnosis.completeness.complete) {
-    // The stage was reached but the Diagnosis stopped inside it: no finding.
+  if (!diagnosis.completeness.complete && diagnosis.completeness.reachedStage === '1a') {
+    // The Diagnosis stopped inside this stage: no finding. (When it stopped
+    // inside a later stage, this one finished and its finding stands.)
     lines.push('Stage 1a began but did not complete; no finding is recorded.', '');
     return lines;
   }
@@ -142,6 +152,40 @@ function stage1a(diagnosis: Diagnosis, n: number): string[] {
     'No Run is verifier-unstable.',
     '',
   );
+  return lines;
+}
+
+/** The Stage 1b section, when the Diagnosis reached Stage 1b. */
+function stage1b(diagnosis: Diagnosis): string[] {
+  if (!stageAtLeast(diagnosis.completeness.reachedStage, '1b')) return [];
+  const lines = ['## Stage 1b — Scripted replay', ''];
+  if (!diagnosis.completeness.complete || diagnosis.replays === null) {
+    // The stage was reached but the Diagnosis stopped inside it: no finding.
+    lines.push('Stage 1b began but did not complete; no finding is recorded.', '');
+    return lines;
+  }
+  const { count, entries } = diagnosis.replays;
+  lines.push(
+    "Each failing Run's recorded Actions were re-issued in order on a fresh sandbox with a fresh draw seed, " +
+      `${count} times, with the Environment live and no Model involved.`,
+    '',
+  );
+  for (const entry of entries) {
+    if (entry.anyPass) {
+      lines.push(
+        `- Run ${entry.parentSampleId}: ${entry.passes} of ${count} replays passed — the Run's Actions ` +
+          'can succeed; the Environment decided its Outcome.',
+      );
+    } else {
+      // No replay passed: the exact upper bound on the pass rate this count of
+      // replays could have missed (0 passes in `count`, one-sided, exact).
+      lines.push(
+        `- Run ${entry.parentSampleId}: ${entry.passes} of ${count} replays passed — the Actions fail on ` +
+          `their own; the replay pass rate is at most ${fixed(failureBound(0, count))} (95%, one-sided).`,
+      );
+    }
+  }
+  lines.push('');
   return lines;
 }
 

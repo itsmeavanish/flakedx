@@ -29,8 +29,8 @@ function stateOf(samples: SampleSummary[], spent = { requests: 0, tokens: 0 }): 
   return { samples, discarded: [], spent };
 }
 
-function configOf(k: number, maxStage: '0' | '1a' = '0'): import('./types.ts').DiagnoseConfig {
-  return { k, maxStage, provider: null, model: null, maxRequests: null };
+function configOf(k: number, maxStage: '0' | '1a' | '1b' = '0'): import('./types.ts').DiagnoseConfig {
+  return { k, maxStage, provider: null, model: null, maxRequests: null, scriptedReplays: 12 };
 }
 
 const RUN: DiagnosisRun = { sampleId: 's-run000000001', outcome: 'pass', verdict: null, steps: [] };
@@ -47,6 +47,7 @@ test('f = 0: not-flaky, with the exact failure bound and the detection limit bes
     stoppedReason: null,
     reachedStage: '0',
     reverify: null,
+    replays: null,
   });
 
   assert.equal(diagnosis.schemaVersion, 1);
@@ -85,6 +86,7 @@ test('0 < f < n: the Attribution stays null and the caveat says flaky, exactly',
     stoppedReason: null,
     reachedStage: '0',
     reverify: null,
+    replays: null,
   });
 
   assert.equal(diagnosis.attribution, null);
@@ -107,6 +109,7 @@ test('f = n: every Run failed; systematic is not pronounced at Stage 0', () => {
     stoppedReason: null,
     reachedStage: '0',
     reverify: null,
+    replays: null,
   });
 
   assert.equal(diagnosis.attribution, null);
@@ -131,6 +134,7 @@ test('stage 1a ran: the re-verify finding is recorded and the flaky reading is b
     stoppedReason: null,
     reachedStage: '1a',
     reverify: { flakyVerifier: true, unstableRuns: ['s-a', 's-b'], rechecked: 3 },
+    replays: null,
   });
 
   assert.equal(diagnosis.completeness.reachedStage, '1a');
@@ -160,11 +164,12 @@ test('stage 1a ran and the Verifier is stable: the finding says so', () => {
     stoppedReason: null,
     reachedStage: '1a',
     reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 2 },
+    replays: null,
   });
 
   assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
   assert.equal(
-    diagnosis.caveats.includes('All 2 Runs failed. A systematic failure is only pronounced after stages 1b and above, which this version does not implement.'),
+    diagnosis.caveats.includes('All 2 Runs failed. A systematic failure is only pronounced after stages 1b and above, which this Diagnosis was not asked to run.'),
     true,
   );
   assert.equal(diagnosis.caveats.some((caveat) => caveat.includes('Verifier is stable')), false);
@@ -181,12 +186,102 @@ test('Runs whose final workspace could not be restored are a caveat, not a silen
     stoppedReason: null,
     reachedStage: '1a',
     reverify: { flakyVerifier: true, unstableRuns: ['s-b'], rechecked: 2 },
+    replays: null,
   });
 
   assert.equal(
     diagnosis.caveats.includes('1 of 3 Runs could not be re-checked: their final workspace could not be restored from what the Verifier left behind.'),
     true,
   );
+});
+
+// ---- Stage 1b: the Scripted replay finding in the Diagnosis ---------------
+
+test('stage 1b ran: the finding is recorded per failing Run, and the verdict stays ticket 12\u2019s', () => {
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000010',
+    task: TASK,
+    config: configOf(3, '1b'),
+    state: stateOf([summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'fail', null)]),
+    runs: [],
+    complete: true,
+    stoppedReason: null,
+    reachedStage: '1b',
+    reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 3 },
+    replays: {
+      count: 12,
+      entries: [
+        { parentSampleId: 's-b', passes: 0, anyPass: false },
+        { parentSampleId: 's-c', passes: 5, anyPass: true },
+      ],
+    },
+  });
+
+  assert.equal(diagnosis.completeness.reachedStage, '1b');
+  assert.deepEqual(diagnosis.replays, {
+    count: 12,
+    entries: [
+      { parentSampleId: 's-b', passes: 0, anyPass: false },
+      { parentSampleId: 's-c', passes: 5, anyPass: true },
+    ],
+  });
+  // The flaky reading stands bare: the findings live in their fields, and the
+  // per-Run verdict that would combine them is stage 2's evidence plus the
+  // procedure's verdict table.
+  assert.equal(diagnosis.caveats.includes('Flaky: 2 of 3 Runs failed.'), true);
+  assert.equal(
+    diagnosis.caveats.some((caveat) => caveat.startsWith('Flaky: 2 of 3 Runs failed. Attribution')),
+    false,
+  );
+  assert.equal(diagnosis.attribution, null);
+});
+
+test('stage 1b ran on an all-fail Task: systematic still waits for stage 2', () => {
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000011',
+    task: TASK,
+    config: configOf(2, '1b'),
+    state: stateOf([summary('s-a', 'fail', null), summary('s-b', 'fail', null)]),
+    runs: [],
+    complete: true,
+    stoppedReason: null,
+    reachedStage: '1b',
+    reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 2 },
+    replays: {
+      count: 12,
+      entries: [
+        { parentSampleId: 's-a', passes: 0, anyPass: false },
+        { parentSampleId: 's-b', passes: 12, anyPass: true },
+      ],
+    },
+  });
+
+  assert.equal(
+    diagnosis.caveats.includes('All 2 Runs failed. A systematic failure is only pronounced after stage 2 and above, which this version does not implement.'),
+    true,
+  );
+});
+
+test('stage 1b began but did not complete: no finding, and the reading says so', () => {
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000012',
+    task: TASK,
+    config: configOf(2, '1b'),
+    state: stateOf([summary('s-a', 'fail', null), summary('s-b', 'fail', null)]),
+    runs: [],
+    complete: false,
+    stoppedReason: 'stopped by a failure',
+    reachedStage: '1b',
+    reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 2 },
+    replays: null,
+  });
+
+  assert.equal(diagnosis.replays, null);
+  assert.equal(
+    diagnosis.caveats.includes('All 2 Runs failed. A systematic failure is only pronounced after stages 1b and above, which began but did not complete.'),
+    true,
+  );
+  assert.equal(diagnosis.completeness.complete, false);
 });
 
 test('an incomplete Diagnosis keeps its numbers and names why it stopped', () => {
@@ -200,6 +295,7 @@ test('an incomplete Diagnosis keeps its numbers and names why it stopped', () =>
     stoppedReason: 'budget',
     reachedStage: '0',
     reverify: null,
+    replays: null,
   });
 
   assert.equal(diagnosis.completeness.complete, false);
@@ -221,6 +317,7 @@ test('a budget Void is not a replaced Void, and with no Run at all no rate is in
     stoppedReason: 'budget',
     reachedStage: '0',
     reverify: null,
+    replays: null,
   });
 
   assert.equal(diagnosis.stage0.voids, 0);

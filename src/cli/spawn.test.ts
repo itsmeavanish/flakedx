@@ -180,6 +180,50 @@ test('the CLI accepts --max-stage 1a on the seeded Task and writes the experimen
   }
 });
 
+test('the CLI accepts --max-stage 1b: every failing Run is replayed twelve times and the bound is printed', async (t) => {
+  // A deterministic all-fail Task: the policy writes done.txt correctly, but
+  // the Verifier always refuses it, so whatever the system rng draws, both
+  // Runs fail, no re-issued Action can change that, and the record shows the
+  // default twelve replays per failing Run.
+  const taskDir = makeTaskDir(t);
+  const manifestPath = path.join(taskDir, 'flakedx.task.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+  const verifier = manifest['verifier'] as Record<string, unknown>;
+  verifier['argv'] = [process.execPath, '-e', 'process.exit(1)'];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+  const outDir = makeOutDir(t);
+  const run = await runCli(['diagnose', taskDir, '--k', '2', '--max-stage', '1b', '--out', outDir]);
+
+  assert.equal(run.code, 0, `stderr: ${run.stderr}`);
+  const dir = path.join(outDir, fs.readdirSync(outDir)[0] as string);
+  const diagnosis = JSON.parse(fs.readFileSync(path.join(dir, 'diagnosis.json'), 'utf8')) as {
+    completeness: { complete: boolean; reachedStage: string; reason: string | null };
+    stage0: { fails: number };
+    replays: { count: number; entries: Array<{ passes: number; anyPass: boolean }> } | null;
+  };
+  assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '1b', reason: null });
+  assert.equal(diagnosis.stage0.fails, 2);
+  assert.equal(diagnosis.replays?.count, 12);
+  for (const entry of diagnosis.replays?.entries ?? []) {
+    assert.equal(entry.passes, 0);
+    assert.equal(entry.anyPass, false);
+  }
+  const record = JSON.parse(fs.readFileSync(path.join(dir, 'experiments', 'replays.json'), 'utf8')) as Array<{
+    samples: string[];
+    anyPass: boolean;
+  }>;
+  assert.equal(record.length, 2);
+  for (const entry of record) {
+    assert.equal(entry.samples.length, 12);
+    assert.equal(entry.anyPass, false);
+  }
+  const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.match(markdown, /0 of 12 replays passed/);
+  assert.match(markdown, /replay pass rate is at most 0\.2209 \(95%, one-sided\)/);
+  assert.match(run.stdout, /stage 1b: replaying the recorded Actions of 2 failing Run\(s\) 12 times each/);
+});
+
 test('three consecutive Voids abort the CLI with exit 2', async (t) => {
   const taskDir = makeTaskDir(t, true);
   const outDir = makeOutDir(t);

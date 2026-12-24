@@ -1,7 +1,7 @@
 import { ConfigurationError, type Services } from '../core/index.ts';
 import type { JsonValue } from '../core/index.ts';
 import type { LoadedTask } from '../task/index.ts';
-import { planChild } from './child-plan.ts';
+import { hostPlanOptions, planChild } from './child-plan.ts';
 import { namedCommandTool } from './commands.ts';
 import { loadTaskTools, taskTool } from './task-tools.ts';
 import { workspaceTool } from './workspace.ts';
@@ -77,13 +77,7 @@ export async function createTools(options: CreateToolsOptions): Promise<Tool[]> 
     add(workspaceTool(name, sandbox, services), 'the "workspaceTools" list');
   }
   for (const command of manifest.commands) {
-    const plan = planChild(command.argv, {
-      sandbox,
-      pathEnv: process.env['PATH'] ?? '',
-      platform: process.platform,
-      comspec: process.env['ComSpec'] ?? 'cmd.exe',
-      context: `command "${command.name}"`,
-    });
+    const plan = planChild(command.argv, hostPlanOptions(sandbox, `command "${command.name}"`));
     add(
       namedCommandTool(command, { plan, sandbox, taskDir: task.dir, clockOffsetMs, services, seeds }),
       `the command "${command.name}"`,

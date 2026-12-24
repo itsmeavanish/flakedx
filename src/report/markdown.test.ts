@@ -28,13 +28,14 @@ function diagnosisOf(samples: SampleSummary[], runs: DiagnosisRun[] = [], comple
   return assembleDiagnosis({
     diagnosisId: 'd-000000000001',
     task: TASK,
-    config: { k: 2, maxStage: '0', provider: null, model: null, maxRequests: null },
+    config: { k: 2, maxStage: '0', provider: null, model: null, maxRequests: null, scriptedReplays: 12 },
     state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
     runs,
     complete,
     stoppedReason: complete ? null : 'budget',
     reachedStage: '0',
     reverify: null,
+    replays: null,
   });
 }
 
@@ -47,7 +48,7 @@ function diagnosisOf1a(
   return assembleDiagnosis({
     diagnosisId: 'd-000000000009',
     task: TASK,
-    config: { k: samples.length, maxStage: '1a', provider: null, model: null, maxRequests: null },
+    config: { k: samples.length, maxStage: '1a', provider: null, model: null, maxRequests: null, scriptedReplays: 12 },
     state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
     runs,
     complete: true,
@@ -57,6 +58,31 @@ function diagnosisOf1a(
       ...reverify,
       rechecked: samples.filter((sample) => sample.outcome !== null).length,
     },
+    replays: null,
+  });
+}
+
+/** A Diagnosis whose Stage 1b ran, with the given per-failing-Run findings. */
+function diagnosisOf1b(
+  samples: SampleSummary[],
+  runs: DiagnosisRun[],
+  replays: { count: number; entries: Array<{ parentSampleId: string; passes: number; anyPass: boolean }> },
+): Diagnosis {
+  return assembleDiagnosis({
+    diagnosisId: 'd-000000000020',
+    task: TASK,
+    config: { k: samples.length, maxStage: '1b', provider: null, model: null, maxRequests: null, scriptedReplays: replays.count },
+    state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
+    runs,
+    complete: true,
+    stoppedReason: null,
+    reachedStage: '1b',
+    reverify: {
+      flakyVerifier: false,
+      unstableRuns: [],
+      rechecked: samples.filter((sample) => sample.outcome !== null).length,
+    },
+    replays,
   });
 }
 
@@ -132,6 +158,69 @@ test("stage 1a ran and the Verifier is stable: the report says so and lists noth
   assert.match(markdown, /The Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore\./);
   assert.match(markdown, /No Run is verifier-unstable\./);
   assert.doesNotMatch(markdown, /original verdict/);
+});
+
+test("stage 1b ran: the report shows each failing Run's replay counts, anyPass and the exact bound", () => {
+  const runs: DiagnosisRun[] = [
+    { sampleId: 's-a', outcome: 'pass', verdict: null, steps: [] },
+    { sampleId: 's-b', outcome: 'fail', verdict: null, steps: [] },
+    { sampleId: 's-c', outcome: 'fail', verdict: null, steps: [] },
+  ];
+  const markdown = diagnosisToMarkdown(
+    diagnosisOf1b(
+      [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'fail', null)],
+      runs,
+      {
+        count: 12,
+        entries: [
+          { parentSampleId: 's-b', passes: 0, anyPass: false },
+          { parentSampleId: 's-c', passes: 7, anyPass: true },
+        ],
+      },
+    ),
+  );
+
+  assert.match(markdown, /## Stage 1b — Scripted replay/);
+  assert.match(markdown, /- Complete: reached stage 1b/);
+  // The stage 1a section still renders its own finding.
+  assert.match(markdown, /## Stage 1a — Verifier replay/);
+  assert.match(markdown, /The Verifier is stable/);
+  assert.match(markdown, /- Run s-b: 0 of 12 replays passed — the Actions fail on their own; the replay pass rate is at most 0\.2209 \(95%, one-sided\)\./);
+  assert.match(markdown, /- Run s-c: 7 of 12 replays passed — the Run's Actions can succeed; the Environment decided its Outcome\./);
+});
+
+test('stage 1b with a smaller count prints the bound for that count, not twelve\u2019s', () => {
+  const runs: DiagnosisRun[] = [{ sampleId: 's-a', outcome: 'fail', verdict: null, steps: [] }];
+  const markdown = diagnosisToMarkdown(
+    diagnosisOf1b([summary('s-a', 'fail', null)], runs, {
+      count: 3,
+      entries: [{ parentSampleId: 's-a', passes: 0, anyPass: false }],
+    }),
+  );
+  // failureBound(0, 3) = 0.6316: three replays can only bound the pass rate that loosely.
+  assert.match(markdown, /- Run s-a: 0 of 3 replays passed — the Actions fail on their own; the replay pass rate is at most 0\.6316 \(95%, one-sided\)\./);
+  // The all-fail headline names the next stage that could prove otherwise.
+  assert.match(markdown, /All 1 Runs failed. Not yet called systematic: stages 2 and above can prove otherwise\./);
+});
+
+test('a Diagnosis that stopped inside stage 1b records no finding for it', () => {
+  const samples = [summary('s-a', 'fail', null)];
+  const diagnosis = assembleDiagnosis({
+    diagnosisId: 'd-000000000021',
+    task: TASK,
+    config: { k: 1, maxStage: '1b', provider: null, model: null, maxRequests: null, scriptedReplays: 12 },
+    state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
+    runs: [],
+    complete: false,
+    stoppedReason: 'stopped by a failure',
+    reachedStage: '1b',
+    reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 1 },
+    replays: null,
+  });
+  const markdown = diagnosisToMarkdown(diagnosis);
+  assert.match(markdown, /## Stage 1b — Scripted replay/);
+  assert.match(markdown, /Stage 1b began but did not complete; no finding is recorded\./);
+  assert.doesNotMatch(markdown, /replay pass rate is at most/);
 });
 
 test('an incomplete report says so and invents no rate', () => {

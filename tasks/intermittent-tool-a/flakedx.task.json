@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "intermittent-tool-a",
+  "title": "Intermittent tool, instance A",
+  "instruction": "Produce a file named report.txt in the workspace by running the build_report command. The report can only be produced by that command. Then reply with a short summary and no tool calls.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 2,
+  "workspaceTools": [],
+  "commands": [
+    {
+      "name": "build_report",
+      "description": "Builds the required report.txt in the workspace.",
+      "argv": ["node", "build_report.mjs"],
+      "timeoutMs": 30000
+    }
+  ],
+  "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 30000 },
+  "drawSeed": 20261225,
+  "expected": {
+    "attribution": "environment-direct",
+    "decidingStep": { "tool": "build_report", "occurrence": 1 },
+    "via": "replay"
+  },
+  "policy": "./policy.mts"
+}
