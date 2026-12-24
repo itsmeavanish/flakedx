@@ -52,11 +52,14 @@ export async function runLoop(deps: LoopDeps): Promise<LoopResult> {
   let steps = 0;
 
   for (;;) {
-    if (steps >= deps.maxSteps) {
-      return { stopped: 'step-limit', finalText: null, requests, tokens };
-    }
+    // The budget hook first: when the caller says stop, the Sample in flight
+    // is discarded (contracts section 12), so no Verifier runs after it, even
+    // if the Step limit would have stopped the loop here too.
     if (deps.shouldStop?.() === true) {
       return { stopped: 'budget', finalText: null, requests, tokens };
+    }
+    if (steps >= deps.maxSteps) {
+      return { stopped: 'step-limit', finalText: null, requests, tokens };
     }
 
     const request: ModelRequest = { messages, tools: deps.declarations };

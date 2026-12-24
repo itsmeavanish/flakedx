@@ -2,6 +2,7 @@ import { ApparatusError } from '../core/index.ts';
 import type { TapeEvent } from '../tape/index.ts';
 import { SAMPLING } from './profile.ts';
 import type { ModelPort, ModelResponse } from './model.ts';
+import { isPlainObject } from './plain-object.ts';
 
 /**
  * The Tape Model: a fake Model that answers with a Tape's recorded Model
@@ -74,6 +75,3 @@ async function resolveBlobs(value: unknown, readBlob: TapeBlobReader): Promise<u
   return value;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}

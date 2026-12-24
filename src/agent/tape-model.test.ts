@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRng, createVirtualTime, type Services } from '../core/index.ts';
+import { createRng, createVirtualTime, type JsonValue, type Services } from '../core/index.ts';
 import { readTape, TapeWriter, TAPE_SCHEMA_VERSION } from '../tape/index.ts';
 import type { TapeEvent } from '../tape/index.ts';
 import { tapeModel } from './index.ts';
@@ -16,9 +16,10 @@ type T = import('node:test').TestContext;
  */
 async function makeTape(
   t: T,
-  responses: Record<string, unknown>[],
+  responses: JsonValue[],
 ): Promise<{ events: TapeEvent[]; readBlob: (hash: string) => Promise<string> }> {
-  const services: Services = { ...createVirtualTime(), rng: createRng(5) };
+  const time = createVirtualTime();
+  const services: Services = { clock: time.clock, sleeper: time.sleeper, rng: createRng(5) };
   const sampleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-tape-model-'));
   t.after(() => fs.rmSync(sampleDir, { recursive: true, force: true }));
   const writer = await TapeWriter.open({
@@ -35,7 +36,7 @@ async function makeTape(
     },
   });
   for (const data of responses) {
-    await writer.append('model_response', data as never);
+    await writer.append('model_response', data);
   }
   const read = await readTape(sampleDir, services);
   assert.equal(read.ok, true);

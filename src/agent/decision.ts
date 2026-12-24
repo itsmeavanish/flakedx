@@ -1,3 +1,4 @@
+import { isPlainObject } from './plain-object.ts';
 import type { Observation } from './conversation.ts';
 import type { Action, ModelResponse } from './model.ts';
 import type { ToolDeclaration } from '../tools/index.ts';
@@ -138,6 +139,3 @@ function unusable(reason: string, actions: readonly Action[]): ResponsePlan {
   };
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}

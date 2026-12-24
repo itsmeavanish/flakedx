@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { ConfigurationError, type Clock, type Rng } from '../core/index.ts';
 import type { TaskManifest } from '../task/index.ts';
 import type { ModelPort } from './model.ts';
+import { isPlainObject } from './plain-object.ts';
 
 /**
  * The Policy Model of contracts section 19: a Task author's statement of how
@@ -93,6 +94,3 @@ function checkPort(created: unknown, rel: string): ModelPort {
   return created as unknown as ModelPort;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
