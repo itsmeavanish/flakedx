@@ -173,6 +173,35 @@ test('the seeded Task flaky-verifier-a loads cleanly', async () => {
   assert.equal(fs.existsSync(path.join(dir, 'workspace', 'verify.mjs')), true);
 });
 
+test('the seeded Task intermittent-tool-a loads cleanly', async () => {
+  const dir = fileURLToPath(new URL('../../tasks/intermittent-tool-a', import.meta.url));
+  const task = await loadTask(dir, services());
+
+  assert.equal(task.manifest.id, 'intermittent-tool-a');
+  assert.equal(task.manifest.maxSteps, 2);
+  assert.deepEqual(task.manifest.workspaceTools, []);
+  assert.deepEqual(task.manifest.commands, [
+    {
+      name: 'build_report',
+      description: 'Builds the required report.txt in the workspace.',
+      argv: ['node', 'build_report.mjs'],
+      timeoutMs: 30_000,
+      retryable: false,
+    },
+  ]);
+  assert.deepEqual(task.manifest.verifier, { argv: ['node', 'verify.mjs'], timeoutMs: 30_000 });
+  assert.deepEqual(task.manifest.expected, {
+    attribution: 'environment-direct',
+    decidingStep: { tool: 'build_report', occurrence: 1 },
+    via: 'replay',
+  });
+  assert.equal(task.manifest.policy, 'policy.mts');
+  // The command and the Verifier run from the sandbox, so both live in the
+  // workspace template.
+  assert.equal(fs.existsSync(path.join(dir, 'workspace', 'build_report.mjs')), true);
+  assert.equal(fs.existsSync(path.join(dir, 'workspace', 'verify.mjs')), true);
+});
+
 test('validation errors name the field and the file', async (t) => {
   const cases: Array<[string, (m: ManifestFixture) => void, RegExp]> = [
     ['missing id', (m) => delete m.id, /"id"/],
