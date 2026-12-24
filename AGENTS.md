@@ -27,6 +27,23 @@ that decides the outcome.
   by the Policy Model or the Tape Model.
 - The Model never supplies shell text. Commands are named, fixed and declared
   by the Task.
+- A module is a directory under `src/` whose `index.ts` is its only public
+  surface. Tests sit beside the code and import from `./index.ts`. Only
+  erasable TypeScript runs: no `enum`, no parameter properties, and imports
+  carry the `.ts` extension.
+
+## Commands
+
+Node 25 only. After a clone, or when `package-lock.json` changes, run
+`npm ci` once.
+
+- `npm test` runs Node's built-in runner over `src/**/*.test.ts`.
+- `npm run typecheck` runs `tsc --noEmit` with the options in `tsconfig.json`.
+- `npm run lint` runs ESLint with typescript-eslint.
+
+Run all three before committing; CI runs them on Linux and Windows. One file:
+`node --test src/core/rng.test.ts`. The facts behind the toolchain, including
+why the compiler is pinned, are in `contracts.md` section 2.
 
 ## Agent skills
 
