@@ -20,9 +20,29 @@ function makeDir(t: T, prefix: string, files: Record<string, string>): string {
 }
 
 /**
+ * A directory with named files in it, rooted beside the working directory
+ * instead of in the OS temp directory, and removed after the test. Only a
+ * fixture on the same drive has a relative spelling at all: `os.tmpdir()` can
+ * sit on another drive (GitHub's Windows runners keep the checkout on `D:` and
+ * the temp on `C:`), and a cross-drive "relative" path is absolute, with the
+ * very colon a POSIX `:`-separated `PATH` search would split on.
+ */
+function makeDirBesideCwd(t: T, prefix: string, files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(process.cwd(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [name, content] of Object.entries(files)) {
+    const abs = path.join(dir, ...name.split('/'));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+  }
+  return dir;
+}
+
+/**
  * The same directory spelled relative to the working directory, so the string
  * holds no `:` and a POSIX `:`-separated `PATH` search can be exercised on any
- * operating system.
+ * operating system — provided the directory sits beside the working directory
+ * (see `makeDirBesideCwd`).
  */
 function relativeToCwd(dir: string): string {
   return path.relative(process.cwd(), dir);
@@ -126,7 +146,9 @@ test('a program that cannot be resolved is a configuration error naming it and t
   }
 });
 
-test('on POSIX the PATH is split on ":", no extension is appended and no shell route exists', (t) => {
+// The lookup runs against the real filesystem, so a POSIX-style extensionless
+// program can only be found on a POSIX filesystem: the test is POSIX-only.
+test('on POSIX the PATH is split on ":", no extension is appended and no shell route exists', { skip: process.platform === 'win32' }, (t) => {
   const pathDir = makeDir(t, 'fdx-path-', { tool: '', 'x.cmd': '' });
   const sandbox = makeDir(t, 'fdx-plan-', {});
   // A relative spelling keeps the string free of ":", which POSIX would split on.
