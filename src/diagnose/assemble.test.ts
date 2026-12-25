@@ -4,7 +4,7 @@ import type { JsonValue } from '../core/index.ts';
 import type { ReverifyEntry } from '../experiments/index.ts';
 import { assembleDiagnosis } from './index.ts';
 import { summarizeRun } from './index.ts';
-import { deriveSteps, type TapeEvent, type TapeReadResult } from '../tape/index.ts';
+import { BLOB_INLINE_MAX_BYTES, deriveSteps, type TapeEvent, type TapeReadResult } from '../tape/index.ts';
 import type { DerivedState, DiagnosisRun, SampleSummary } from './index.ts';
 
 // Stage 0's reading and the placing of the procedure's decision into the
@@ -511,4 +511,23 @@ test('the args an Action carries are whatever the Tape holds, cast as JSON for t
   ]);
   const run = await summarizeRun(read);
   assert.deepEqual(run.steps[0].actions[0]?.args, args);
+});
+
+test("a Step's words are read through the Tape's blobs: a reply too long to sit inline in the event log is still read as its words, as message and as text", async () => {
+  // The Tape moves any string over BLOB_INLINE_MAX_BYTES out of the event log
+  // and leaves a reference in its place. Read raw, that reference is not a
+  // string, and so long a reply would be taken for none (contracts section 18).
+  const long = 'x'.repeat(BLOB_INLINE_MAX_BYTES + 1);
+  const read = readOf(
+    [
+      event(1, 'sample_started', { sampleId: 's-run000000001', kind: 'run' }),
+      event(2, 'model_response', { decision: { text: { blob: 'b-said', bytes: long.length }, actions: [] } }, 1),
+      event(3, 'sample_finished', { outcome: 'pass', void: null }, 1),
+    ],
+    async () => long,
+  );
+
+  const step = (await summarizeRun(read)).steps[0]!;
+  assert.equal(step.message, long, "the Step's message is the reply, whole");
+  assert.equal(step.text, long, "and so is the reply's text the divergence quotes");
 });
