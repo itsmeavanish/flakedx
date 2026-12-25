@@ -725,6 +725,11 @@ test('where it differs, the Run\u2019s own words or Actions sit beside what the 
   // Where the Run differs nowhere, there is nothing to set beside anything.
   assert.deepEqual(sides(DIVERGENCES['none, passing Runs compared']), []);
   assert.deepEqual(sides(DIVERGENCES['none, nothing to compare with']), []);
+  // A divergence that lists nothing for the passing Runs, which the procedure
+  // never writes but its shape allows: that side says so, and is not left empty.
+  assert.deepEqual(sides({ ...DIVERGENCES.action, passing: [], comparedWith: 0 }), [
+    'This Run\nbuild_report({"target":"index"})\nThe passing Runs compared\nNothing is recorded for them.',
+  ]);
 });
 
 test('whatever a Model said or a tool took where a Run differs, it arrives on the page as text', () => {
