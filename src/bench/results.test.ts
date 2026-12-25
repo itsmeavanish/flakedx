@@ -6,6 +6,7 @@ import path from 'node:path';
 import { ConfigurationError, createRng, createVirtualTime, type Services } from '../core/index.ts';
 import {
   BENCH_SCHEMA_VERSION,
+  LIVE_LABEL,
   RESULT_FILE,
   SIMULATION_LABEL,
   SIMULATION_NOTE,
@@ -231,6 +232,21 @@ test('a live result file parses by the same shape, and its label is its own to s
   // A live file may not borrow the offline label.
   file['label'] = SIMULATION_LABEL;
   assert.throws(() => parseResult(file, 'out/result.json'), /field "label" must not be the offline label for a live result/);
+});
+
+test('the mode and the provider agree: an offline file names none, a live file names one', () => {
+  const FILE = 'out/result.json';
+  const offline = onDisk(aResult());
+  offline['provider'] = 'groq';
+  (offline['config'] as Record<string, unknown>)['provider'] = 'groq';
+  assert.throws(() => parseResult(offline, FILE), /field "provider" must be null for an offline result, got "groq"/);
+  const live = onDisk(aResult());
+  live['mode'] = 'live';
+  live['label'] = LIVE_LABEL;
+  assert.throws(
+    () => parseResult(live, FILE),
+    /field "provider" must be the provider that answered, for a live result, got null/,
+  );
 });
 
 test('a cost may say its time is incomplete; anything but true or absent is refused, naming the field', () => {

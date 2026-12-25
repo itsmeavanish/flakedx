@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { FlakeDxError, systemServices } from '../core/index.ts';
-import { readReport, runOfflineBenchmark, scoreMarkdown, scoreTable } from '../bench/index.ts';
+import { readReport, runLiveBenchmark, runOfflineBenchmark, scoreMarkdown, scoreTable } from '../bench/index.ts';
 import { runDiagnose } from '../diagnose/index.ts';
 import { parseArgs, USAGE, type BenchReportArgs, type ParsedCommand } from './args.ts';
 import { HTML_REPORT_FILE, REPORT_FILE } from '../report/index.ts';
@@ -58,6 +58,24 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo, dep
         outDir: parsed.outDir,
         services: systemServices(),
         onProgress: (line) => io.out(line),
+      });
+      return outcome.exitCode;
+    });
+  }
+  if (parsed.kind === 'bench-live') {
+    return guarded(io, async () => {
+      const outcome = await runLiveBenchmark({
+        taskDirs: parsed.taskDirs,
+        // The default provider is the `diagnose` default (contracts section 20); no model named is its default model.
+        provider: parsed.provider ?? 'groq',
+        model: parsed.model ?? null,
+        k: parsed.k,
+        maxRequests: parsed.maxRequests ?? null,
+        outDir: parsed.outDir,
+        services: systemServices(),
+        onProgress: (line) => io.out(line),
+        baseUrl: parsed.baseUrl,
+        ledgerPath: parsed.ledgerPath,
       });
       return outcome.exitCode;
     });

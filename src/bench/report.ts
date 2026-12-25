@@ -6,9 +6,10 @@ import type { BenchResult } from './types.ts';
 /**
  * What `bench report` reads (contracts section 20): the result files it was
  * given, each parsed strictly, and nothing else. Two things it will not pool,
- * and says so instead of scoring: a live result file, which this version does
- * not score (ticket 16 builds `bench live`), and the same Task twice, which
- * would count its replicates two times over.
+ * and says so instead of scoring: a live result file beside an offline one,
+ * which measure different things and are each scored under their own label
+ * (ticket 16), and the same Task twice, which would count its replicates two
+ * times over.
  */
 
 /** Either the result files, parsed, or the one reason nothing was scored. */
@@ -22,17 +23,22 @@ export async function readReport(files: readonly string[], services: Services): 
   const seen = new Map<string, string>();
   for (const file of files) {
     const result = parseResult(await readJsonFile(file, services), file);
-    if (result.mode !== 'offline') {
+    const first = results[0];
+    if (first !== undefined && first.mode !== result.mode) {
+      // Whichever order they come in, each file is named as what it is.
+      const [later, earlier] = result.mode === 'live' ? ['a live result file', 'an offline one'] : ['an offline result file', 'a live one'];
       return {
         ok: false,
-        reason: `${file} is a live result file; this version scores offline files only (ticket 16 builds bench live)`,
+        reason:
+          `${file} is ${later} and ${files[0]} ${earlier}; ` +
+          'a live result and a simulation measure different things and are not pooled in one table',
       };
     }
-    const earlier = seen.get(result.taskId);
-    if (earlier !== undefined) {
+    const earlierFile = seen.get(result.taskId);
+    if (earlierFile !== undefined) {
       return {
         ok: false,
-        reason: `${file} and ${earlier} are both result files of Task ${result.taskId}; one Task cannot be pooled twice`,
+        reason: `${file} and ${earlierFile} are both result files of Task ${result.taskId}; one Task cannot be pooled twice`,
       };
     }
     seen.set(result.taskId, file);

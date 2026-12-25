@@ -631,3 +631,72 @@ table breaks the sample id across two lines.
 Still not checked from here: the hover title on a folded Step, focus rings,
 and how the page prints. And still no human has looked at it: both looks were
 an agent reading a screenshot.
+
+## 2026-12-26 — ticket 16: `bench live`, the offline machinery with a real Model behind it
+
+`flakedx bench live <task-dir>...` runs the Tasks it names, each as one
+Diagnosis at k = 8 and every stage, and leaves what `bench offline` leaves: a
+result directory with one result file per Task beside the Diagnosis
+directories that are its replicates. It is the same code path as the offline
+benchmark with one thing swapped, the Model that answers. Nothing was built
+twice.
+
+What is new is what has to differ when a request costs something:
+
+- **A Task it names must say what Diagnosis is expected of it.** A live
+  Task has no Policy Model to be seeded with, so the manifest's `expected` is
+  what a result is scored against. A Task without one is refused before any
+  request is made: a result that could not be scored is not a result.
+- **The budget is each Diagnosis's own.** `--max-requests N` is the cap of
+  every Diagnosis, not of the run. A Diagnosis stopped by the budget or by the
+  day's allowance is left as it is (exit 3), and the same command again
+  finishes it where it stopped. A finished one is never run again.
+- **A live result file says it is live.** `mode: 'live'`, the provider and the
+  model, and its own label: "live: each replicate is one Diagnosis against a
+  real Model", with the sentence that each number comes from the Diagnoses
+  listed and no others. The reader refuses a live file that borrows the
+  offline label, an offline file that names a provider, and a live one that
+  names none.
+- **`bench report` scores live files, and never beside offline ones.** Live
+  files pool with each other. A live file and an offline one in one table
+  measure different things, so the table refuses to pool them and names each
+  file as what it is. The table's first lines follow the files: title, label
+  and sentence are the live ones, and the line saying what one replicate was
+  now names the Model: "Each replicate is one Diagnosis against
+  groq/openai/gpt-oss-20b at k = 8, …".
+
+**The grammar is not the one the contract pinned.** Section 20 had written
+`bench live <task-dir>... [--k N] [--max-requests N] [--resume <result-dir>]`.
+As built it is `[--provider NAME] [--model ID] [--k N] [--max-requests N]
+[--out DIR]`. Two reasons. `bench offline` already resumes from `--out`: the
+result directory is the resume directory, so `--resume` would have been a
+second name for the same thing. And ticket 16 asks for the Model's name to be
+recorded with the evidence, so the flags that choose it belong here as they
+belong to `diagnose`. Defaults: provider `groq` (the `diagnose` default),
+k 8 (spec section J), `--out runs/bench/live`. The contract is amended.
+
+**A test caught a mistake of mine on the way.** While rewording the refusal
+above I dropped the condition that the two files' modes must differ, and for
+a few minutes `bench report` refused every pair of result files whatever they
+were. The ticket 15 tests, written days before for another purpose, failed
+at once. The new tests had not: each of them gave the reader two files of one
+kind or two of different kinds, never two offline ones that should have been
+pooled. The case that was missing was already covered, by the older tests.
+
+The nine new tests run against a local HTTP server standing for the
+provider, a placeholder key, and a ledger in a scratch directory: no request
+leaves the machine and the real ledger is not touched. One of them spawns the
+bin entry the way a user runs it: `bench live` at k = 2 makes exactly two
+charges; the same command again makes none and says so; `bench report` of the
+file alone prints the live table. The suite is 651 tests.
+
+Both ways a live Diagnosis can stop are driven against the stub. The budget:
+one request allowed and two Runs asked for, so the second cannot start. The
+day's allowance: a scratch ledger with one request left stops the second Run
+at the wall, which is `daily-limit` and exit 3 like the budget; the clock is
+moved past UTC midnight, and the same command then finishes that one Run and
+counts it alone, yesterday's charges reading as what they are.
+
+**What it has not done.** It has not been run against a real Model. There is
+no live result file anywhere yet: the k = 8 evidence of the control and of
+the Flaky Verifier Task is the next step, and it waits for the request window.

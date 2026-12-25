@@ -18,11 +18,11 @@ import {
   type DiagnoseConfig,
   type Stage,
 } from '../diagnose/index.ts';
-import type { LoadedTask } from '../task/index.ts';
+import { loadTask, type LoadedTask } from '../task/index.ts';
 import { DEFAULT_TASKS_DIR, discoverTasks } from './discover.ts';
 import { factsOf, scoreDiagnosis, type DiagnosisFacts } from './score.ts';
-import { loadResult, offlineResult, saveResult, taskResultDir } from './results.ts';
-import { ATTRIBUTIONS, RESULT_FILE, SIMULATION_LABEL, type BenchReplicate } from './types.ts';
+import { liveResult, loadResult, offlineResult, saveResult, taskResultDir } from './results.ts';
+import { ATTRIBUTIONS, LIVE_LABEL, LIVE_NOTE, RESULT_FILE, SIMULATION_LABEL, type BenchReplicate } from './types.ts';
 
 /**
  * The offline benchmark (contracts sections 20 and 22): every seeded Task
@@ -66,6 +66,42 @@ export const DEFAULT_ASK: ReplicateAsk = {
   probeOtherKeys: 30,
 };
 
+/** What `bench live` adds to the ask: the Model that answers, and what may be spent. */
+export interface LiveAsk {
+  readonly provider: string;
+  readonly model: string | null;
+  /** The Diagnosis-lifetime request cap, or null: no cap. */
+  readonly maxRequests: number | null;
+  /** The provider's base URL and the ledger's path; production leaves both out. */
+  readonly baseUrl?: string;
+  readonly ledgerPath?: string;
+}
+
+/** What `bench live` is given: the named Tasks, the provider, and a result directory. */
+export interface LiveBenchOptions {
+  readonly taskDirs: readonly string[];
+  readonly provider: string;
+  /** The model id within the provider; the preset's default when omitted. */
+  readonly model?: string | null;
+  /** How many valid Runs each Diagnosis collects; 8 when omitted (the live benchmark's k). */
+  readonly k?: number;
+  /** The request cap of each Diagnosis; no cap when omitted. */
+  readonly maxRequests?: number | null;
+  /** The result directory; `runs/bench/live` when omitted. Resumed when it already holds results. */
+  readonly outDir?: string;
+  readonly services: Services;
+  readonly onProgress?: (line: string) => void;
+  /** Tests point the provider at a local server and the ledger at a scratch file. */
+  readonly baseUrl?: string;
+  readonly ledgerPath?: string;
+}
+
+/** The k of the live benchmark (spec section J). */
+export const DEFAULT_LIVE_K = 8;
+
+/** The live benchmark's result directory when `--out` is not given. */
+export const DEFAULT_LIVE_OUT_DIR = 'runs/bench/live';
+
 /** What `bench offline` is given. */
 export interface OfflineBenchOptions {
   readonly services: Services;
@@ -77,6 +113,10 @@ export interface OfflineBenchOptions {
   readonly outDir?: string;
   /** The ask each replicate runs under; the `diagnose` defaults for any left out. */
   readonly ask?: Partial<ReplicateAsk>;
+  /** The named Tasks `bench live` runs, instead of a directory of seeded ones; given with `live`. */
+  readonly taskDirs?: readonly string[];
+  /** Given by `bench live` only, through `runLiveBenchmark`. */
+  readonly live?: LiveAsk;
   /** Human output, one line at a time; the CLI wires this to stdout. */
   readonly onProgress?: (line: string) => void;
 }
@@ -117,48 +157,75 @@ export interface OfflineBenchOutcome {
 /** The reason the orchestrator writes when a failure escaped a Diagnosis (contracts section 17's record). */
 const STOPPED_BY_FAILURE = 'stopped by a failure';
 
-/** Runs the offline benchmark, start or resume to the end of what is asked for. */
+/** Runs the offline benchmark, start or resume to the end of what is asked for; with a live ask, the named Tasks instead. */
 export async function runOfflineBenchmark(options: OfflineBenchOptions): Promise<OfflineBenchOutcome> {
-  const replicates = options.replicates ?? DEFAULT_REPLICATES;
+  const live = options.live ?? null;
+  const replicates = options.replicates ?? (live === null ? DEFAULT_REPLICATES : 1);
   if (!Number.isInteger(replicates) || replicates < 1) {
     throw new ConfigurationError(`--replicates must be an integer of at least 1, got ${replicates}`);
   }
   const services = options.services;
   const ask = theAsk(options.ask);
-  const tasksDir = path.resolve(options.tasksDir ?? DEFAULT_TASKS_DIR);
-  const resultDir = path.resolve(options.outDir ?? DEFAULT_BENCH_OUT_DIR);
+  const resultDir = path.resolve(options.outDir ?? (live === null ? DEFAULT_BENCH_OUT_DIR : DEFAULT_LIVE_OUT_DIR));
   const progress = (line: string): void => options.onProgress?.(line);
 
-  const discovered = await discoverTasks(tasksDir, services);
-  const skipped: SkippedTask[] = discovered
-    .filter((one) => !one.seeded)
-    .map((one) => ({ dir: one.dir, reason: one.reason ?? 'not seeded', unreadable: one.loaded === null }));
-  const seeded = discovered.filter((one) => one.seeded);
-  progress(
-    `${SIMULATION_LABEL}: it measures the procedure against each Task's stated model of behaviour ` +
-      'and is NOT an accuracy on real Models.',
-  );
-  for (const one of skipped) {
-    progress(`${one.unreadable ? 'could not read' : 'skipped'} ${one.dir}: ${one.reason}`);
-  }
-  if (seeded.length === 0) {
-    throw new ConfigurationError(
-      `no seeded Task under ${tasksDir}: a Task is seeded when its manifest holds an expected Diagnosis and a policy`,
+  // What to run: every seeded Task under the directory, or the Tasks a live
+  // run names. The machinery after this point is the same for both.
+  const skipped: SkippedTask[] = [];
+  const named = options.taskDirs;
+  const toRun: LoadedTask[] = [];
+  if (live === null) {
+    if (named !== undefined) throw new ApparatusError('named Tasks reached the offline benchmark without a live ask');
+    const tasksDir = path.resolve(options.tasksDir ?? DEFAULT_TASKS_DIR);
+    const discovered = await discoverTasks(tasksDir, services);
+    skipped.push(
+      ...discovered
+        .filter((one) => !one.seeded)
+        .map((one) => ({ dir: one.dir, reason: one.reason ?? 'not seeded', unreadable: one.loaded === null })),
+    );
+    toRun.push(...discovered.flatMap((one) => (one.seeded && one.loaded !== null ? [one.loaded] : [])));
+    progress(
+      `${SIMULATION_LABEL}: it measures the procedure against each Task's stated model of behaviour ` +
+        'and is NOT an accuracy on real Models.',
+    );
+    for (const one of skipped) {
+      progress(`${one.unreadable ? 'could not read' : 'skipped'} ${one.dir}: ${one.reason}`);
+    }
+    if (toRun.length === 0) {
+      throw new ConfigurationError(
+        `no seeded Task under ${tasksDir}: a Task is seeded when its manifest holds an expected Diagnosis and a policy`,
+      );
+    }
+    progress(
+      `${toRun.length} seeded Task(s) under ${tasksDir}; ${replicates} replicate(s) each into ${resultDir}`,
+    );
+  } else {
+    if (named === undefined || named.length === 0) {
+      throw new ConfigurationError('bench live names at least one Task directory');
+    }
+    progress(`${LIVE_LABEL}. ${LIVE_NOTE}`);
+    for (const dir of named) {
+      const task = await loadTask(dir, services);
+      if (task.manifest.expected === null) {
+        throw new ConfigurationError(
+          `${task.dir}: its manifest names no expected Diagnosis, so a result of it could not be scored`,
+        );
+      }
+      toRun.push(task);
+    }
+    progress(
+      `${toRun.length} Task(s) against ${live.provider}${live.model === null ? ' (preset default)' : `/${live.model}`}; ` +
+        `${replicates} replicate(s) each into ${resultDir}`,
     );
   }
-  progress(
-    `${seeded.length} seeded Task(s) under ${tasksDir}; ${replicates} replicate(s) each into ${resultDir}`,
-  );
 
   // One benchmark at a time on a result directory, as one process at a time on
   // a Diagnosis directory.
   const lock = await acquireLock(services, resultDir, {});
   const tasks: BenchTaskOutcome[] = [];
   try {
-    for (const task of seeded) {
-      const loaded = task.loaded;
-      if (loaded === null) continue;
-      tasks.push(await runTask(loaded, { replicates, resultDir, services, ask, progress }));
+    for (const task of toRun) {
+      tasks.push(await runTask(task, { replicates, resultDir, services, ask, progress, live }));
     }
   } finally {
     await lock.release();
@@ -172,6 +239,41 @@ export async function runOfflineBenchmark(options: OfflineBenchOptions): Promise
       ? 3
       : 0;
   return { exitCode, resultDir, tasks, skipped };
+}
+
+/**
+ * `bench live` (ticket 16): the named Tasks, each one Diagnosis against a real
+ * Model at k, within a request budget, resumable across daily limits. It is
+ * the offline machinery with a live ask, so what it leaves behind — a result
+ * directory, one result file per Task — scores with `bench report`.
+ */
+export async function runLiveBenchmark(options: LiveBenchOptions): Promise<OfflineBenchOutcome> {
+  if (options.taskDirs.length === 0) {
+    throw new ConfigurationError('bench live names at least one Task directory');
+  }
+  const k = options.k ?? DEFAULT_LIVE_K;
+  if (!Number.isInteger(k) || k < 1) {
+    throw new ConfigurationError(`--k must be an integer of at least 1, got ${k}`);
+  }
+  const maxRequests = options.maxRequests ?? null;
+  if (maxRequests !== null && (!Number.isInteger(maxRequests) || maxRequests < 1)) {
+    throw new ConfigurationError(`--max-requests must be an integer of at least 1, or left out, got ${maxRequests}`);
+  }
+  return runOfflineBenchmark({
+    services: options.services,
+    taskDirs: options.taskDirs,
+    live: {
+      provider: options.provider,
+      model: options.model ?? null,
+      maxRequests,
+      baseUrl: options.baseUrl,
+      ledgerPath: options.ledgerPath,
+    },
+    replicates: 1,
+    outDir: options.outDir ?? DEFAULT_LIVE_OUT_DIR,
+    ask: { k },
+    onProgress: options.onProgress,
+  });
 }
 
 /** The ask with the defaults under whatever was left out (an explicit `undefined` is left out). */
@@ -196,6 +298,8 @@ interface TaskContext {
   readonly services: Services;
   readonly ask: ReplicateAsk;
   readonly progress: (line: string) => void;
+  /** Null offline: the Task's own Policy Model answers. */
+  readonly live: LiveAsk | null;
 }
 
 /** A replicate the Task already has a directory for. */
@@ -208,9 +312,9 @@ interface Slot {
 
 /** Runs one Task's replicates: those it already has reconciled, the resumable ones finished, the rest run. */
 async function runTask(task: LoadedTask, context: TaskContext): Promise<BenchTaskOutcome> {
-  const { replicates: wanted, resultDir, services, ask, progress } = context;
+  const { replicates: wanted, resultDir, services, ask, progress, live } = context;
   const taskId = task.manifest.id;
-  const expected = seededExpectation(task);
+  const expected = expectedDiagnosis(task);
   const dir = taskResultDir(resultDir, taskId);
   await withFsRetry(services, () => mkdir(dir, { recursive: true }));
   const known = new Map(
@@ -249,15 +353,15 @@ async function runTask(task: LoadedTask, context: TaskContext): Promise<BenchTas
     if (records.some((one) => one === null)) {
       throw new ApparatusError(`${taskId}: a replicate was about to be written to the result file before it had a record`);
     }
+    const parts = { taskId, taskHash: task.contentHash, config: configOf(ask, live), replicates: records as BenchReplicate[] };
     await saveResult(
-      services,
-      resultDir,
-      offlineResult(
-        { taskId, taskHash: task.contentHash, config: configOf(ask), replicates: records as BenchReplicate[] },
-        FLAKEDX_VERSION,
-      ),
-    );
-  };
+    services,
+    resultDir,
+    live === null
+      ? offlineResult(parts, FLAKEDX_VERSION)
+      : liveResult({ ...parts, provider: live.provider, model: live.model }, FLAKEDX_VERSION),
+  );
+};
 
   // The resumable ones first: where each stopped, not from the start.
   for (const [index, slot] of slots.entries()) {
@@ -298,8 +402,8 @@ async function runTask(task: LoadedTask, context: TaskContext): Promise<BenchTas
   };
 }
 
-/** The manifest's expected Diagnosis: a seeded Task has one, and only a seeded Task gets here. */
-function seededExpectation(task: LoadedTask): NonNullable<LoadedTask['manifest']['expected']> {
+/** The manifest's expected Diagnosis: a seeded Task has one, and so does a Task `bench live` named, or it was refused. */
+function expectedDiagnosis(task: LoadedTask): NonNullable<LoadedTask['manifest']['expected']> {
   const expected = task.manifest.expected;
   if (expected === null) {
     throw new ApparatusError(`task ${task.manifest.id} reached the benchmark without an expected Diagnosis`);
@@ -316,9 +420,10 @@ function isResumable(reason: string | null): boolean {
   return reason === 'budget' || reason === 'daily-limit';
 }
 
-function configOf(ask: ReplicateAsk): DiagnoseConfig {
+function configOf(ask: ReplicateAsk, live: LiveAsk | null): DiagnoseConfig {
   // Offline: the Task's own Policy Model (provider and model null) and no cap.
-  return { ...ask, provider: null, model: null, maxRequests: null };
+  if (live === null) return { ...ask, provider: null, model: null, maxRequests: null };
+  return { ...ask, provider: live.provider, model: live.model, maxRequests: live.maxRequests };
 }
 
 /**
@@ -333,8 +438,8 @@ async function diagnose(
   context: TaskContext,
   where: { readonly resumeDir: string | undefined; readonly position: number; readonly total: number },
 ): Promise<BenchReplicate> {
-  const { services, ask, progress } = context;
-  const expected = seededExpectation(task);
+  const { services, ask, progress, live } = context;
+  const expected = expectedDiagnosis(task);
   const prefix = `${task.manifest.id} ${where.position} of ${where.total}: `;
   const dir = taskResultDir(context.resultDir, task.manifest.id);
   const before = where.resumeDir === undefined ? await replicateDirectories(services, dir) : [];
@@ -347,9 +452,17 @@ async function diagnose(
       // A fresh replicate lands in the Task's result directory at the ask; a
       // resumed one keeps its own directory and its own recorded ask.
       ...(where.resumeDir === undefined ? { outDir: dir, ...ask } : { resumeDir: where.resumeDir }),
-      provider: null,
-      model: null,
-      maxRequests: null,
+      // Offline, the Task's own Policy Model and no cap; live, the Model that
+      // answers and what may be spent, on a resume as on a fresh start.
+      ...(live === null
+        ? { provider: null, model: null, maxRequests: null }
+        : {
+            provider: live.provider,
+            model: live.model,
+            maxRequests: live.maxRequests,
+            baseUrl: live.baseUrl,
+            ledgerPath: live.ledgerPath,
+          }),
       onProgress: (line) => progress(`${prefix}${line}`),
     });
     diagnosisDir = outcome.diagnosisDir;

@@ -5,14 +5,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
-import { offlineResult, saveResult, type BenchReplicate, type BenchResult } from '../bench/index.ts';
+import {
+  LIVE_LABEL,
+  LIVE_NOTE,
+  SIMULATION_LABEL,
+  liveResult,
+  offlineResult,
+  saveResult,
+  type BenchReplicate,
+  type BenchResult,
+} from '../bench/index.ts';
 import { parseArgs, USAGE } from './args.ts';
 import { runCli } from './index.ts';
 
-// `bench offline` and `bench report` through the command line (contracts
-// section 20): the grammar as a pure function, then the dispatch in process,
-// then the bin entry spawned the way a user runs it. `bench live` belongs to
-// ticket 16: the grammar says so and builds nothing.
+// The three `bench` commands through the command line (contracts section 20):
+// the grammar as a pure function, then the dispatch in process, then the bin
+// entry spawned the way a user runs it. `bench live` against a provider is
+// spawned in `spawn.test.ts`, where the stubbed provider lives.
 
 type T = import('node:test').TestContext;
 
@@ -124,6 +133,45 @@ async function writeResultFile(
   return saveResult(virtualServices(), outDir, result);
 }
 
+/** A live result file on disk for `taskId`: what `bench live` writes, one scored and correct replicate. */
+async function writeLiveResultFile(
+  outDir: string,
+  taskId: string,
+  expected: BenchReplicate['expected'],
+  decidingStep: BenchReplicate['decidingExpected'],
+): Promise<string> {
+  const result: BenchResult = liveResult(
+    {
+      taskId,
+      taskHash: '0123456789abcdef'.repeat(4),
+      config: {
+        k: 8, maxStage: '2', provider: 'groq', model: 'openai/gpt-oss-20b', maxRequests: 60,
+        scriptedReplays: 12, probeFailingReps: 20, probeOtherReps: 5, probeOtherKeys: 30,
+      },
+      provider: 'groq',
+      model: 'openai/gpt-oss-20b',
+      replicates: [
+        {
+          diagnosisId: 'd-000000000001',
+          attribution: expected,
+          expected,
+          correct: true,
+          decidingExpected: decidingStep,
+          decidingActual: decidingStep,
+          decidingRank: decidingStep === null ? null : 1,
+          cost: { requests: 9, tokens: 4100, durationMs: 52_000 },
+          complete: true,
+          stopped: null,
+          decidingNamed: decidingStep !== null,
+          voids: 1,
+        },
+      ],
+    },
+    '0.1.0',
+  );
+  return saveResult(virtualServices(), outDir, result);
+}
+
 // ---- the grammar --------------------------------------------------------------
 
 test('bench offline parses its three flags, each optional', () => {
@@ -149,7 +197,7 @@ test('bench report takes one or more result files, and --markdown or nothing', (
 
 test('usage errors name the mistake: the subcommand, a flag, a value, a count', () => {
   const cases: [string[], RegExp][] = [
-    [['bench'], /bench needs a subcommand: offline or report/],
+    [['bench'], /bench needs a subcommand: offline, live or report/],
     [['bench', 'wat'], /unknown bench subcommand "wat"/],
     [['bench', 'offline', 'tasks'], /unexpected argument "tasks": bench offline takes no positional argument/],
     [['bench', 'offline', '--tasks'], /--tasks needs a value/],
@@ -158,6 +206,14 @@ test('usage errors name the mistake: the subcommand, a flag, a value, a count', 
     [['bench', 'offline', '--replicates', '-3'], /--replicates must be an integer of at least 1, got "-3"/],
     [['bench', 'offline', '--markdown'], /unknown flag "--markdown" for bench offline/],
     [['bench', 'offline', '--k', '4'], /unknown flag "--k" for bench offline/],
+    [['bench', 'offline', '--provider', 'groq'], /unknown flag "--provider" for bench offline/],
+    [['bench', 'live'], /bench live needs at least one Task directory/],
+    [['bench', 'live', '--k', '8'], /bench live needs at least one Task directory/],
+    [['bench', 'live', 'tasks/x', '--k', '0'], /--k must be an integer of at least 1, got "0"/],
+    [['bench', 'live', 'tasks/x', '--max-requests', 'x'], /--max-requests must be an integer of at least 1, got "x"/],
+    [['bench', 'live', 'tasks/x', '--replicates', '2'], /unknown flag "--replicates" for bench live/],
+    [['bench', 'live', 'tasks/x', '--markdown'], /unknown flag "--markdown" for bench live/],
+    [['bench', 'live', 'tasks/x', '--provider'], /--provider needs a value/],
     [['bench', 'report'], /bench report needs at least one result file/],
     [['bench', 'report', 'a.json', '--out', 'x'], /unknown flag "--out" for bench report/],
   ];
@@ -168,17 +224,41 @@ test('usage errors name the mistake: the subcommand, a flag, a value, a count', 
   }
 });
 
-test('bench live is named in the grammar and built nowhere', () => {
-  for (const argv of [['bench', 'live'], ['bench', 'live', 'tasks/x', '--k', '8']]) {
-    const parsed = parseArgs(argv);
-    assert.equal(parsed.kind, 'usage-error');
-    assert.match((parsed as { message: string }).message, /bench live is not built in this version \(ticket 16\)/);
-  }
-  assert.equal(USAGE.includes('bench live'), false, 'the usage prints only what runs');
+test('bench live parses its Task directories and its five flags; only the directories are required', () => {
+  assert.deepEqual(
+    parseArgs([
+      'bench', 'live', 'live-tasks/control', 'tasks/flaky-verifier-a',
+      '--provider', 'groq', '--model', 'openai/gpt-oss-20b', '--k', '8', '--max-requests', '60', '--out', 'runs/bench/live',
+    ]),
+    {
+      kind: 'bench-live',
+      taskDirs: ['live-tasks/control', 'tasks/flaky-verifier-a'],
+      provider: 'groq',
+      model: 'openai/gpt-oss-20b',
+      k: 8,
+      maxRequests: 60,
+      outDir: 'runs/bench/live',
+      baseUrl: undefined,
+      ledgerPath: undefined,
+    },
+  );
+  // A flag may come before the directories it belongs beside, and each may be left out.
+  assert.deepEqual(parseArgs(['bench', 'live', '--k', '4', 'a']), {
+    kind: 'bench-live',
+    taskDirs: ['a'],
+    provider: undefined,
+    model: undefined,
+    k: 4,
+    maxRequests: undefined,
+    outDir: undefined,
+    baseUrl: undefined,
+    ledgerPath: undefined,
+  });
 });
 
-test('the usage prints the two bench commands beside diagnose and show', () => {
+test('the usage prints the three bench commands beside diagnose and show', () => {
   assert.match(USAGE, /flakedx bench offline \[--tasks DIR\] \[--replicates N\] \[--out DIR\]/);
+  assert.match(USAGE, /flakedx bench live <task-dir>\.\.\. \[--provider NAME\] \[--model ID\] \[--k N\] \[--max-requests N\] \[--out DIR\]/);
   assert.match(USAGE, /flakedx bench report <result-file>\.\.\. \[--markdown\]/);
   // What the earlier tests pinned still holds.
   assert.ok(USAGE.startsWith('usage: flakedx diagnose'));
@@ -237,24 +317,45 @@ test('bench report exits 1, scoring nothing, for files it must not pool', async 
     `flakedx: ${copy} and ${alpha} are both result files of Task alpha; one Task cannot be pooled twice`,
   );
 
-  // A live result file: this version does not score it.
-  const live = JSON.parse(fs.readFileSync(alpha, 'utf8')) as Record<string, unknown>;
-  live['mode'] = 'live';
-  live['label'] = 'live Model';
-  live['provider'] = 'groq';
-  live['model'] = 'some/model';
-  (live['config'] as Record<string, unknown>)['provider'] = 'groq';
-  (live['config'] as Record<string, unknown>)['model'] = 'some/model';
-  const liveFile = path.join(out, 'live-task', 'result.json');
-  fs.mkdirSync(path.dirname(liveFile), { recursive: true });
-  fs.writeFileSync(liveFile, JSON.stringify(live));
+  // A live result file beside an offline one: they measure different things, and each is named as what it is.
+  const liveFile = await writeLiveResultFile(out, 'control-live-a', 'model', null);
   const refused = fakeIo();
   assert.equal(await runCli(['bench', 'report', beta, liveFile], refused.io), 1);
   assert.deepEqual(refused.out, [], 'nothing is scored');
   assert.equal(
     refused.err[0],
-    `flakedx: ${liveFile} is a live result file; this version scores offline files only (ticket 16 builds bench live)`,
+    `flakedx: ${liveFile} is a live result file and ${beta} an offline one; ` +
+      'a live result and a simulation measure different things and are not pooled in one table',
   );
+  const otherWay = fakeIo();
+  assert.equal(await runCli(['bench', 'report', liveFile, beta], otherWay.io), 1);
+  assert.equal(
+    otherWay.err[0],
+    `flakedx: ${beta} is an offline result file and ${liveFile} a live one; ` +
+      'a live result and a simulation measure different things and are not pooled in one table',
+  );
+});
+
+test('bench report scores live result files under the live label, in text and as Markdown', async (t) => {
+  const out = makeDir(t, 'fdx-cli-report-live-');
+  const live = await writeLiveResultFile(out, 'control-live-a', 'model', null);
+  const { out: lines, err, io } = fakeIo();
+  assert.equal(await runCli(['bench', 'report', live], io), 0);
+  assert.deepEqual(err, []);
+  // The live label is the first thing said, and the offline words are nowhere on the page.
+  assert.equal(lines[0], 'FlakeDx live benchmark: score table');
+  assert.equal(lines[1], `What this is: ${LIVE_LABEL}.`);
+  assert.equal(lines[2], LIVE_NOTE);
+  assert.ok(lines.includes('Each replicate is one Diagnosis against groq/openai/gpt-oss-20b at k = 8, max-stage 2 (12 scripted replays per failing Run; 20 and 5 Probe repetitions; 30 other keys at most), with a cap of 60 requests.'));
+  assert.ok(lines.includes('    Cost: 9 Model requests, 4100 tokens, 52.0 s across Samples; 1 Voids replaced'));
+  assert.equal(lines.at(-1), 'Not scored: 0 of 1 replicate');
+  assert.equal(lines.join('\n').includes(SIMULATION_LABEL), false);
+
+  const { out: markdown, io: markdownIo } = fakeIo();
+  assert.equal(await runCli(['bench', 'report', live, '--markdown'], markdownIo), 0);
+  assert.equal(markdown[0], '# FlakeDx live benchmark: score table');
+  assert.ok(markdown.includes(`**What this is: ${LIVE_LABEL}.**`));
+  assert.equal(markdown.join('\n').includes(SIMULATION_LABEL), false);
 });
 
 test('bench report exits 2 for a file it cannot read or that is not the shape, naming it', async (t) => {
@@ -363,7 +464,9 @@ test('the bin entry: bench offline then bench report, as a user runs them', asyn
   assert.equal(markdown.code, 0);
   assert.ok(markdown.stdout.startsWith('# FlakeDx offline benchmark: score table\n'));
 
-  const live = await spawnCli(['bench', 'live', 'tasks/x']);
+  // A live benchmark names its Tasks: with none, it is a usage error and nothing runs.
+  const live = await spawnCli(['bench', 'live']);
   assert.equal(live.code, 1);
-  assert.match(live.stderr, /bench live is not built in this version/);
+  assert.match(live.stderr, /bench live needs at least one Task directory/);
+  assert.match(live.stderr, /flakedx bench live <task-dir>\.\.\./);
 });

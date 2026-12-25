@@ -15,6 +15,8 @@ import {
   ATTRIBUTIONS,
   BENCH_SCHEMA_VERSION,
   RESULT_FILE,
+  LIVE_LABEL,
+  LIVE_NOTE,
   SIMULATION_LABEL,
   SIMULATION_NOTE,
   type BenchCost,
@@ -61,6 +63,35 @@ export function offlineResult(parts: OfflineResultParts, flakedxVersion: string)
     flakedxVersion,
     label: SIMULATION_LABEL,
     note: SIMULATION_NOTE,
+    config: { ...parts.config },
+    replicates: parts.replicates.map((one) => ({ ...one, cost: { ...one.cost } })),
+    scored: scoreTotals(parts.replicates),
+  };
+}
+
+/** What the benchmark knows when it writes a live Task's result file. */
+export interface LiveResultParts {
+  readonly taskId: string;
+  readonly taskHash: string;
+  /** The ask the Diagnosis ran under. */
+  readonly config: DiagnoseConfig;
+  readonly provider: string;
+  readonly model: string | null;
+  readonly replicates: readonly BenchReplicate[];
+}
+
+/** The live result file of one Task: its replicates against a real Model, the label, and the totals scored from them. */
+export function liveResult(parts: LiveResultParts, flakedxVersion: string): BenchResult {
+  return {
+    schemaVersion: BENCH_SCHEMA_VERSION,
+    taskId: parts.taskId,
+    taskHash: parts.taskHash,
+    mode: 'live',
+    provider: parts.provider,
+    model: parts.model,
+    flakedxVersion,
+    label: LIVE_LABEL,
+    note: LIVE_NOTE,
     config: { ...parts.config },
     replicates: parts.replicates.map((one) => ({ ...one, cost: { ...one.cost } })),
     scored: scoreTotals(parts.replicates),
@@ -151,7 +182,10 @@ export function parseResult(value: unknown, file: string): BenchResult {
     );
   }
   const config = parseConfig(value, top);
-  // The ask says which Model answered; the file says the same.
+  // Offline, no provider answered; live, one did. The ask says which Model
+  // answered; the file says the same.
+  if (mode === 'offline' && provider !== null) must(top, 'provider', 'null for an offline result', provider);
+  if (mode === 'live' && provider === null) must(top, 'provider', 'the provider that answered, for a live result', provider);
   if (config.provider !== provider) {
     must(top, 'config.provider', `the file's provider, ${shown(provider)}`, config.provider);
   }

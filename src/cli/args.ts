@@ -5,6 +5,7 @@ import type { Stage } from '../diagnose/state.ts';
  * `flakedx diagnose <task-dir> [--k N] [--max-stage 0|1a|1b|2] [--provider NAME] [--model ID]
  * [--max-requests N] [--out DIR] [--resume <diagnosis-dir>] [--force]`,
  * `flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]`,
+ * `flakedx bench live <task-dir>... [--provider NAME] [--model ID] [--k N] [--max-requests N] [--out DIR]`,
  * `flakedx bench report <result-file>... [--markdown]` and `flakedx show <diagnosis-dir>`.
  * A usage error is a value, not a thrown error: the caller prints it and exits 1.
  */
@@ -42,6 +43,21 @@ export interface BenchOfflineArgs {
   readonly outDir?: string;
 }
 
+/** `flakedx bench live <task-dir>...`; each option is undefined when the flag is absent, and the default provider is applied where the command runs. */
+export interface BenchLiveArgs {
+  readonly kind: 'bench-live';
+  readonly taskDirs: readonly string[];
+  readonly provider?: string;
+  readonly model?: string;
+  readonly k?: number;
+  readonly maxRequests?: number;
+  readonly outDir?: string;
+  /** Outside the published grammar: points the provider at a stubbed base URL (tests). */
+  readonly baseUrl?: string;
+  /** Outside the published grammar: where the daily ledger lives (hermetic tests). */
+  readonly ledgerPath?: string;
+}
+
 /** `flakedx bench report <result-file>...`. */
 export interface BenchReportArgs {
   readonly kind: 'bench-report';
@@ -55,6 +71,7 @@ export type ParsedCommand =
   | DiagnoseArgs
   | ShowArgs
   | BenchOfflineArgs
+  | BenchLiveArgs
   | BenchReportArgs
   | { readonly kind: 'usage-error'; readonly message: string };
 
@@ -63,6 +80,7 @@ export const USAGE = [
   'usage: flakedx diagnose <task-dir> [--k N] [--max-stage 0|1a|1b|2] [--provider NAME] [--model ID]',
   '                   [--max-requests N] [--out DIR] [--resume <diagnosis-dir>] [--force]',
   '       flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]',
+  '       flakedx bench live <task-dir>... [--provider NAME] [--model ID] [--k N] [--max-requests N] [--out DIR]',
   '       flakedx bench report <result-file>... [--markdown]',
   '       flakedx show <diagnosis-dir> [--no-open]',
 ].join('\n');
@@ -164,19 +182,21 @@ export function parseArgs(argv: readonly string[]): ParsedCommand {
   };
 }
 
+/** The subcommands of `bench`. */
+type BenchSubcommand = 'offline' | 'live' | 'report';
+
 /** The flags of each `bench` subcommand that take a value; anything else is not its flag. */
-const BENCH_VALUE_FLAGS: Readonly<Record<'offline' | 'report', readonly string[]>> = {
+const BENCH_VALUE_FLAGS: Readonly<Record<BenchSubcommand, readonly string[]>> = {
   offline: ['--tasks', '--replicates', '--out'],
+  live: ['--provider', '--model', '--k', '--max-requests', '--out', '--base-url', '--ledger-path'],
   report: [],
 };
 
 /** Parses what follows `bench`. */
 function parseBench(args: readonly string[]): ParsedCommand {
   const sub = args[0];
-  if (sub === undefined) return usage('bench needs a subcommand: offline or report');
-  // Ticket 16 builds it; until then the grammar says so rather than guessing.
-  if (sub === 'live') return usage('bench live is not built in this version (ticket 16)');
-  if (sub !== 'offline' && sub !== 'report') {
+  if (sub === undefined) return usage('bench needs a subcommand: offline, live or report');
+  if (sub !== 'offline' && sub !== 'live' && sub !== 'report') {
     return usage(`unknown bench subcommand "${sub}"`);
   }
 
@@ -204,21 +224,45 @@ function parseBench(args: readonly string[]): ParsedCommand {
     if (positional.length > 0) {
       return usage(`unexpected argument "${positional[0]}": bench offline takes no positional argument`);
     }
-    let replicates: number | undefined;
-    const given = flags.get('--replicates');
-    if (given !== undefined) {
-      const parsed = Number(given);
-      if (!Number.isInteger(parsed) || parsed < 1) {
-        return usage(`--replicates must be an integer of at least 1, got "${given}"`);
-      }
-      replicates = parsed;
-    }
+    const replicates = countFlag(flags, '--replicates');
+    if (typeof replicates === 'object') return usage(replicates.error);
     const text = (flag: string): string | undefined => flags.get(flag);
     return { kind: 'bench-offline', tasksDir: text('--tasks'), replicates, outDir: text('--out') };
   }
 
+  if (sub === 'live') {
+    if (positional.length === 0) return usage('bench live needs at least one Task directory');
+    const k = countFlag(flags, '--k');
+    if (typeof k === 'object') return usage(k.error);
+    const maxRequests = countFlag(flags, '--max-requests');
+    if (typeof maxRequests === 'object') return usage(maxRequests.error);
+    const text = (flag: string): string | undefined => flags.get(flag);
+    return {
+      kind: 'bench-live',
+      taskDirs: positional,
+      provider: text('--provider'),
+      model: text('--model'),
+      k,
+      maxRequests,
+      outDir: text('--out'),
+      baseUrl: text('--base-url'),
+      ledgerPath: text('--ledger-path'),
+    };
+  }
+
   if (positional.length === 0) return usage('bench report needs at least one result file');
   return { kind: 'bench-report', files: positional, markdown: markdown ? true : undefined };
+}
+
+/** A count flag: undefined when absent, the integer it names, or the usage error when it is not one. */
+function countFlag(flags: ReadonlyMap<string, string>, flag: string): number | undefined | { readonly error: string } {
+  const given = flags.get(flag);
+  if (given === undefined) return undefined;
+  const parsed = Number(given);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    return { error: `${flag} must be an integer of at least 1, got "${given}"` };
+  }
+  return parsed;
 }
 
 function usage(message: string): { kind: 'usage-error'; message: string } {

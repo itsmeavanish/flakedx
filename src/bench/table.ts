@@ -8,7 +8,7 @@ import {
   type Proportion,
   type Tally,
 } from './score.ts';
-import { SIMULATION_LABEL, type BenchResult } from './types.ts';
+import { LIVE_LABEL, LIVE_NOTE, SIMULATION_LABEL, type BenchResult } from './types.ts';
 
 /**
  * The score table of `bench report` (contracts section 22): a pure function
@@ -16,16 +16,30 @@ import { SIMULATION_LABEL, type BenchResult } from './types.ts';
  * a terminal prints, and the same table as Markdown for the write-up.
  *
  * Three rules hold in both. The label and the plain statement sit at the
- * top, so no reader takes these numbers for live-model accuracy. Every
- * proportion carries the n it was computed over and its Wilson interval, and
- * where n is 0 none is printed at all. And no replicate is dropped: the ones
- * that did not complete are counted, with their reasons, beside the scored.
+ * top, saying which kind of result these are: so no reader takes a
+ * simulation for live-model accuracy, or a few live Diagnoses for more than
+ * they are. Every proportion carries the n it was computed over and its
+ * Wilson interval, and where n is 0 none is printed at all. And no replicate
+ * is dropped: the ones that did not complete are counted, with their
+ * reasons, beside the scored.
  */
 
 /** The sentence that says what the offline result measures, and what it is not. */
 const STATEMENT =
   "It measures the procedure against each Task's stated model of behaviour: the Policy Model its author wrote. " +
   'It is NOT an accuracy on real Models.';
+
+const STATEMENT_MARKDOWN =
+  "It measures the procedure against each Task's stated model of behaviour: the Policy Model its author wrote. " +
+  '**It is NOT an accuracy on real Models.**';
+
+const LIVE_COST =
+  'Live, every request went to the provider each result file names: the requests and the tokens listed were spent on it.';
+
+/** For result files of both kinds in one table. `bench report` refuses to pool them, so this guards the function's own callers. */
+const MIXED_LABEL = 'a mix of offline and live result files';
+const MIXED_STATEMENT =
+  'Offline files measure the procedure against a Policy Model and live files against a real Model; pooled here, their totals are neither. Score them apart.';
 
 const CONFIDENCE =
   'Confidence is 95% throughout (Wilson score intervals). Every proportion is printed with its n; ' +
@@ -40,10 +54,11 @@ const NO_SINGLE =
 /** The score table as plain text, one line at a time. */
 export function scoreTable(results: readonly BenchResult[]): string {
   const { tasks, matrix, all } = aggregateResults(results);
+  const { title, label, statement, cost } = heading(results);
   const lines: string[] = [
-    'FlakeDx offline benchmark: score table',
-    `What this is: ${SIMULATION_LABEL}.`,
-    STATEMENT,
+    title,
+    `What this is: ${label}.`,
+    statement,
     CONFIDENCE,
     ...askLines(results),
     '',
@@ -111,7 +126,7 @@ export function scoreTable(results: readonly BenchResult[]): string {
     'Cost (every replicate listed, scored or not)',
     `  Model requests: ${all.cost.requests}; tokens: ${all.cost.tokens}; time: ${timeOf(all.cost)}; ` +
       `Voids replaced: ${all.voids}`,
-    `  ${OFFLINE_COST}`,
+    `  ${cost}`,
     '',
   );
   lines.push(...notScoredLines(all));
@@ -121,13 +136,13 @@ export function scoreTable(results: readonly BenchResult[]): string {
 /** The same score table as Markdown, for the write-up. */
 export function scoreMarkdown(results: readonly BenchResult[]): string {
   const { tasks, matrix, all } = aggregateResults(results);
+  const { title, label, markdownStatement, cost } = heading(results);
   const lines: string[] = [
-    '# FlakeDx offline benchmark: score table',
+    `# ${title}`,
     '',
-    `**What this is: ${SIMULATION_LABEL}.**`,
+    `**What this is: ${label}.**`,
     '',
-    "It measures the procedure against each Task's stated model of behaviour: the Policy Model its author wrote. " +
-      '**It is NOT an accuracy on real Models.**',
+    markdownStatement,
     '',
     CONFIDENCE,
     '',
@@ -216,7 +231,7 @@ export function scoreMarkdown(results: readonly BenchResult[]): string {
     `- time: ${timeOf(all.cost)}`,
     `- Voids replaced: ${all.voids}`,
     '',
-    OFFLINE_COST,
+    cost,
     '',
     '## Not scored',
     '',
@@ -228,21 +243,71 @@ export function scoreMarkdown(results: readonly BenchResult[]): string {
 
 // ---- the pieces ----------------------------------------------------------------
 
+/**
+ * What the table says it is, by the mode of its result files. Every file of
+ * one kind gets that kind's words; files of both kinds are named as that,
+ * since their pooled totals measure nothing in particular.
+ */
+interface Heading {
+  readonly title: string;
+  readonly label: string;
+  readonly statement: string;
+  /** The same statement as Markdown, the sentence not to be read past set in bold. */
+  readonly markdownStatement: string;
+  readonly cost: string;
+}
+
+function heading(results: readonly BenchResult[]): Heading {
+  const anyLive = results.some((one) => one.mode === 'live');
+  const anyOffline = results.some((one) => one.mode === 'offline');
+  if (anyLive && anyOffline) {
+    return {
+      title: 'FlakeDx benchmark: score table',
+      label: MIXED_LABEL,
+      statement: MIXED_STATEMENT,
+      markdownStatement: MIXED_STATEMENT,
+      cost: `${OFFLINE_COST} ${LIVE_COST}`,
+    };
+  }
+  if (anyLive) {
+    return {
+      title: 'FlakeDx live benchmark: score table',
+      label: LIVE_LABEL,
+      statement: LIVE_NOTE,
+      markdownStatement: LIVE_NOTE,
+      cost: LIVE_COST,
+    };
+  }
+  return {
+    title: 'FlakeDx offline benchmark: score table',
+    label: SIMULATION_LABEL,
+    statement: STATEMENT,
+    markdownStatement: STATEMENT_MARKDOWN,
+    cost: OFFLINE_COST,
+  };
+}
+
 /** What one replicate was, from the files' own ask: one line when they share it, a note when they do not. */
 function askLines(results: readonly BenchResult[]): string[] {
   const first = results[0];
   if (first === undefined) return [];
   const same = results.every(
-    (one) => JSON.stringify(one.config) === JSON.stringify(first.config),
+    (one) => JSON.stringify(one.config) === JSON.stringify(first.config) && one.mode === first.mode,
   );
   if (!same) {
     return ["The result files were recorded under different asks; each file's own config says what its replicates ran."];
   }
   const config = first.config;
   const cap = config.maxRequests === null ? 'with no request cap' : `with a cap of ${config.maxRequests} requests`;
-  return [
-    'Each replicate is one Diagnosis at ' + askText(config) + `, ${cap}.`,
-  ];
+  // Offline, a replicate runs on the Task's own Policy Model and there is no Model to name.
+  const model = first.mode === 'live' ? against(config) : '';
+  return ['Each replicate is one Diagnosis ' + model + 'at ' + askText(config) + `, ${cap}.`];
+}
+
+/** `against <provider>/<model> `, or the provider alone when the file asked for its default model. */
+function against(config: DiagnoseConfig): string {
+  const provider = config.provider ?? '';
+  return config.model === null ? `against ${provider} (its default model) ` : `against ${provider}/${config.model} `;
 }
 
 function askText(config: DiagnoseConfig): string {
