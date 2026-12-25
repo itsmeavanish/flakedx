@@ -14,7 +14,7 @@ import type { DerivedState, DiagnosisRun, SampleSummary } from './index.ts';
 
 const TASK = { id: 'fixture-task', title: 'Fixture task', hash: 'a'.repeat(64) };
 
-const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a1), not any other agent.";
+const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a2), not any other agent.";
 
 function summary(sampleId: string, outcome: 'pass' | 'fail' | null, voidReason: string | null): SampleSummary {
   return {

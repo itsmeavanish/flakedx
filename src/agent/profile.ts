@@ -9,9 +9,24 @@ import type { ToolResult } from '../tools/index.ts';
  */
 
 /** The profile version every `sample_started` event records. */
-export const AGENT_PROFILE_VERSION = 'a1';
+export const AGENT_PROFILE_VERSION = 'a2';
 
-/** The fixed system prompt of profile a1 (contracts section 10, verbatim). */
+/**
+ * Provider fields of an assistant message that are never resent in a later
+ * request: the Model's reasoning, under the two names providers give it.
+ *
+ * Profile a1 resent the provider's assistant message whole, `reasoning`
+ * included, and on Groq's gpt-oss-20b that made the Model's next tool call
+ * fail: the provider refused 5 of 9 second-turn generations, each with a
+ * harmony channel marker inside the tool name (`read_file<|channel|>commentary`),
+ * against 0 of 9 for the same request without the field
+ * (`scripts/turn2-rejection.ts`, 2026-12-25). The reasoning is the Model's
+ * scratchpad for the turn it was made in; a history that carries it is not
+ * the history the Model was trained to continue. Profile a2 leaves it out.
+ */
+export const NOT_RESENT = ['reasoning', 'reasoning_content'] as const;
+
+/** The fixed system prompt of profiles a1 and a2 (contracts section 10, verbatim). */
 export const SYSTEM_PROMPT = [
   'You are completing a task in a workspace.',
   'Use the tools provided.',
@@ -19,7 +34,7 @@ export const SYSTEM_PROMPT = [
   'When the task is finished, reply with a short summary and no tool calls.',
 ].join(' ');
 
-/** The sampling settings of profile a1: the Groq preset until verified otherwise. */
+/** The sampling settings of profiles a1 and a2: the Groq preset until verified otherwise. */
 export const SAMPLING: Sampling = {
   temperature: null,
   maxOutputTokens: 1024,
@@ -34,9 +49,9 @@ export const AGENT_PROFILE = {
 } as const;
 
 /**
- * How profile a1 shows an Observation to the Model: the tool's own text,
- * verbatim, already capped where the contracts cap it (sections 6 and 7).
- * A profile that renders Observations differently carries a new version.
+ * How profiles a1 and a2 show an Observation to the Model: the tool's own
+ * text, verbatim, already capped where the contracts cap it (sections 6 and
+ * 7). A profile that renders Observations differently carries a new version.
  */
 export function renderObservation(result: ToolResult): string {
   return result.text;

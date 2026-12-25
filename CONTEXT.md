@@ -39,7 +39,7 @@ A Tool whose result cannot be derived from the workspace alone, such as running 
 An opaque Tool that runs one fixed command declared by the Task. The Agent chooses which command to run, never what it contains.
 
 **Agent profile**:
-The fixed part of the Agent's behaviour: its system prompt, the way Observations are shown to the Model, and its sampling settings. It is versioned, and every Tape records which version produced it.
+The fixed part of the Agent's behaviour: its system prompt, the way Observations are shown to the Model, what of the provider's assistant message it sends back, and its sampling settings. It is versioned, and every Tape records which version produced it. Profile a1 resent the provider's `reasoning`; profile a2 does not.
 
 ### Recording
 
@@ -57,7 +57,8 @@ A single Tool invocation requested by the Model.
 What a Tool returned to the Agent in response to an Action.
 
 **Malformed decision**:
-A Model response that is not a usable decision. It is the Model's mistake: it is returned to the Model as an error Observation and recorded on the Tape.
+A Model response that is not a usable decision. It is the Model's mistake: it is returned to the Model as an error Observation and recorded on the Tape. A generation the provider itself refused counts as one: the request was sound and the Model's output was not.
+_Avoid_: provider error, bad request
 
 **Void**:
 An execution that the measuring apparatus itself could not complete (a transport failure, an unreadable response, a response cut off by a length limit). A Void has no Outcome and is never counted.

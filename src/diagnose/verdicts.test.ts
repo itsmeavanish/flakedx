@@ -550,7 +550,7 @@ const METHOD_LIMITS = [
 ];
 
 /** The caveat every report carries, whatever its verdicts (ADR-0002). */
-const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a1), not any other agent.";
+const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a2), not any other agent.";
 
 test('model-stochastic-a, a fixed seed: Model and never Environment, with no Deciding step, its Detection limit and every caveat the spec requires', async (t) => {
   forbidSockets(t);

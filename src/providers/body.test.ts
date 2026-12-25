@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Message, Sampling, ToolDeclaration } from '../agent/index.ts';
+import { NOT_RESENT, type Message, type Sampling, type ToolDeclaration } from '../agent/index.ts';
 import { buildRequestBody, estimateRequestTokens } from './index.ts';
 
 // The body builder is pure: (messages, tools, sampling, model) → the exact JSON
@@ -75,10 +75,11 @@ test('tools are declared as functions with tool_choice auto, and omitted when th
   assert.equal('tool_choice' in withoutTools, false);
 });
 
-test('an assistant message with a raw object is resent verbatim', () => {
+test('an assistant message with a raw object is resent with its extra fields, but never its reasoning', () => {
   // The provider's own assistant message, with its extra fields: everything
-  // must come back byte-compatible, because a follow-up request without them
-  // is what real providers reject (contracts section 9).
+  // comes back, because a follow-up request without them is what real
+  // providers reject (contracts section 9) — except the reasoning fields,
+  // which profile a2 never resends (see the next test).
   const raw = {
     role: 'assistant',
     content: 'checking',
@@ -102,13 +103,47 @@ test('an assistant message with a raw object is resent verbatim', () => {
     'm',
   );
   const messages = body['messages'] as unknown[];
-  assert.deepEqual(messages[1], raw);
+  assert.deepEqual(messages[1], { role: 'assistant', content: 'checking', tool_calls: raw.tool_calls });
   assert.deepEqual(messages[2], {
     role: 'tool',
     tool_call_id: 'c1',
     name: 'read_file',
     content: 'the file',
   });
+});
+
+test("the provider's reasoning is never resent: it is the Model's scratchpad for the turn it was made in", () => {
+  // Real shape observed live on 2026-12-25 (Groq, gpt-oss-20b). With the
+  // `reasoning` field resent, the provider refused 5 of 9 of the Model's next
+  // tool calls, the name carrying a channel marker; without it, 0 of 9
+  // (scripts/turn2-rejection.ts). Profile a2 drops it. Any other extra field
+  // is still resent: only the two names providers use for reasoning go.
+  const toolCall = {
+    id: 'fc_cdd31d99-434e-42bf-a05a-82bb932c1316',
+    type: 'function',
+    function: { arguments: '{"path":"rules.txt"}', name: 'read_file' },
+  };
+  const action = { id: toolCall.id, name: 'read_file', args: { path: 'rules.txt' } };
+  const build = (raw: Record<string, unknown>): unknown[] =>
+    buildRequestBody(
+      [
+        {
+          role: 'assistant',
+          content: null,
+          actions: [action],
+          raw: { refusal: null, ...raw },
+        },
+      ],
+      [readTool],
+      sampling,
+      'm',
+    )['messages'] as unknown[];
+
+  const groq = build({ reasoning: 'We need to read files.', role: 'assistant', tool_calls: [toolCall] });
+  assert.deepEqual(groq, [{ role: 'assistant', content: null, refusal: null, tool_calls: [toolCall] }]);
+  const otherName = build({ reasoning_content: 'thoughts', tool_calls: [toolCall] });
+  assert.deepEqual(otherName, [{ role: 'assistant', content: null, refusal: null, tool_calls: [toolCall] }]);
+  assert.deepEqual(NOT_RESENT, ['reasoning', 'reasoning_content']);
 });
 
 test('an assistant message whose raw is not an object is built from its actions', () => {
@@ -153,7 +188,6 @@ test('a raw object without tool calls gets them built from the actions', () => {
     {
       role: 'assistant',
       content: 'checking',
-      reasoning: 'x',
       tool_calls: [
         {
           id: 'c1',
