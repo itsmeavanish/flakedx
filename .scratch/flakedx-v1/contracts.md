@@ -295,7 +295,7 @@ Confidence is 95% throughout; alpha is 0.05; stated once in the report.
 
 ## 17. Diagnosis directory
 
-`runs/<diagnosisId>/` holds `request.json`, `diagnosis.json`, `state.json`, `samples/`, `experiments/` and a lock file.
+`runs/<diagnosisId>/` holds `request.json`, `diagnosis.json`, `state.json`, `samples/`, `experiments/` and a lock file. Beside them the diagnose module writes the two reports (section 21), `report.md` and `report.html`, rewritten with `diagnosis.json` after every stage.
 
 - `request.json`: `{ taskId, taskHash, flakedxVersion, config }`.
 - `diagnosis.json`: the Diagnosis (section 18), rewritten after every stage.
@@ -357,20 +357,25 @@ flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]
 flakedx bench live <task-dir>... [--k N] [--max-requests N] [--resume <result-dir>]
 flakedx bench report <result-file>...
 flakedx replay <diagnosis-dir> --sample <id> --mode scripted    (later tier)
-flakedx show <diagnosis-dir>
+flakedx show <diagnosis-dir> [--no-open]
 ```
 
 - Defaults: `--k 10`, `--max-stage 2`, `--provider groq`, `--out runs/`, no budget cap unless given.
 - A Diagnosis that reached the stage it was asked for is complete (exit 0) whatever that stage was. Exit 3 means it was stopped by the budget or a daily limit before reaching it.
 - Exit codes: 0 complete, 1 usage error, 2 apparatus or configuration failure, 3 incomplete.
 - Progress is printed per Sample: kind, outcome, requests used, and the budget if one is set.
-- `show` prints the artifact paths and opens the HTML report unless told not to.
+- `show` prints the artifact paths and opens the HTML report unless told not to. It prints the paths of the three reports (`diagnosis.json`, `report.md`, `report.html`), then opens `report.html` with the platform's default opener: `start` through `cmd` on Windows, `open` on macOS, `xdg-open` elsewhere. `--no-open` prints and stops. A directory written before ticket 14 has no `report.html`: its path is printed as absent and nothing is opened. Opening is never allowed to throw: what fails to open is said on stderr, and `show` exits 0 whenever the directory holds a `diagnosis.json`.
 
 ## 21. Report contracts
 
 - JSON: section 18.
 - Markdown: headline, the stage table, each verdict with its basis, Deciding steps, caveats, detection limit, cost. Every piece of Model or tool text sits in a fenced block.
 - HTML: one file, no external assets, no JavaScript. Steps are `<details>` elements. All text is escaped for its context (text node or attribute value). Nothing is embedded as data; the page is rendered on the server side.
+  - Written as `report.html`, beside the Markdown one, by a pure function of the Diagnosis (ticket 14).
+  - Sections, in order: the headline; the stage table; verdicts; Deciding steps; each Run as a timeline; caveats; the Detection limit; cost; what this does not show. A section with nothing to show is left out, and the table of contents with it.
+  - Model or tool text is escaped by one of two pure functions, never by neither: `escapeText` for a text node (`& < >`) and `escapeAttribute` for an attribute value (those, plus the double quote, the single quote, the backtick and the equals sign). Every attribute is written double-quoted.
+  - A Deciding step shows the failing Run's Observation first and the passing one beside it. A Step's body shows that Step's own Model message (`steps[].message`, section 18) and Observations, never the history the Model was shown.
+  - A rate is drawn as server-rendered SVG only with its interval written in text beside it; pass and fail are coloured with the word always present.
 
 ## 22. Benchmark results
 

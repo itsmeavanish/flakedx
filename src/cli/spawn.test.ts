@@ -131,7 +131,7 @@ test('the CLI collects k Runs through the Policy Model and exits 0', async (t) =
   const diagnosisDirs = fs.readdirSync(outDir);
   assert.equal(diagnosisDirs.length, 1);
   const dir = path.join(outDir, diagnosisDirs[0] as string);
-  for (const name of ['request.json', 'diagnosis.json', 'state.json', 'report.md', 'samples', 'experiments']) {
+  for (const name of ['request.json', 'diagnosis.json', 'state.json', 'report.md', 'report.html', 'samples', 'experiments']) {
     assert.ok(fs.existsSync(path.join(dir, name)), name);
   }
   assert.equal(fs.readdirSync(path.join(dir, 'samples')).length, 2);

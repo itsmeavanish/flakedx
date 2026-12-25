@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { createServer, type Server } from 'node:http';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
 import { utcDate } from '../providers/index.ts';
-import { runDiagnose } from './index.ts';
+import { runDiagnose, type Diagnosis } from './index.ts';
+import { diagnosisToHtml, diagnosisToMarkdown } from '../report/index.ts';
 import { LOCK_NAME } from './index.ts';
 import { FLAKEDX_VERSION } from './index.ts';
 
@@ -138,9 +139,14 @@ test('a Diagnosis collects k valid Runs, writes every artifact, and releases the
   assert.equal(outcome.exitCode, 0);
   const dir = outcome.diagnosisDir;
   assert.equal(path.dirname(dir), outDir);
-  for (const name of ['request.json', 'diagnosis.json', 'state.json', 'report.md']) {
+  for (const name of ['request.json', 'diagnosis.json', 'state.json', 'report.md', 'report.html']) {
     assert.ok(fs.existsSync(path.join(dir, name)), `${name} exists`);
   }
+  // The two reports are the Diagnosis on disk, rendered: each file is exactly
+  // what its generator makes of the JSON beside it.
+  const written = readJson(path.join(dir, 'diagnosis.json')) as unknown as Diagnosis;
+  assert.equal(fs.readFileSync(path.join(dir, 'report.html'), 'utf8'), diagnosisToHtml(written));
+  assert.equal(fs.readFileSync(path.join(dir, 'report.md'), 'utf8'), diagnosisToMarkdown(written));
   for (const name of ['samples', 'experiments']) {
     assert.ok(fs.statSync(path.join(dir, name)).isDirectory(), `${name}/ exists`);
   }
@@ -221,6 +227,10 @@ test('the budget stops the Diagnosis cleanly with exit 3, and resume finishes wi
   assert.equal(stopped.diagnosis.completeness.reason, 'budget');
   assert.equal(stopped.diagnosis.stage0.passes, 1);
   assert.equal(fs.readdirSync(path.join(stopped.diagnosisDir, 'samples')).length, 1);
+  // A partial Diagnosis gets its page too, and the page says it is partial.
+  const stoppedPage = fs.readFileSync(path.join(stopped.diagnosisDir, 'report.html'), 'utf8');
+  assert.match(stoppedPage, /<p class="notice">Incomplete: stopped by budget at stage 0\. What follows is only what was established\.<\/p>/);
+  assert.equal(stoppedPage, diagnosisToHtml(stopped.diagnosis));
 
   const lines: string[] = [];
   const resumed = await runDiagnose({
@@ -231,6 +241,10 @@ test('the budget stops the Diagnosis cleanly with exit 3, and resume finishes wi
     onProgress: (line) => lines.push(line),
   });
   assert.equal(resumed.exitCode, 0);
+  // The resume rewrote the page with the Diagnosis: whole now, and no notice.
+  const resumedPage = fs.readFileSync(path.join(resumed.diagnosisDir, 'report.html'), 'utf8');
+  assert.equal(resumedPage.includes('class="notice"'), false);
+  assert.equal(resumedPage, diagnosisToHtml(resumed.diagnosis));
   // No Sample was repeated: three Sample directories, no more.
   assert.equal(fs.readdirSync(path.join(resumed.diagnosisDir, 'samples')).length, 3);
   assert.equal(resumed.diagnosis.stage0.passes, 3);
@@ -336,6 +350,7 @@ test('a daily limit stops the provider path with exit 3 and the resume command',
   assert.equal(outcome.diagnosis.completeness.reason, 'daily-limit');
   assert.match(lines.find((line) => line.includes('resume with:')) ?? '', /--resume/);
   assert.equal(fs.existsSync(path.join(outcome.diagnosisDir, 'report.md')), true);
+  assert.equal(fs.existsSync(path.join(outcome.diagnosisDir, 'report.html')), true);
 });
 
 test('a Sample a previous crash left unfinished is discarded on resume, its requests still charged', async (t) => {
