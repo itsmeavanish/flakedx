@@ -129,13 +129,19 @@ function limitRates(limit: { readonly at50: number; readonly at95: number }): st
   return `a misbehaviour rate of ${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`;
 }
 
-/** What a Model verdict's trials count, in parentheses; empty when the count is not recorded. */
-export function trialsInWords(trials: ModelTrials | null): string {
-  if (trials === null) return '';
+/** What a Model verdict's trials count, as a list: "12 replays, 0 live probes, 0 recorded answers …"; null when the count is not recorded. */
+export function trialsNamed(trials: ModelTrials | null): string | null {
+  if (trials === null) return null;
   return (
-    ` (${trials.replays} replays, ${trials.liveProbes} live probes, ` +
-    `${trials.recordedAnswers} recorded answers at the Request keys on this Run's path)`
+    `${trials.replays} replays, ${trials.liveProbes} live probes, ` +
+    `${trials.recordedAnswers} recorded answers at the Request keys on this Run's path`
   );
+}
+
+/** The same, in parentheses, to follow a count of trials in a sentence. */
+export function trialsInWords(trials: ModelTrials | null): string {
+  const named = trialsNamed(trials);
+  return named === null ? '' : ` (${named})`;
 }
 
 /** The Model that answered: the Task's own Policy Model, a preset's default, or a named provider and model. */

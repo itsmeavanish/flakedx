@@ -5,6 +5,7 @@ import { escapeText } from './escape.ts';
 import { stagesSection } from './html-stages.ts';
 import { decidingStepsSection, verdictsSection } from './html-decision.ts';
 import { runsSection } from './html-runs.ts';
+import { caveatsSection, costSection, detectionLimitSection, notShownSection } from './html-limits.ts';
 import { agreementText, attributionText, fixed, headlineText, modelName } from './wording.ts';
 
 /**
@@ -69,10 +70,10 @@ function sectionsOf(diagnosis: Diagnosis): Section[] {
     { id: 'verdicts', title: 'Verdicts', html: verdictsSection(diagnosis) },
     { id: 'deciding-steps', title: 'Deciding steps', html: decidingStepsSection(diagnosis) },
     { id: 'runs', title: 'Runs', html: runsSection(diagnosis) },
-    { id: 'caveats', title: 'Caveats', html: '' },
-    { id: 'detection-limit', title: 'Detection limit', html: '' },
-    { id: 'cost', title: 'Cost', html: '' },
-    { id: 'not-shown', title: 'What this does not show', html: '' },
+    { id: 'caveats', title: 'Caveats', html: caveatsSection(diagnosis) },
+    { id: 'detection-limit', title: 'Detection limit', html: detectionLimitSection(diagnosis) },
+    { id: 'cost', title: 'Cost', html: costSection(diagnosis) },
+    { id: 'not-shown', title: 'What this does not show', html: notShownSection(diagnosis) },
   ].filter((section) => section.html !== '');
 }
 

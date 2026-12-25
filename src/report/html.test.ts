@@ -198,7 +198,7 @@ function sectionOf(html: string, id: string): string {
 }
 
 /** The sections a Diagnosis with failing Runs has, in page order: the order contracts section 21 gives them. */
-const SECTION_IDS = ['headline', 'stages', 'verdicts', 'deciding-steps', 'runs'];
+const SECTION_IDS = ['headline', 'stages', 'verdicts', 'deciding-steps', 'runs', 'caveats', 'detection-limit', 'cost', 'not-shown'];
 
 // ---- one file that needs nothing else ---------------------------------------
 
@@ -581,6 +581,8 @@ const MIXED: Diagnosis = diagnosisOf({
     ],
     counts: { 'environment-direct': 1, 'environment-indirect': 1, model: 1 },
   },
+  // The Diagnosis's limit is its weakest Model verdict's, as the procedure writes it.
+  detectionLimit: { trials: 12, at50: 1 - 0.5 ** (1 / 12), at95: 1 - 0.05 ** (1 / 12) },
 });
 
 test('every verdict sits beside its basis; a Model verdict beside its Detection limit and its caveats too', () => {
@@ -990,4 +992,129 @@ test('a Diagnosis with no Deciding step to present has no such section, and the 
   const html = diagnosisToHtml(NOT_FLAKY);
   assert.equal(html.includes('id="deciding-steps"'), false);
   assert.equal(html.includes('href="#deciding-steps"'), false);
+});
+
+// ---- the caveats, the Detection limit, the cost, what is not shown ------------
+
+test('every caveat is on the page, each with its reason set off from its claim', () => {
+  const section = sectionOf(
+    diagnosisToHtml({
+      ...MIXED,
+      caveats: ['Timing is untested: the replays ran back to back.', 'A caveat with no colon in it at all', 'Run s-f3: Step 1 is intermittent, but was not shown to steer'],
+    }),
+    'caveats',
+  );
+  const items = [...section.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => textOf(match[1]!));
+  assert.deepEqual(items, [
+    'Timing is untested: the replays ran back to back.',
+    'A caveat with no colon in it at all',
+    'Run s-f3: Step 1 is intermittent, but was not shown to steer',
+  ]);
+  // The claim is emphasised and the reason follows it; the caveat's own words are unchanged.
+  assert.match(section, /<li><strong>Timing is untested<\/strong>: the replays ran back to back\.<\/li>/);
+  assert.match(section, /<li>A caveat with no colon in it at all<\/li>/);
+});
+
+test('the Detection limit is in words, and every limit the Diagnosis carries is there with what it counts', () => {
+  const section = sectionOf(diagnosisToHtml(MIXED), 'detection-limit');
+  const rows = rowsOf(section);
+  const text = textOf(section);
+
+  // What a Detection limit is, and how to read the two rates.
+  assert.match(text, /the smallest rate of Environment misbehaviour that a given number of repetitions would still have caught/i);
+  assert.match(text, /Read it as: at a rate below 0\.0561, a Diagnosis like this one sees nothing about half the time; below 0\.2209, about once in 20\./);
+
+  // A row per limit: each Model verdict's, with what its trials count; the
+  // Probe's, over the live repetitions per failing-path key. detectionLimit(12)
+  // and detectionLimit(20) are the contracts' reference values.
+  assert.deepEqual(
+    rows.map((row) => row.replace(/\n/g, ' | ')),
+    [
+      "Run s-f3's Model verdict | 12 | 12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path | 0.0561 | 0.2209",
+      'The Probe, per Request key on a failing path | 20 | live repetitions | 0.0341 | 0.1391',
+    ],
+  );
+  // With a Model verdict present, Stage 0's own limit yields to it, as in the Markdown.
+  assert.equal(section.includes('Stage 0'), false);
+  assert.match(section, /A Model verdict names what varies; it does not assign blame\./);
+});
+
+test('with no Model verdict, Stage 0\u2019s Detection limit is the one shown; with no Probe there is none of its own', () => {
+  const section = sectionOf(diagnosisToHtml(NOT_FLAKY), 'detection-limit');
+  const rows = rowsOf(section);
+  // detectionLimit(2): 1 - 0.5^(1/2) and 1 - 0.05^(1/2).
+  assert.deepEqual(
+    rows.map((row) => row.replace(/\n/g, ' | ')),
+    ['Stage 0 | 2 | valid Runs | 0.2929 | 0.7764'],
+  );
+  assert.equal(section.includes('The Probe'), false);
+});
+
+test('a Diagnosis with no valid Run has no Detection limit and says so', () => {
+  const html = diagnosisToHtml(
+    diagnosisOf({
+      completeness: { complete: false, reachedStage: '0', reason: 'budget' },
+      stage0: { k: 3, passes: 0, fails: 0, voids: 0, rate: null, failureBound: null },
+      reverify: { flakyVerifier: false, unstableRuns: [] },
+      replays: null,
+      probe: null,
+      runs: [],
+      attribution: null,
+      decidingSteps: [],
+      detectionLimit: null,
+      tapes: [],
+    }),
+  );
+  assert.match(textOf(sectionOf(html, 'detection-limit')), /No Detection limit: no valid Run completed\./);
+  assert.equal(html.includes('<svg class="rate"'), false);
+});
+
+test('the cost is shown in requests, tokens and time', () => {
+  const section = sectionOf(diagnosisToHtml(BASE), 'cost');
+  assert.deepEqual(
+    rowsOf(section).map((row) => row.replace(/\n/g, ' | ')),
+    ['requests | 8', 'tokens | 900', 'duration | 12.5 s across all Samples'],
+  );
+});
+
+test('"What this does not show" is drawn from the caveats and the limits, and says where the rest is', () => {
+  const section = sectionOf(
+    diagnosisToHtml({
+      ...MIXED,
+      completeness: { complete: false, reachedStage: '1b', reason: 'budget' },
+      caveats: ['Timing is untested: the replays ran back to back.'],
+    }),
+    'not-shown',
+  );
+  const items = [...section.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => textOf(match[1]!));
+  assert.deepEqual(items, [
+    'Why the Model varied. A Model verdict names what varies; it does not assign blame.',
+    "Environment misbehaviour below the Detection limit. Over 12 trials, a rate below 0.0561 would be missed about half the time, and below 0.2209 about once in 20.",
+    'The stages that did not run. This Diagnosis stopped by budget at stage 1b, so the findings of stages 1b (Scripted replay) and 2 (Probe) are not here.',
+    "The conversation the Model was shown at each Step. This page shows each Step's own message and Observations; the history is on the Run's Tape.",
+    'Timing is untested: the replays ran back to back.',
+  ]);
+  // All nine sections, in the order contracts section 21 gives them, on every page that has them all.
+  const contents = diagnosisToHtml(MIXED).match(/<nav[\s\S]*?<\/nav>/)?.[0] ?? '';
+  assert.deepEqual(
+    [...contents.matchAll(/<a href="#([a-z0-9-]+)">/g)].map((match) => match[1]),
+    SECTION_IDS,
+  );
+});
+
+test('with no Model verdict, "What this does not show" claims no Model to blame and no limit of a verdict', () => {
+  const section = sectionOf(diagnosisToHtml(NOT_FLAKY), 'not-shown');
+  const text = textOf(section);
+  assert.equal(text.includes('assign blame'), false);
+  assert.match(text, /Stage 0, over 2 valid Runs/);
+  assert.match(
+    text,
+    /Stages 1a \(Verifier replay\), 1b \(Scripted replay\) and 2 \(Probe\) did not run\. No Run failed, so there was nothing to attribute\./,
+  );
+});
+
+test('a Diagnosis with nothing to caveat says so rather than showing an empty list', () => {
+  const section = sectionOf(diagnosisToHtml(diagnosisOf({ caveats: [] })), 'caveats');
+  assert.match(textOf(section), /No caveat is recorded\./);
+  assert.equal(section.includes('<ul'), false);
 });
