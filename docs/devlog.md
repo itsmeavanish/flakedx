@@ -85,3 +85,43 @@ The rerun, after the fix: **the first live Run passed.** k=1, 2 requests,
 740 tokens, 6.8 s — gpt-oss-20b called `write_file`, the verifier confirmed
 `note.txt`, exit 0. Total spent today: 6 of 100.
 
+## 2026-12-25 — the first live Diagnosis
+
+With tickets 01 to 13 merged, `flakedx diagnose tasks/flaky-verifier-a --k 8
+--provider groq` ran the whole method against a real Model: gpt-oss-20b did
+the task eight times, and every experiment after that cost no model requests.
+
+| Stage | Result |
+| --- | --- |
+| 0, Reproduce | 5 of 8 Runs passed, 3 failed |
+| 1a, Re-verify | the Verifier is flaky: 6 of 8 verdicts did not reproduce over five re-checks each |
+| 1b, Re-execute | all 3 failing Runs' recorded Actions passed when re-issued (10 of 12 replays each) |
+| 2, Probe | no opaque tool in this Task, so nothing to probe |
+| Attribution | Environment (direct), 3 of 3 failing Runs, by the Verifier |
+
+Cost: 16 requests, 4,501 tokens, 91 s. The Diagnosis is committed as
+evidence under `docs/evidence/`.
+
+Two things in it are worth more than the headline. First, the three failing
+Runs were not the only unstable ones: three *passing* Runs were unstable too.
+A Verifier that randomly rejects correct work makes passing a matter of luck,
+and re-checking only the failing Runs would have missed that. Second, the
+per-Run count: the re-issued Actions passed 10 of 12 times, so the Workspace
+was right about 83% of the time and wrong about 17%, against a Verifier
+seeded to fail about 30% of the time. Small samples; the intervals in the
+report say so.
+
+The diagnosis directory was copied to `docs/evidence/` after a scan found no
+key material in it (0 matches for the key's prefix).
+
+## 2026-12-25 — the model-account cutoff, and an empty `node_modules`
+
+Ticket 12's implementing agent stopped on a model-account limit after its
+thirteenth commit and before its report. Resuming it found `node_modules`
+empty: five test files failed on `Cannot find package 'fast-check'`, and
+typecheck and lint printed Windows' "not recognized as a command". None of
+that was a code fault. After `npm ci`, 469 tests passed.
+
+Lesson recorded for the next cutoff: an empty `node_modules` looks like a
+broken build. Check it before reading a single test failure.
+
