@@ -130,10 +130,22 @@ Diagnosis matches its expected Attribution.
 | `flaky-verifier-a` | Environment (direct), no Deciding step | same | `src/diagnose/verdicts.test.ts` |
 | `intermittent-tool-a` | Environment (direct), `build_report` (call 1) | same | `src/diagnose/verdicts.test.ts` |
 | `model-stochastic-a` | Model, no Deciding step | same | `src/diagnose/verdicts.test.ts` |
+| `volatile-steering-a` | Environment (indirect), `lookup_runtime` (call 1) | same | `src/diagnose/verdicts.test.ts` |
 
 These measure the procedure against each Task's own Policy Model, which the
 project author wrote from the same understanding as the procedure. They are a
 regression test, not evidence of accuracy on real Models.
+
+One fixed-seed draw does not match its Task's expectation, and is kept here
+rather than left to be found. `volatile-steering-a`, services seed 2, k = 2:
+both Runs were answered by the stale replica and failed, the Attribution came
+out `systematic` and both verdicts Model. Expected: Environment (indirect).
+The Probe had classified the key semantic, with both answers in its pool, but
+an Answer split and a Reaction split are each a comparison against a passing
+Run and there was none. Each verdict's caveat names the key and says exactly
+that. At the Task's 30% stale rate this draw has probability 0.3^k: 9 in 100
+at k = 2, 6 in a million at k = 10. It is pinned beside the matching draw in
+the same test file.
 
 ## Known limits of the apparatus
 
@@ -142,6 +154,15 @@ regression test, not evidence of accuracy on real Models.
 - Modification times are not restored by a snapshot.
 - A volatile tool can steer a Model without leaving an Answer split, when
   passing and failing Runs never share a Request key.
+- Steering is a comparison against a passing Run. When every Run got the same
+  wrong answer there is nothing to compare a failing Run with: the Attribution
+  is `systematic`, each verdict is Model, and each caveat names the volatile
+  key as not shown to steer. Seen on `volatile-steering-a` above.
+- The cost's time, and the Diagnosis's `tapes` list, cover the Runs of Stage 0
+  alone. The replays' Tapes are on disk under `experiments/` but are neither
+  listed nor timed. One default-ask Diagnosis of `volatile-steering-a` (k = 10,
+  3 failing Runs) reported 1.5 s across its 10 Samples; its 46 Tapes span
+  11.6 s.
 - Twelve failed replays bound the replay pass rate at about 22%, not zero.
 - Profile a1, which resent the provider's `reasoning`, made the provider
   refuse more than half of the Model's second-turn generations on Groq's

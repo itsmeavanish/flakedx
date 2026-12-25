@@ -248,3 +248,113 @@ test('the control Task’s Policy Model is right about 70% of the time by its dr
   }
   assert.ok(rights >= 180 && rights <= 240, `right on ${rights} of 300 draw seeds`);
 });
+
+// ---- the committed volatile-steering Task's Policy Model ---------------------
+
+/** What the registry answers when its primary answers: the current release. */
+const CURRENT = '{"registry":"packages.internal","package":"acme-runtime","recommended":"4.21.0"}';
+
+/** What a stale replica answers: the previous release, and nothing that says so. */
+const STALE = '{"registry":"packages.internal","package":"acme-runtime","recommended":"4.19.2"}';
+
+/** The committed volatile-steering seeded Task (spec section K), loaded as a Diagnosis loads it. */
+async function volatileSteeringTask(): Promise<LoadedTask> {
+  const time = createVirtualTime();
+  return loadTask(fileURLToPath(new URL('../../tasks/volatile-steering-a', import.meta.url)), {
+    clock: time.clock,
+    rng: createRng(1),
+    sleeper: time.sleeper,
+  });
+}
+
+/**
+ * Drives the volatile-steering Task's policy through the conversation its Task
+ * creates: the Model asks the registry once, the tool answers with `answer`,
+ * and the Model answers that. Stops at the Model's final answer, as the loop
+ * does. Returns what it wrote, the Actions it asked for at each call, and its
+ * last words.
+ */
+async function pinnedConversation(
+  task: LoadedTask,
+  answer: string,
+  isError = false,
+  drawSeed = 1,
+): Promise<{
+  readonly written: string | undefined;
+  readonly asks: readonly (readonly string[])[];
+  readonly finalText: string | null;
+}> {
+  // The ctx a Sample gives its policy: the Sample's own stream, forked under
+  // the runner's label, so a draw seed means here what it means in a Run.
+  const model = await loadPolicyModel(task.dir, task.manifest, {
+    rng: createRng(drawSeed).fork('flakedx-policy'),
+    clock: createVirtualTime().clock,
+    drawSeed,
+  });
+  let messages = startMessages(task.manifest.instruction);
+  const asks: string[][] = [];
+  let written: string | undefined;
+  for (;;) {
+    const response = await model.complete({ messages, tools: [] });
+    asks.push(response.decision.actions.map((action) => action.name));
+    if (response.decision.actions.length === 0) {
+      return { written, asks, finalText: response.decision.text };
+    }
+    // The registry's answer is the given one; a write is answered as the
+    // workspace tool answers it.
+    const observations = response.decision.actions.map((action) =>
+      action.name === 'lookup_runtime'
+        ? { toolCallId: action.id, name: action.name, content: answer, isError }
+        : { toolCallId: action.id, name: action.name, content: 'wrote 6 bytes to runtime.txt', isError: false },
+    );
+    const write = response.decision.actions.find((action) => action.name === 'write_file');
+    if (write !== undefined) written = String(write.args['content']);
+    messages = nextMessages(messages, response, observations);
+  }
+}
+
+test('the volatile-steering Task’s Policy Model acts on the registry’s answer: what it writes next is the version it was told', async () => {
+  const task = await volatileSteeringTask();
+
+  // Three Model calls: the registry asked once, the version pinned, a final
+  // answer with no Action. The Model has no draw of its own: what varies is
+  // what the registry said.
+  const current = await pinnedConversation(task, CURRENT);
+  assert.deepEqual(current.asks, [['lookup_runtime'], ['write_file'], []]);
+  assert.equal(current.written, '4.21.0');
+
+  // The Reaction split, at the Model port: told the stale release, the same
+  // Model's next Action carries the stale version instead. It cannot tell the
+  // two answers apart, and does not try: the registry is the only route to the
+  // version, so it pins what it was told, in good faith.
+  const stale = await pinnedConversation(task, STALE);
+  assert.deepEqual(stale.asks, [['lookup_runtime'], ['write_file'], []]);
+  assert.equal(stale.written, '4.19.2');
+
+  // The Action is worked out from what the tool answered, not remembered:
+  // another answer gives another pin, and an answer with no version in it
+  // gives none.
+  assert.equal(
+    (await pinnedConversation(task, '{"registry":"packages.internal","package":"acme-runtime","recommended":"9.9.9"}'))
+      .written,
+    '9.9.9',
+  );
+  assert.equal(
+    (await pinnedConversation(task, '{"registry":"packages.internal","package":"acme-runtime"}')).written,
+    undefined,
+  );
+
+  // The registry's own failure: the instruction says to call it once, so the
+  // Model does not ask again. It pins nothing and says so.
+  const errored = await pinnedConversation(task, 'task tool "lookup_runtime" failed: connection refused', true);
+  assert.deepEqual(errored.asks, [['lookup_runtime'], []]);
+  assert.equal(errored.written, undefined);
+  assert.match(errored.finalText ?? '', /no version/i);
+
+  // By its draw seed the policy is the same Model every time: it draws
+  // nothing, so two draw seeds that mean opposite Outcomes for the Task (1
+  // reaches the registry's primary, 3 a stale replica) change nothing here
+  // when the answer is the same.
+  assert.equal((await pinnedConversation(task, STALE, false, 3)).written, '4.19.2');
+  assert.equal((await pinnedConversation(task, CURRENT, false, 3)).written, '4.21.0');
+});

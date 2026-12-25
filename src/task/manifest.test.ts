@@ -227,6 +227,37 @@ test('the seeded Task model-stochastic-a loads cleanly', async () => {
   }
 });
 
+test('the seeded Task volatile-steering-a loads cleanly', async () => {
+  const dir = fileURLToPath(new URL('../../tasks/volatile-steering-a', import.meta.url));
+  const task = await loadTask(dir, services());
+
+  assert.equal(task.manifest.id, 'volatile-steering-a');
+  // Three Steps: ask the registry, pin the version it named, answer.
+  assert.equal(task.manifest.maxSteps, 3);
+  // The Model needs one workspace tool: the one it acts on the answer with.
+  assert.deepEqual(task.manifest.workspaceTools, ['write_file']);
+  // No command: the opaque tool of this class is a task tool, loaded from the
+  // Task's own `tools/` directory, and nothing in the workspace template is
+  // executable.
+  assert.deepEqual(task.manifest.commands, []);
+  assert.equal(task.manifest.taskTools, 'tools');
+  assert.deepEqual(task.manifest.verifier, { argv: ['node', 'verify.mjs'], timeoutMs: 30_000 });
+  // The expected Diagnosis, spec section K's row for this class: Environment
+  // (indirect), the registry call as the Deciding step, decided by steering.
+  // `via` says which route: this is the first Task to expect `steered`.
+  assert.deepEqual(task.manifest.expected, {
+    attribution: 'environment-indirect',
+    decidingStep: { tool: 'lookup_runtime', occurrence: 1 },
+    via: 'steered',
+  });
+  assert.equal(task.manifest.policy, 'policy.mts');
+  // The Verifier runs from the sandbox, so it lives in the workspace template;
+  // the task tool is loaded from the Task directory and never copied into one.
+  assert.equal(fs.existsSync(path.join(dir, 'workspace', 'verify.mjs')), true);
+  assert.equal(fs.existsSync(path.join(dir, 'tools', 'lookup_runtime.mts')), true);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'workspace')), ['verify.mjs']);
+});
+
 test('validation errors name the field and the file', async (t) => {
   const cases: Array<[string, (m: ManifestFixture) => void, RegExp]> = [
     ['missing id', (m) => delete m.id, /"id"/],
