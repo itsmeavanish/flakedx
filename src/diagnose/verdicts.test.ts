@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createRng, createVirtualTime, type JsonValue, type Services } from '../core/index.ts';
 import { decidingStepsSummary, runDiagnose, type Diagnosis } from './index.ts';
@@ -41,6 +42,27 @@ function makeOutDir(t: T): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-diag-verdicts-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/**
+ * Makes "needs no network" a checked claim rather than a hope. While the test
+ * runs, any attempt to open a socket fails on the spot and is remembered:
+ * every outbound TCP connection, HTTP or otherwise, goes through
+ * `Socket.prototype.connect`. The test then fails too, naming what tried.
+ */
+function forbidSockets(t: T): void {
+  const prototype = net.Socket.prototype as { connect: unknown };
+  const original = prototype.connect;
+  const attempts: string[] = [];
+  prototype.connect = function (this: unknown, ...args: unknown[]): never {
+    const described = args.map((arg) => (typeof arg === 'object' && arg !== null ? '{…}' : String(arg)));
+    attempts.push(`connect(${described.join(', ')})`);
+    throw new Error(`a test that needs no network tried to open a socket: ${attempts[attempts.length - 1]}`);
+  };
+  t.after(() => {
+    prototype.connect = original;
+    assert.deepEqual(attempts, [], 'no socket was opened');
+  });
 }
 
 /** What the manifest's `expected` declares the correct Diagnosis to be. */
@@ -212,6 +234,7 @@ function assertReportPresents(diagnosis: Diagnosis, markdown: string): void {
 }
 
 test('flaky-verifier-a at the default ask: Environment (direct) by the Verifier, with no Deciding step', async (t) => {
+  forbidSockets(t);
   const taskDir = seededTaskDir('flaky-verifier-a');
   const outDir = makeOutDir(t);
   const outcome = await runDiagnose({
@@ -258,6 +281,7 @@ test('flaky-verifier-a at the default ask: Environment (direct) by the Verifier,
 });
 
 test('intermittent-tool-a at the default ask: Environment (direct) by the replay, with the command\u2019s call as the Deciding step', async (t) => {
+  forbidSockets(t);
   const taskDir = seededTaskDir('intermittent-tool-a');
   const outDir = makeOutDir(t);
   const outcome = await runDiagnose({
@@ -519,6 +543,7 @@ const METHOD_LIMITS = [
 ];
 
 test('model-stochastic-a, a fixed seed: Model and never Environment, with no Deciding step, its Detection limit and every caveat the spec requires', async (t) => {
+  forbidSockets(t);
   const taskDir = controlTaskDir();
   const outDir = makeOutDir(t);
   // Services seeded 1, k = 6: the pinned draw is fail, pass, fail, pass, pass,
@@ -699,6 +724,7 @@ test('model-stochastic-a on the other draws a fixed seed can give: every Run fai
   // first test pins the first; this one pins the other two, and that neither
   // is ever read as the Environment's doing.
 
+  forbidSockets(t);
   // Services seeded 2, k = 2: both Runs drew a wrong answer.
   const allFail = await runDiagnose({
     taskDir: controlTaskDir(),
