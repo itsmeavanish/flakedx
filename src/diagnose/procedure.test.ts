@@ -90,6 +90,9 @@ const RECHECK_MS = 50;
 /** What one fixture live repetition of a Probe took. */
 const LIVE_PROBE_MS = 20;
 
+/** What one fixture Scripted replay took; it consults no Model, so it spent no request. */
+const REPLAY_MS = 30;
+
 /** Stage 1a's record over these Runs: every verdict reproduces, except the unstable ones' (2 of 5). */
 function reverifyOf(runs: readonly DiagnosisRun[], unstable: readonly string[] = []): ReverifyEntry[] {
   return runs.map((one) => {
@@ -125,6 +128,8 @@ function replaysOf(
     const samples = specs.map((spec, index) => ({
       sampleId: `r-${one.sampleId}-${index + 1}`,
       outcome: spec.outcome,
+      // The procedure reads nothing of a replay's cost; it rides along as the Tape's.
+      cost: { requests: 0, tokens: 0, durationMs: REPLAY_MS },
       answers: one.steps
         .flatMap((aStep) => aStep.actions)
         .map((parent, position) => {

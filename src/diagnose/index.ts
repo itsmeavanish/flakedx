@@ -48,6 +48,7 @@ import { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
 import {
   buildStateFile,
   deriveState,
+  finishedCost,
   samplesDir,
   stageAtLeast,
   type DerivedState,
@@ -641,9 +642,10 @@ async function readRunSummaries(
 /**
  * Stage 1b's finding as the procedure reads it: the record, with every
  * replay's answers read back from its Tape under
- * `experiments/replays/<parent>/<n>/`. A replay's Tape that does not verify
- * cannot be compared with its Run, so it is an apparatus failure, like a
- * Run's.
+ * `experiments/replays/<parent>/<n>/`, and what each Tape says the replay
+ * spent, for the cost. A replay's Tape that does not verify cannot be
+ * compared with its Run, so it is an apparatus failure, like a Run's; so is
+ * one with no finish event, whose time no record holds.
  */
 async function readReplayFindings(
   services: Services,
@@ -663,10 +665,17 @@ async function readReplayFindings(
           `the Tape of replay ${sample.sampleId} of Run ${entry.parentSampleId} does not verify; its answers cannot be compared`,
         );
       }
+      const cost = finishedCost(read);
+      if (cost === null) {
+        throw new ApparatusError(
+          `the Tape of replay ${sample.sampleId} of Run ${entry.parentSampleId} has no finish event; what it spent cannot be read`,
+        );
+      }
       samples.push({
         sampleId: sample.sampleId,
         outcome: sample.outcome,
         answers: (await answeredActions(read)).map((one) => one.answer),
+        cost,
       });
     }
     out.push({
@@ -1199,8 +1208,8 @@ export type {
   ReplayFindingEntry,
   ReplayFindingSample,
 } from './procedure.ts';
-export { buildStateFile, deriveState, samplesDir, stageAtLeast, STAGES } from './state.ts';
-export type { DerivedState, SampleSummary, Stage, StageStatus } from './state.ts';
+export { buildStateFile, deriveState, finishedCost, samplesDir, stageAtLeast, STAGES } from './state.ts';
+export type { DerivedState, SampleCost, SampleSummary, Stage, StageStatus } from './state.ts';
 export type {
   AnswerView,
   DecidingAction,
@@ -1210,6 +1219,7 @@ export type {
   Diagnosis,
   DiagnosisAction,
   DiagnosisAttribution,
+  DiagnosisCost,
   DiagnosisDecidingStep,
   DiagnosisProbe,
   DiagnosisProbeMaterial,
@@ -1223,6 +1233,7 @@ export type {
   ProbeByClass,
   RunVerdict,
   Stage0,
+  StageDuration,
   StepSeparation,
   TapeAnswer,
   Verdict,

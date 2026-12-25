@@ -459,6 +459,13 @@ test('the default ask reaches stage 2 and a full Diagnosis: no --max-stage flag,
     /Of 0 Request key\(s\): 0 stable, 0 cosmetic, 0 semantic, 0 intermittent, 0 unprobed\./,
   );
   assert.match(run.stdout, /stage 2: 0 Request key\(s\) classified/);
+  // The cost line says what it counts, stage by stage: two Runs, their ten
+  // re-checks, the two failing Runs' twenty-four replays, and the Probe's
+  // nothing, since this Task has no opaque tool.
+  assert.match(
+    markdown,
+    /- duration: [\d.]+ s across all Samples: stage 0's 2 Runs \([\d.]+ s\), stage 1a's 10 Verifier re-checks \([\d.]+ s\), stage 1b's 24 Scripted replays \([\d.]+ s\), stage 2's 0 live probes \(0\.0 s\)\n/,
+  );
   assert.match(run.stdout, /attribution: systematic \(0 environment-direct, 0 environment-indirect, 2 model of 2 failing Run\(s\)\)/);
 });
 

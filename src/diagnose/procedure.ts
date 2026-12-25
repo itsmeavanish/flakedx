@@ -26,7 +26,7 @@ import type {
   TapeAnswer,
   Verdict,
 } from './types.ts';
-import type { Stage } from './state.ts';
+import type { SampleCost, Stage } from './state.ts';
 
 /**
  * The procedure (spec section J): a pure function from persisted experimental
@@ -39,13 +39,16 @@ import type { Stage } from './state.ts';
 
 /**
  * One replay as the procedure reads it: its Tape holds no Model Steps, only
- * the answers to the parent's re-issued Actions.
+ * the answers to the parent's re-issued Actions. What its Tape says it spent
+ * rides along for the cost; the procedure reads nothing of it.
  */
 export interface ReplayFindingSample {
   readonly sampleId: string;
   readonly outcome: Outcome;
   /** The answers the replay's Tape holds, flat, in the order the parent's Actions were re-issued. */
   readonly answers: readonly TapeAnswer[];
+  /** No Model was consulted, so no request; the time it took is the Sample's. */
+  readonly cost: SampleCost;
 }
 
 /** Stage 1b's finding for one failing Run: the record, with every replay's answers. */
@@ -210,7 +213,7 @@ function stoppedCaveat(reason: string | null): string {
 }
 
 /** How a stage is named in a sentence. */
-const STAGE_NAMES = { '1a': '1a (Verifier replay)', '1b': '1b (Scripted replay)', '2': '2 (Probe)' } as const;
+export const STAGE_NAMES = { '1a': '1a (Verifier replay)', '1b': '1b (Scripted replay)', '2': '2 (Probe)' } as const;
 
 type LaterStage = '1a' | '1b' | '2';
 

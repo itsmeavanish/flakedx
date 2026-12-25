@@ -204,6 +204,11 @@ test('three consecutive Voids abort with exit 2 and an incomplete record', async
   assert.equal(outcome.diagnosis.completeness.reason, 'three consecutive Voids');
   assert.equal(outcome.diagnosis.stage0.voids, 3);
   assert.equal(fs.readdirSync(path.join(outcome.diagnosisDir, 'samples')).length, 3);
+  // Each Void finished its Tape, so each is a Sample the cost counts.
+  assert.deepEqual(outcome.diagnosis.cost.uncounted, []);
+  assert.deepEqual(outcome.diagnosis.cost.durationByStage, [
+    { stage: '0', samples: 3, durationMs: outcome.diagnosis.cost.durationMs },
+  ]);
   assert.equal(fs.existsSync(path.join(outcome.diagnosisDir, LOCK_NAME)), false);
 });
 
@@ -221,6 +226,11 @@ test('the budget stops the Diagnosis cleanly with exit 3, and resume finishes wi
   assert.equal(stopped.diagnosis.completeness.reason, 'budget');
   assert.equal(stopped.diagnosis.stage0.passes, 1);
   assert.equal(fs.readdirSync(path.join(stopped.diagnosisDir, 'samples')).length, 1);
+  // The one Tape that finished is the one Sample the cost counts, and nothing ran that it leaves out.
+  assert.deepEqual(stopped.diagnosis.cost.durationByStage, [
+    { stage: '0', samples: 1, durationMs: stopped.diagnosis.cost.durationMs },
+  ]);
+  assert.deepEqual(stopped.diagnosis.cost.uncounted, []);
 
   const lines: string[] = [];
   const resumed = await runDiagnose({
@@ -358,6 +368,15 @@ test('a Sample a previous crash left unfinished is discarded on resume, its requ
   assert.equal(resumed.exitCode, 0);
   assert.equal(resumed.diagnosis.stage0.passes, 2);
   assert.equal(resumed.diagnosis.tapes.includes(torn), false);
+  // The discarded Sample's requests stay charged, and the time it ran for is
+  // nowhere. The cost says so in words, instead of letting its duration read
+  // as every Sample's: the two Tapes that finished are what it counts.
+  assert.deepEqual(resumed.diagnosis.cost.uncounted, [
+    '1 Sample of Stage 0 was discarded unfinished: the Model requests it had made are counted, the time it ran for is not.',
+  ]);
+  assert.deepEqual(resumed.diagnosis.cost.durationByStage, [
+    { stage: '0', samples: 2, durationMs: resumed.diagnosis.cost.durationMs },
+  ]);
 });
 
 test('a bad provider or a bad stage config is refused before anything is created', async (t) => {
@@ -683,6 +702,10 @@ test('a budget-stopped --max-stage 1a Diagnosis resumes into stage 1a and never 
   const after = fs.readFileSync(path.join(again.diagnosisDir, 'experiments', 'reverify.json'), 'utf8');
   assert.equal(after, before);
   assert.equal(fs.readdirSync(path.join(again.diagnosisDir, 'samples')).length, 2);
+  // The same Tapes and the same record, read again: the resumed Diagnosis
+  // reports the cost it reported before, to the millisecond.
+  assert.deepEqual(again.diagnosis.cost, resumed.diagnosis.cost);
+  assert.deepEqual(again.diagnosis.tapes, resumed.diagnosis.tapes);
 });
 
 test('a stage 1a record from before the re-checks were timed is not trusted: the stage runs again, and times them', async (t) => {
@@ -833,6 +856,40 @@ test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 1b and shows p
   }
   assert.equal(replayTapes, 6);
   assert.equal((diagnosis['cost'] as Record<string, unknown>)['requests'], 12); // Stage 0's six Runs, two calls each
+  // The replays are Samples of the Diagnosis: each is a Tape it lists, after
+  // Stage 0's, and the duration counts their time beside the Runs' and the
+  // re-checks'. Read back from the disk, the three add up to the whole.
+  const typed = outcome.diagnosis;
+  assert.deepEqual(typed.tapes.slice(0, 6), typed.runs.map((run) => run.sampleId));
+  assert.deepEqual(
+    typed.tapes.slice(6),
+    record.flatMap((entry) => (entry['samples'] as { sampleId: string }[]).map((sample) => sample.sampleId)),
+  );
+  assert.equal(typed.tapes.length, 12);
+  const tapeMs = (sampleDir: string): number => {
+    const lines = fs.readFileSync(path.join(sampleDir, 'events.jsonl'), 'utf8').split('\n').filter((line) => line !== '');
+    return (JSON.parse(lines[lines.length - 1] ?? '{}') as { data: { durationMs?: number } }).data.durationMs ?? -1;
+  };
+  const runsMs = typed.runs.reduce((total, run) => total + tapeMs(path.join(dir, 'samples', run.sampleId)), 0);
+  const replaysMs = record.reduce(
+    (total, entry) =>
+      total +
+      (entry['samples'] as { sampleId: string }[]).reduce(
+        (sum, _sample, index) => sum + tapeMs(path.join(dir, 'experiments', 'replays', String(entry['parentSampleId']), String(index + 1))),
+        0,
+      ),
+    0,
+  );
+  const rechecksMs = readReverify(dir).reduce((total, entry) => total + (entry['durationMs'] as number), 0);
+  assert.deepEqual(
+    typed.cost.durationByStage.map((one) => [one.stage, one.samples]),
+    [['0', 6], ['1a', 30], ['1b', 6]],
+  );
+  assert.equal(typed.cost.durationByStage[0]?.durationMs, runsMs, "Stage 0's time is its six Tapes'");
+  assert.equal(typed.cost.durationByStage[2]?.durationMs, replaysMs, "stage 1b's time is its six replays' Tapes'");
+  assert.equal(typed.cost.durationByStage[1]?.durationMs, rechecksMs, "stage 1a's time is its record's");
+  assert.equal(typed.cost.durationMs, runsMs + rechecksMs + replaysMs);
+  assert.deepEqual(typed.cost.uncounted, []);
 
   // The finding is in the Diagnosis for the report to render.
   const replays = diagnosis['replays'] as {

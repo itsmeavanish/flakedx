@@ -77,13 +77,7 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
   addSection(lines, verdicts(diagnosis));
   addSection(lines, decidingSteps(diagnosis));
 
-  lines.push('## Cost', '');
-  lines.push(
-    `- requests: ${diagnosis.cost.requests}`,
-    `- tokens: ${diagnosis.cost.tokens}`,
-    `- duration: ${(diagnosis.cost.durationMs / 1000).toFixed(1)} s across all Samples`,
-    '',
-  );
+  lines.push(...costLines(diagnosis));
 
   lines.push('## Caveats', '');
   for (const caveat of diagnosis.caveats) lines.push(`- ${caveat}`);
@@ -200,6 +194,52 @@ function attributionText(diagnosis: Diagnosis): string {
 
 function hasModelVerdict(diagnosis: Diagnosis): boolean {
   return diagnosis.attribution?.perRun.some((one) => one.verdict === 'model') === true;
+}
+
+/**
+ * The Cost section. The duration line says exactly what it counts: the whole,
+ * and the same time stage by stage with how many Samples of each. While any
+ * Sample ran that is not in it, the line does not say "all Samples", and each
+ * thing left out is said in words beneath it.
+ */
+function costLines(diagnosis: Diagnosis): string[] {
+  const { cost } = diagnosis;
+  const parts = cost.durationByStage.map(
+    (one) => `stage ${one.stage}'s ${stageSamples(one, diagnosis)} (${seconds(one.durationMs)})`,
+  );
+  const scope = cost.uncounted.length === 0 ? 'across all Samples' : 'across the Samples that are recorded';
+  return [
+    '## Cost',
+    '',
+    `- requests: ${cost.requests}`,
+    `- tokens: ${cost.tokens}`,
+    `- duration: ${seconds(cost.durationMs)} ${scope}${parts.length > 0 ? `: ${parts.join(', ')}` : ''}`,
+    ...cost.uncounted.map((sentence) => `- not in that duration: ${sentence}`),
+    '',
+  ];
+}
+
+/** A stage's Samples by their number and kind: "10 Runs", "1 Run and 1 Void", "50 Verifier re-checks", "12 Scripted replays", "20 live probes". */
+function stageSamples(one: Diagnosis['cost']['durationByStage'][number], diagnosis: Diagnosis): string {
+  const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
+  switch (one.stage) {
+    case '0': {
+      // Stage 0's Samples are its valid Runs and its Voids, a budget Void included.
+      const runs = diagnosis.stage0.passes + diagnosis.stage0.fails;
+      const voids = one.samples - runs;
+      return voids === 0 ? plural(runs, 'Run') : runs === 0 ? plural(voids, 'Void') : `${plural(runs, 'Run')} and ${plural(voids, 'Void')}`;
+    }
+    case '1a':
+      return plural(one.samples, 'Verifier re-check');
+    case '1b':
+      return plural(one.samples, 'Scripted replay');
+    case '2':
+      return plural(one.samples, 'live probe');
+  }
+}
+
+function seconds(durationMs: number): string {
+  return `${(durationMs / 1000).toFixed(1)} s`;
 }
 
 /** The Stage 1a section, when the Diagnosis reached Stage 1a. */

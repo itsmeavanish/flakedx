@@ -50,6 +50,8 @@ function diagnosisOf(spec: {
   readonly replays?: readonly ReplayFindingEntry[];
   readonly probe?: Parameters<typeof assembleDiagnosis>[0]['probe'];
   readonly scriptedReplays?: number;
+  /** Samples a crash left unfinished; none unless given. */
+  readonly discarded?: readonly string[];
 }): Diagnosis {
   const { samples } = spec;
   const complete = spec.complete ?? true;
@@ -67,7 +69,7 @@ function diagnosisOf(spec: {
       probeOtherReps: 2,
       probeOtherKeys: 30,
     },
-    state: { samples: [...samples], discarded: [], spent: { requests: 9, tokens: 135 } },
+    state: { samples: [...samples], discarded: [...(spec.discarded ?? [])], spent: { requests: 9, tokens: 135 } },
     runs: samples
       .filter((sample) => sample.outcome !== null)
       .map((sample) => bareRun(sample.sampleId, sample.outcome ?? 'pass')),
@@ -82,7 +84,10 @@ function diagnosisOf(spec: {
 }
 
 /** What the fixture's five re-checks of a Run took. */
-const RECHECK_MS = 50;
+const RECHECK_MS = 100;
+
+/** What one fixture Scripted replay took. */
+const REPLAY_MS = 100;
 
 /** Stage 1a's record over the Samples: every verdict reproduces, except the unstable Runs' (one repeat differs). */
 function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string[] = []) {
@@ -115,7 +120,12 @@ function replaysOf(
       return {
         parentSampleId: sample.sampleId,
         mode: 'flat' as const,
-        samples: outcomes.map((outcome, index) => ({ sampleId: `r-${sample.sampleId}-${index + 1}`, outcome, answers: [] })),
+        samples: outcomes.map((outcome, index) => ({
+          sampleId: `r-${sample.sampleId}-${index + 1}`,
+          outcome,
+          answers: [],
+          cost: { requests: 0, tokens: 0, durationMs: REPLAY_MS },
+        })),
         anyPass: outcomes.includes('pass'),
       };
     });
@@ -258,6 +268,88 @@ test('an incomplete report says so and invents no rate', () => {
   assert.match(markdown, /Incomplete: the request budget ran out/);
   assert.match(markdown, /No valid Run completed/);
   assert.doesNotMatch(markdown, /Wilson interval/);
+});
+
+// ---- the Cost section --------------------------------------------------------
+
+test('the cost says what it counts: the whole, and the same time stage by stage with how many Samples of each', () => {
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'fail', null)];
+  const markdown = diagnosisToMarkdown(
+    diagnosisOf({
+      samples,
+      maxStage: '2',
+      reverify: reverifyOf(samples),
+      replays: replaysOf(samples),
+      probe: probeFinding(),
+    }),
+  );
+  // Stage 0's three Samples at 100 ms; stage 1a's fifteen re-checks (five of
+  // each Run); stage 1b's twenty-four replays at 100 ms; stage 2's three live
+  // repetitions, two of one key and one of another, at 100 ms. The whole is
+  // their sum, and the line shows it.
+  assert.ok(
+    markdown.includes(
+      '## Cost\n\n- requests: 9\n- tokens: 135\n' +
+        "- duration: 3.4 s across all Samples: stage 0's 3 Runs (0.3 s), stage 1a's 15 Verifier re-checks (0.3 s), " +
+        "stage 1b's 24 Scripted replays (2.4 s), stage 2's 3 live probes (0.4 s)\n",
+    ),
+    'the duration line',
+  );
+});
+
+test('Stage 0 alone counts its Runs and its Voids, each by its number', () => {
+  // A Void's time is spent like a Run's: the count says both are in it, each by its own number.
+  const withVoid = diagnosisToMarkdown(
+    diagnosisOf({ samples: [summary('s-a', 'pass', null), summary('s-v', null, 'length')] }),
+  );
+  assert.ok(withVoid.includes("- duration: 0.2 s across all Samples: stage 0's 1 Run and 1 Void (0.2 s)\n"));
+  const onlyVoids = diagnosisToMarkdown(
+    diagnosisOf({ samples: [summary('s-v', null, 'length'), summary('s-w', null, 'transport')] }),
+  );
+  assert.ok(onlyVoids.includes("- duration: 0.2 s across all Samples: stage 0's 2 Voids (0.2 s)\n"));
+  const alone = diagnosisToMarkdown(diagnosisOf({ samples: [summary('s-a', 'pass', null)] }));
+  assert.ok(alone.includes("- duration: 0.1 s across all Samples: stage 0's 1 Run (0.1 s)\n"));
+  // The stage that ran a single Scripted replay of a single failing Run.
+  const failing = summary('s-b', 'fail', null);
+  const replayed = diagnosisToMarkdown(
+    diagnosisOf({
+      samples: [failing],
+      maxStage: '1b',
+      reverify: reverifyOf([failing]),
+      replays: replaysOf([failing], { 's-b': ['fail'] }),
+      scriptedReplays: 1,
+    }),
+  );
+  assert.ok(
+    replayed.includes(
+      "- duration: 0.3 s across all Samples: stage 0's 1 Run (0.1 s), stage 1a's 5 Verifier re-checks (0.1 s), " +
+        "stage 1b's 1 Scripted replay (0.1 s)\n",
+    ),
+  );
+});
+
+test('where Samples cannot be counted the duration does not read as the whole, and the report says what is missing', () => {
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'fail', null)];
+  // Stage 1b began and died: its replays are on no record, so the duration is
+  // over what is recorded, and the line says so rather than "all Samples".
+  const died = diagnosisToMarkdown(diagnosisOf({ samples, maxStage: '1b', complete: false, reverify: reverifyOf(samples) }));
+  assert.equal(
+    sectionOf(died, '## Cost'),
+    '## Cost\n\n- requests: 9\n- tokens: 135\n' +
+      "- duration: 0.6 s across the Samples that are recorded: stage 0's 3 Runs (0.3 s), stage 1a's 15 Verifier re-checks (0.3 s)\n" +
+      '- not in that duration: Stage 1b (Scripted replay) began but did not complete; the replays it made before it stopped are not counted.\n',
+  );
+  // A Sample a crash left unfinished: its requests are counted, its time is not, and both are said.
+  const torn = diagnosisToMarkdown(diagnosisOf({ samples: [summary('s-a', 'pass', null)], discarded: ['s-torn'] }));
+  assert.equal(
+    sectionOf(torn, '## Cost'),
+    '## Cost\n\n- requests: 9\n- tokens: 135\n' +
+      "- duration: 0.1 s across the Samples that are recorded: stage 0's 1 Run (0.1 s)\n" +
+      '- not in that duration: 1 Sample of Stage 0 was discarded unfinished: the Model requests it had made are counted, the time it ran for is not.\n',
+  );
+  for (const markdown of [died, torn]) {
+    assert.equal(markdown.includes('across all Samples'), false, 'no line claims every Sample');
+  }
 });
 
 // ---- the headline, by Attribution -------------------------------------------
@@ -676,7 +768,7 @@ function probeFinding(): NonNullable<Parameters<typeof assembleDiagnosis>[0]['pr
           },
         ],
         classification: 'intermittent',
-        durationMs: 60,
+        durationMs: 300,
       },
       {
         requestKey: 'd'.repeat(64),
@@ -689,7 +781,7 @@ function probeFinding(): NonNullable<Parameters<typeof assembleDiagnosis>[0]['pr
         ],
         live: [{ text: 'the index has 7 entries', stateDigest: 'e'.repeat(64), isError: false }],
         classification: 'stable',
-        durationMs: 20,
+        durationMs: 100,
       },
     ],
     problems: [],

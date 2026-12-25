@@ -274,6 +274,34 @@ export interface DiagnosisDecidingStep {
   readonly evidence: DecidingStepEvidence;
 }
 
+/** One stage's share of the Diagnosis's duration: how many Samples it executed, and how long they took in all. */
+export interface StageDuration {
+  readonly stage: Stage;
+  readonly samples: number;
+  readonly durationMs: number;
+}
+
+/**
+ * What the Diagnosis spent, over every Sample of it (contracts section 18,
+ * amended 2026-12-25: until then it covered Stage 0's Samples alone).
+ */
+export interface DiagnosisCost {
+  /** Every Model request any Sample spent: the Runs' and Voids', a discarded Sample's included. No stage after 0 consults a Model. */
+  readonly requests: number;
+  readonly tokens: number;
+  /** The time every counted Sample took, all stages alike: the sum of `durationByStage`. */
+  readonly durationMs: number;
+  /** The same time, stage by stage, in the procedure's order. A stage that left no record has no entry. */
+  readonly durationByStage: readonly StageDuration[];
+  /**
+   * What ran and is not in `durationMs`, in words: a stage that began and did
+   * not complete, or a Sample of Stage 0 discarded unfinished. Empty when the
+   * duration covers every Sample. The report prints each sentence beside the
+   * cost, and never says "all Samples" while one is here.
+   */
+  readonly uncounted: readonly string[];
+}
+
 /** The whole Diagnosis (contracts section 18). */
 export interface Diagnosis {
   readonly schemaVersion: 1;
@@ -295,6 +323,12 @@ export interface Diagnosis {
    * there is none, Stage 0's, over the valid Runs. Null when no Run finished.
    */
   readonly detectionLimit: DetectionLimitTrials | null;
-  readonly cost: { readonly requests: number; readonly tokens: number; readonly durationMs: number };
+  readonly cost: DiagnosisCost;
+  /**
+   * Every Sample that finished with a Tape: Stage 0's Runs and Voids in
+   * collection order, then Stage 1b's Scripted replays in record order. The
+   * re-checks of stage 1a and the live repetitions of stage 2 leave no Tape
+   * and are not here; their time is in `cost`.
+   */
   readonly tapes: string[];
 }
