@@ -90,6 +90,35 @@ What this does and does not show:
 Consequence: profile a2 never resends the provider's reasoning. Every number
 above this line was recorded under a1 and stays as recorded.
 
+### 2026-12-25 — `control-live-a`, second candidate, k = 5, Stage 0 only (profile a2)
+
+Not kept as a Diagnosis directory: a tuning measurement, stopped after
+Stage 0. The candidate changed after the first one passed 6 of 6: prices are
+per pack with partial packs billed whole, one cart line is a note, one is
+backordered, and the discount threshold is crossed.
+
+| Measure | Value |
+| --- | --- |
+| Runs | 5 (0 Voids) |
+| Passed / failed | 4 / 1 |
+| Pass rate | 0.8000 (95% Wilson 0.3755 to 0.9638) |
+| Generations the provider refused | 0 of 24 requests (under a1 the second turn was refused 5 of 9) |
+| The failing Run | computed the right total and replied with it as text; never wrote `total.txt` |
+| Cost | 24 requests |
+
+What this does and does not show:
+
+- **It shows** profile a2 holds in the real Agent loop: no refused generation
+  in 24 requests, the second turns included.
+- **It shows** a live pass rate strictly between zero and one, from the Model's
+  own decision: the arithmetic was right in all five Runs.
+- **It does not show the rate well.** One failure in five: the interval on the
+  failure rate is 0.036 to 0.625. At one in five, a Diagnosis at k = 8 sees no
+  failure at all about once in six (0.8 to the eighth is 0.168). A harder
+  setting is measured before the k = 8 Diagnosis is recorded.
+- **The measurement and the evidence are not the same run.** The k = 8
+  Diagnosis that is committed as evidence will be a fresh draw.
+
 ## Offline, Policy Models
 
 Recorded per task once the offline benchmark (ticket 15) has run at scale.
