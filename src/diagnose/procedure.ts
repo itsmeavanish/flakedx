@@ -1,3 +1,4 @@
+import { ApparatusError } from '../core/index.ts';
 import { compareTexts } from '../canon/index.ts';
 import {
   isMaterial,
@@ -19,6 +20,7 @@ import type {
   DetectionLimitTrials,
   NextActionView,
   RunVerdict,
+  StepSeparation,
   TapeAnswer,
   Verdict,
 } from './types.ts';
@@ -182,23 +184,28 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
     );
   }
 
-  if (reverify?.unstable === true || replays?.anyPass === true) {
+  const unstable = reverify?.unstable === true;
+  const anyPass = replays?.anyPass === true;
+  if (unstable || anyPass) {
     return {
       verdict: 'environment-direct',
       basis,
       detectionLimit: null,
       caveats: [],
-      decidingSteps:
-        reverify?.unstable === true
+      // A Run reached by both routes reports both (spec section J: one row per route).
+      decidingSteps: [
+        ...(unstable
           ? [
               {
                 sampleId: run.sampleId,
-                kind: 'verifier',
+                kind: 'verifier' as const,
                 actions: [],
-                evidence: { kind: 'verifier', repeats: [...reverify.repeats] },
+                evidence: { kind: 'verifier' as const, repeats: [...reverify!.repeats] },
               },
             ]
-          : [],
+          : []),
+        ...(anyPass ? [replayDecidingStep(run, replays!, input)] : []),
+      ],
     };
   }
   // Neither route to Environment (direct) held. The rows below need every
@@ -255,6 +262,86 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       { sampleId: run.sampleId, kind: 'none', actions: [], evidence: { kind: 'none', note: 'None found in this tier.' } },
     ],
   };
+}
+
+/**
+ * The Deciding step of a Run whose recorded Actions passed when re-issued: the
+ * earliest Step whose material difference from the Run appears in every
+ * passing replay and in no failing replay. When no Step separates alone, the
+ * separating set — the Steps that differ in every passing replay but also in
+ * some failing replay. A replay's Actions are the Run's own, so its answers
+ * compare with the Run's positionally.
+ */
+function replayDecidingStep(run: DiagnosisRun, replays: ReplayFindingEntry, input: ProcedureInput): DiagnosisDecidingStep {
+  const compared = replays.samples.map((sample) => ({ sample, steps: zipped(run, sample) }));
+  const passing = compared.filter((one) => one.sample.outcome === 'pass');
+  const failing = compared.filter((one) => one.sample.outcome === 'fail');
+  const differs = (stepIndex: number, one: (typeof compared)[number]): boolean =>
+    run.steps[stepIndex]!.actions.some((action, actionIndex) =>
+      answersDiffer(action, one.steps[stepIndex]![actionIndex]!, input.volatileFields),
+    );
+  // A Step of a Run that no passing replay could fail to differ from, because of position: none — every replay answers every Action.
+  const inEveryPassing = run.steps.flatMap((_one, stepIndex) =>
+    passing.every((one) => differs(stepIndex, one)) ? [stepIndex] : [],
+  );
+  const alone = inEveryPassing.filter((stepIndex) => failing.every((one) => !differs(stepIndex, one)));
+  const chosen = alone.length > 0 ? [alone[0]!] : inEveryPassing;
+  const passes = passing.length;
+  if (chosen.length === 0) {
+    return {
+      sampleId: run.sampleId,
+      kind: 'none',
+      actions: [],
+      evidence: {
+        kind: 'none',
+        note: `${passes} of ${replays.samples.length} replays passed, but no Step of the Run differs in every passing replay.`,
+      },
+    };
+  }
+  return {
+    sampleId: run.sampleId,
+    kind: alone.length > 0 ? 'replay' : 'separating-set',
+    actions: chosen.flatMap((stepIndex) =>
+      run.steps[stepIndex]!.actions.map((action) => ({ tool: action.name, occurrence: action.occurrence })),
+    ),
+    evidence: {
+      kind: alone.length > 0 ? 'replay' : 'separating-set',
+      passingReplays: passes,
+      failingReplays: failing.length,
+      steps: chosen.map(
+        (stepIndex): StepSeparation => ({
+          step: run.steps[stepIndex]!.step,
+          run: run.steps[stepIndex]!.actions.map(answerView),
+          replays: [...passing, ...failing]
+            .filter((one) => differs(stepIndex, one))
+            .map((one) => ({
+              sampleId: one.sample.sampleId,
+              outcome: one.sample.outcome,
+              answers: one.steps[stepIndex]!.map(answerView),
+            })),
+        }),
+      ),
+    },
+  };
+}
+
+/** A replay's answers, grouped into the parent Run's Steps. */
+function zipped(run: DiagnosisRun, sample: ReplayFindingSample): TapeAnswer[][] {
+  const recorded = run.steps.flatMap((one) => one.actions);
+  const parent = `the replay ${sample.sampleId} of Run ${run.sampleId}`;
+  if (sample.answers.length !== recorded.length) {
+    throw new ApparatusError(`${parent} answers ${sample.answers.length} Actions; the Run recorded ${recorded.length}`);
+  }
+  const mismatch = sample.answers.findIndex((answer, index) => answer.name !== recorded[index]!.name);
+  if (mismatch >= 0) {
+    throw new ApparatusError(`${parent} answers "${sample.answers[mismatch]!.name}" where the Run asked "${recorded[mismatch]!.name}"`);
+  }
+  let cursor = 0;
+  return run.steps.map((one) => {
+    const answers = sample.answers.slice(cursor, cursor + one.actions.length);
+    cursor += one.actions.length;
+    return answers;
+  });
 }
 
 /**
@@ -319,7 +406,7 @@ function pathKeys(run: DiagnosisRun, input: ProcedureInput): PathKey[] {
   run.steps.forEach((oneStep, stepIndex) => {
     oneStep.actions.forEach((action, actionIndex) => {
       if (action.preStateDigest === null) return;
-      const entry = keys.get(keyOf(action));
+      const entry = keys.get(keyOf(action, action.preStateDigest));
       if (entry === undefined) return;
       const next = nextAction(run, stepIndex, actionIndex);
       const comparators = passing.flatMap((pass) =>
@@ -346,17 +433,19 @@ function pathKeys(run: DiagnosisRun, input: ProcedureInput): PathKey[] {
   return out;
 }
 
-/** The Request key of a recorded Action: an opaque call always carries object arguments (the Agent loop executes no other). */
-function keyOf(action: TapeAnswer & { readonly preStateDigest: string }): string {
-  return requestKey(action.name, action.args as Record<string, unknown>, action.preStateDigest);
+/** The Request key of a recorded Action asked in `preStateDigest`: an opaque call always carries object arguments (the Agent loop executes no other). */
+function keyOf(action: TapeAnswer, preStateDigest: string): string {
+  return requestKey(action.name, action.args as Record<string, unknown>, preStateDigest);
 }
 
 /** Every place a Run asked a Request key. */
-function askedKey(run: DiagnosisRun, requestKey_: string): { action: DiagnosisAction; stepIndex: number; actionIndex: number }[] {
+function askedKey(run: DiagnosisRun, key: string): { action: DiagnosisAction; stepIndex: number; actionIndex: number }[] {
   const out: { action: DiagnosisAction; stepIndex: number; actionIndex: number }[] = [];
   run.steps.forEach((oneStep, stepIndex) => {
     oneStep.actions.forEach((action, actionIndex) => {
-      if (action.preStateDigest !== null && keyOf(action) === requestKey_) out.push({ action, stepIndex, actionIndex });
+      if (action.preStateDigest !== null && keyOf(action, action.preStateDigest) === key) {
+        out.push({ action, stepIndex, actionIndex });
+      }
     });
   });
   return out;

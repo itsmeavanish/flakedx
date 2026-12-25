@@ -479,3 +479,179 @@ test('the Detection limit counts a key asked at two Steps once, and the Diagnosi
   assert.equal(result.detectionLimit?.trials, 12);
   assert.ok(Math.abs((result.detectionLimit?.at95 ?? 0) - limitOver(12).at95) < 1e-12);
 });
+
+// ---- the Deciding step of a replay-passing Run -------------------------------
+
+/** A failing Run that builds a report (the build errors) and then writes a summary of it. */
+const BUILD_FAILED = 'exit code 1\n--- stderr ---\nbuild failed: the report compiler timed out';
+const BUILD_PASSED = 'exit code 0\n--- stdout ---\nquarterly revenue: 42 units';
+
+function buildingRun(sampleId: string, outcome: Outcome, build: string, buildError: boolean): DiagnosisRun {
+  return run(
+    sampleId,
+    outcome,
+    step(1, action('build_report', {}, { text: build, isError: buildError, post: buildError ? POST_ERR : POST_OK })),
+    step(2, action('write_file', { path: 'notes.txt' }, { text: 'wrote 5 bytes to notes.txt', pre: null, post: null })),
+  );
+}
+
+const PASSING_BUILD: ReplayAnswer = { text: BUILD_PASSED, isError: false, post: POST_OK };
+
+test('a replay passed: the Deciding step is the earliest Step that differs in every passing replay and in no failing replay', () => {
+  const failing = buildingRun('s-f', 'fail', BUILD_FAILED, true);
+  const result = decideProcedure(
+    inputOf({
+      runs: [writingRun('s-p', 'pass'), failing],
+      replays: replaysOf([failing], {
+        's-f': [
+          { outcome: 'pass', answers: [PASSING_BUILD] },
+          { outcome: 'pass', answers: [PASSING_BUILD] },
+          { outcome: 'fail' },
+        ],
+      }),
+    }),
+  );
+
+  assert.equal(result.attribution.perRun[0]?.verdict, 'environment-direct');
+  assert.deepEqual(
+    result.attribution.perRun[0]?.basis,
+    ['verifier verdict reproduced (0 of 5 repeats differed)', '2 of 3 scripted replays passed'],
+  );
+  assert.deepEqual(result.decidingSteps, [
+    {
+      sampleId: 's-f',
+      kind: 'replay',
+      actions: [{ tool: 'build_report', occurrence: 1 }],
+      evidence: {
+        kind: 'replay',
+        passingReplays: 2,
+        failingReplays: 1,
+        steps: [
+          {
+            step: 1,
+            run: [{ text: BUILD_FAILED, isError: true, stateDigest: POST_ERR }],
+            replays: [
+              { sampleId: 'r-s-f-1', outcome: 'pass', answers: [{ text: BUILD_PASSED, isError: false, stateDigest: POST_OK }] },
+              { sampleId: 'r-s-f-2', outcome: 'pass', answers: [{ text: BUILD_PASSED, isError: false, stateDigest: POST_OK }] },
+            ],
+          },
+        ],
+      },
+    },
+  ]);
+});
+
+test('a replay passed: the earliest separating Step wins, and a cosmetic difference is none', () => {
+  // Step 1 differs only in a duration; Step 2 is where the passing replays part
+  // ways with the Run, and the failing replay agrees with the Run.
+  const failing = run(
+    's-f',
+    'fail',
+    step(1, action('build_report', {}, { text: 'built in 120 ms' })),
+    step(2, action('build_report', {}, { text: BUILD_FAILED, isError: true, post: POST_ERR, pre: '8'.repeat(64) })),
+  );
+  const result = decideProcedure(
+    inputOf({
+      runs: [failing, writingRun('s-p', 'pass')],
+      replays: replaysOf([failing], {
+        's-f': [
+          { outcome: 'pass', answers: [{ text: 'built in 95 ms' }, PASSING_BUILD] },
+          { outcome: 'pass', answers: [{ text: 'built in 100 ms' }, PASSING_BUILD] },
+          { outcome: 'fail', answers: [{ text: 'built in 95 ms' }] },
+        ],
+      }),
+    }),
+  );
+
+  assert.deepEqual(result.decidingSteps[0]?.kind, 'replay');
+  assert.deepEqual(result.decidingSteps[0]?.actions, [{ tool: 'build_report', occurrence: 2 }]);
+  assert.equal(result.decidingSteps[0]?.evidence.kind === 'replay' && result.decidingSteps[0].evidence.steps[0]?.step, 2);
+});
+
+test('no Step separates alone: the Deciding step is the separating set', () => {
+  // Both replays differ from the Run at Steps 1 and 2, and one of them still
+  // failed (its Verifier said no). No Step differs in every passing replay AND
+  // in no failing replay, so the set is both Steps. (A byte count would not
+  // do for Step 2: the canonical form masks it, as it should.)
+  const failing = buildingRun('s-f', 'fail', BUILD_FAILED, true);
+  const bothDiffer: readonly ReplayAnswer[] = [PASSING_BUILD, { text: 'the workspace refused: EPERM', isError: true }];
+  const result = decideProcedure(
+    inputOf({
+      runs: [failing, writingRun('s-p', 'pass')],
+      replays: replaysOf([failing], {
+        's-f': [
+          { outcome: 'pass', answers: bothDiffer },
+          { outcome: 'fail', answers: bothDiffer },
+        ],
+      }),
+    }),
+  );
+
+  const entry = result.decidingSteps[0];
+  assert.equal(entry?.kind, 'separating-set');
+  assert.deepEqual(entry?.actions, [
+    { tool: 'build_report', occurrence: 1 },
+    { tool: 'write_file', occurrence: 1 },
+  ]);
+  assert.ok(entry?.evidence.kind === 'separating-set');
+  assert.deepEqual(entry.evidence.passingReplays, 1);
+  assert.deepEqual(entry.evidence.failingReplays, 1);
+  assert.deepEqual(
+    entry.evidence.steps.map((one) => [one.step, one.replays.map((replay) => [replay.sampleId, replay.outcome])]),
+    [
+      [1, [['r-s-f-1', 'pass'], ['r-s-f-2', 'fail']]],
+      [2, [['r-s-f-1', 'pass'], ['r-s-f-2', 'fail']]],
+    ],
+  );
+});
+
+test('a replay that answers every Action as the Run did, yet passed, names no Step', () => {
+  // Nothing the tools did differs: the Verifier alone changed its mind.
+  const failing = buildingRun('s-f', 'fail', BUILD_FAILED, true);
+  const result = decideProcedure(
+    inputOf({ runs: [failing], replays: replaysOf([failing], { 's-f': [{ outcome: 'pass' }] }, 1) }),
+  );
+
+  assert.equal(result.attribution.perRun[0]?.verdict, 'environment-direct');
+  assert.deepEqual(result.decidingSteps, [
+    {
+      sampleId: 's-f',
+      kind: 'none',
+      actions: [],
+      evidence: { kind: 'none', note: '1 of 1 replays passed, but no Step of the Run differs in every passing replay.' },
+    },
+  ]);
+});
+
+test('a Run that is both verifier-unstable and replay-passing reports both routes', () => {
+  const runs = [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')];
+  const result = decideProcedure(
+    inputOf({
+      runs,
+      reverify: reverifyOf(runs, ['s-f']),
+      replays: replaysOf([runs[1]!], { 's-f': [{ outcome: 'pass' }, { outcome: 'pass' }, { outcome: 'fail' }] }, 3),
+    }),
+  );
+
+  assert.equal(result.attribution.perRun[0]?.verdict, 'environment-direct');
+  assert.deepEqual(
+    result.attribution.perRun[0]?.basis,
+    ['verifier verdict did not reproduce (2 of 5 repeats differed)', '2 of 3 scripted replays passed'],
+  );
+  // The Verifier route names no Step; the replay route found no Step whose
+  // difference separates passing from failing (write_file answered alike everywhere).
+  assert.deepEqual(
+    result.decidingSteps.map((entry) => [entry.kind, entry.actions, entry.evidence]),
+    [
+      ['verifier', [], { kind: 'verifier', repeats: ['fail', 'pass', 'fail', 'pass', 'fail'] }],
+      [
+        'none',
+        [],
+        {
+          kind: 'none',
+          note: '2 of 3 replays passed, but no Step of the Run differs in every passing replay.',
+        },
+      ],
+    ],
+  );
+});
