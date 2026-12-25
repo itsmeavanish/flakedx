@@ -435,6 +435,8 @@ test('a Model verdict carries the caveats the spec lists, each with its reason, 
   // not on this path.
   const limit = result.attribution?.perRun[0]?.detectionLimit;
   assert.equal(limit?.trials, 54);
+  // The count is checkable beside the claim: what it is made of.
+  assert.deepEqual(result.attribution?.perRun[0]?.trials, { replays: 12, liveProbes: 25, recordedAnswers: 17 });
   assert.ok(limit !== undefined && limit !== null);
   assert.ok(Math.abs(limit.at50 - limitOver(54).at50) < 1e-12, `at50 ${limit.at50}`);
   assert.ok(Math.abs(limit.at95 - limitOver(54).at95) < 1e-12, `at95 ${limit.at95}`);

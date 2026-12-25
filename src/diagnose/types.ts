@@ -157,6 +157,16 @@ export interface DetectionLimitTrials {
   readonly at95: number;
 }
 
+/** The trials a Model verdict's Detection limit counts, so the number can be checked beside the claim. */
+export interface ModelTrials {
+  /** The Run's Scripted replays. */
+  readonly replays: number;
+  /** The Probe's live answers at the Request keys on the Run's path. */
+  readonly liveProbes: number;
+  /** The answers already on the Tapes for those keys. */
+  readonly recordedAnswers: number;
+}
+
 /** What the procedure decided for one failing Run. */
 export interface RunVerdict {
   readonly sampleId: string;
@@ -166,6 +176,8 @@ export interface RunVerdict {
   readonly basis: string[];
   /** The Detection limit every Model verdict carries; null beside every other verdict. */
   readonly detectionLimit: DetectionLimitTrials | null;
+  /** What that Detection limit counts; null beside every other verdict. */
+  readonly trials: ModelTrials | null;
   /** What this verdict does not rule out; empty unless the verdict is Model. */
   readonly caveats: string[];
 }
@@ -181,6 +193,12 @@ export interface DiagnosisAttribution {
 
 /** How a failing Run's verdict names its Deciding step (contracts section 18). */
 export type DecidingStepKind = 'verifier' | 'replay' | 'steered' | 'none' | 'separating-set';
+
+/** An Action as a Deciding step names it (contracts sections 5 and 18): which tool, and which call of it. */
+export interface DecidingAction {
+  readonly tool: string;
+  readonly occurrence: number;
+}
 
 /** One recorded answer, as evidence shows it. */
 export interface AnswerView {
@@ -248,7 +266,7 @@ export interface DiagnosisDecidingStep {
   readonly sampleId: string;
   readonly kind: DecidingStepKind;
   /** The Actions of the Deciding step by tool name and occurrence; empty for `verifier` and `none`. */
-  readonly actions: readonly { readonly tool: string; readonly occurrence: number }[];
+  readonly actions: readonly DecidingAction[];
   readonly evidence: DecidingStepEvidence;
 }
 

@@ -1183,6 +1183,7 @@ export { buildStateFile, deriveState, samplesDir, stageAtLeast, STAGES } from '.
 export type { DerivedState, SampleSummary, Stage, StageStatus } from './state.ts';
 export type {
   AnswerView,
+  DecidingAction,
   DecidingStepEvidence,
   DecidingStepKind,
   DetectionLimitTrials,
@@ -1197,6 +1198,7 @@ export type {
   DiagnosisRun,
   DiagnosisStep,
   DiagnoseConfig,
+  ModelTrials,
   NextActionView,
   ProbeByClass,
   RunVerdict,

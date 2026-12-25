@@ -284,6 +284,7 @@ test('a Task flaky purely because of the Model: Model, with its Detection limit 
     // The only tool is a workspace tool, so no Request key sits on the path:
     // the trials are the replays alone.
     assert.equal(one.detectionLimit?.trials, 3);
+    assert.deepEqual(one.trials, { replays: 3, liveProbes: 0, recordedAnswers: 0 });
     assert.deepEqual(one.caveats, []);
   }
   // The method's own limits, said once.

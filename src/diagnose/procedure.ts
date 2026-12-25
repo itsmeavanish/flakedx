@@ -3,6 +3,7 @@ import { compareTexts } from '../canon/index.ts';
 import {
   isMaterial,
   requestKey,
+  type KeyClassification,
   type ProbeEntry,
   type ProbeProblem,
   type ReverifyEntry,
@@ -11,12 +12,14 @@ import { detectionLimit, failureBound } from '../stats/index.ts';
 import type { Outcome } from '../tape/index.ts';
 import type {
   AnswerView,
+  DecidingAction,
   DiagnoseConfig,
   DiagnosisAction,
   DiagnosisAttribution,
   DiagnosisDecidingStep,
   DiagnosisRun,
   DetectionLimitTrials,
+  ModelTrials,
   NextActionView,
   StepSeparation,
   TapeAnswer,
@@ -86,13 +89,20 @@ export interface ProcedureResult {
   readonly detectionLimit: DetectionLimitTrials | null;
 }
 
+/** What a Model verdict carries (spec section J): its Detection limit, what it counts, and what the verdict does not rule out. */
+interface ModelCarries {
+  readonly detectionLimit: DetectionLimitTrials;
+  readonly trials: ModelTrials;
+  readonly caveats: readonly string[];
+}
+
 /** A failing Run with everything the procedure decided about it. */
 interface RunDecision {
   readonly run: DiagnosisRun;
   readonly verdict: Verdict | null;
   readonly basis: string[];
-  readonly detectionLimit: DetectionLimitTrials | null;
-  readonly caveats: readonly string[];
+  /** Beside a Model verdict only. */
+  readonly carries: ModelCarries | null;
   readonly decidingSteps: readonly DiagnosisDecidingStep[];
 }
 
@@ -113,14 +123,16 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
               sampleId: one.run.sampleId,
               verdict: one.verdict,
               basis: [...one.basis],
-              detectionLimit: one.detectionLimit,
-              caveats: [...one.caveats],
+              detectionLimit: one.carries?.detectionLimit ?? null,
+              trials: one.carries?.trials ?? null,
+              caveats: [...(one.carries?.caveats ?? [])],
             })),
             counts: tally(verdicts),
           },
     decidingSteps: decided.flatMap((one) => one.decidingSteps),
     caveats: caveatsOf(input, decided, value),
-    detectionLimit: weakestLimit(decided) ?? (n > 0 ? { trials: n, ...detectionLimit(n) } : null),
+    detectionLimit:
+      weakestLimit(decided) ?? (n > 0 ? { trials: n, ...detectionLimit(n) } : null),
   };
 }
 
@@ -175,7 +187,7 @@ function caveatsOf(
     }
   }
   out.push(
-    ...decided.flatMap((one) => one.caveats.map((caveat) => `Run ${one.run.sampleId}: ${caveat}`)),
+    ...decided.flatMap((one) => (one.carries?.caveats ?? []).map((caveat) => `Run ${one.run.sampleId}: ${caveat}`)),
     ...methodLimits(decided, input),
   );
   if (!input.completeness.complete) out.push(stoppedCaveat(input.completeness.reason));
@@ -246,7 +258,7 @@ function stageGaps(input: ProcedureInput): string[] {
  * fewest trials. With no Model verdict there is none of theirs to carry.
  */
 function weakestLimit(decided: readonly RunDecision[]): DetectionLimitTrials | null {
-  const limits = decided.map((one) => one.detectionLimit).filter((one): one is DetectionLimitTrials => one !== null);
+  const limits = decided.flatMap((one) => (one.carries === null ? [] : [one.carries.detectionLimit]));
   return limits.reduce<DetectionLimitTrials | null>(
     (weakest, one) => (weakest === null || one.trials < weakest.trials ? one : weakest),
     null,
@@ -305,7 +317,7 @@ export interface DecidingStepsSummary {
   readonly perRun: readonly {
     readonly sampleId: string;
     /** The Actions of the Run's entry that names any; empty when it names none. */
-    readonly actions: readonly { readonly tool: string; readonly occurrence: number }[];
+    readonly actions: readonly DecidingAction[];
   }[];
   /** Whether every such Run names the same Actions — the same Step(s), or none at all. */
   readonly agree: boolean;
@@ -327,15 +339,17 @@ export function decidingStepsSummary(
       sampleId,
       actions: entries.find((entry) => entry.sampleId === sampleId && entry.actions.length > 0)?.actions ?? [],
     }));
-  const first = perRun[0]?.actions ?? [];
-  const same = (one: readonly { tool: string; occurrence: number }[]): boolean => {
-    const other = first;
-    return one.length === other.length && one.every((action, index) => {
-      const mine = other[index];
-      return mine !== undefined && mine.tool === action.tool && mine.occurrence === action.occurrence;
-    });
-  };
-  return { perRun, agree: perRun.every((one) => same(one.actions)) };
+  return { perRun, agree: perRun.every((one) => sameActions(one.actions, perRun[0]?.actions ?? [])) };
+}
+
+function sameActions(a: readonly DecidingAction[], b: readonly DecidingAction[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((action, index) => {
+      const other = b[index];
+      return other !== undefined && other.tool === action.tool && other.occurrence === action.occurrence;
+    })
+  );
 }
 
 /** The verdict table for one failing Run: the first row whose condition holds wins. */
@@ -370,8 +384,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-direct',
       basis,
-      detectionLimit: null,
-      caveats: [],
+      carries: null,
       // A Run reached by both routes reports both (spec section J: one row per route).
       decidingSteps: [
         ...(unstable
@@ -392,7 +405,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   // experiment's answer, so a stage that did not run leaves the Run undecided.
   if (reverify === null || replays === null || input.probe === null) {
     basis.push(`no verdict: ${namedStages(missingStages(input))} did not run`);
-    return { run, verdict: null, basis, detectionLimit: null, caveats: [], decidingSteps: [] };
+    return { run, verdict: null, basis, carries: null, decidingSteps: [] };
   }
 
   const keys = pathKeys(run, input);
@@ -407,8 +420,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-indirect',
       basis,
-      detectionLimit: null,
-      caveats: [],
+      carries: null,
       decidingSteps: [steeredStep(run, earliest)],
     };
   }
@@ -417,34 +429,59 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
     run,
     verdict: 'model',
     basis,
-    detectionLimit: modelLimit(replays, keys),
-    caveats: [
-      ...keys
-        .filter((one) => isMaterial(one.entry.classification))
-        .map(
-          (one) =>
-            `Step ${one.step}: volatile key ${one.action.name} (call ${one.action.occurrence}) is ` +
-            `${one.entry.classification}, but was not shown to steer: ${one.steering.missing.join('; ')}.`,
-        ),
-      ...keys
-        .filter((one) => one.entry.classification === 'cosmetic')
-        .map(
-          (one) =>
-            `Step ${one.step}: cosmetic key ${one.action.name} (call ${one.action.occurrence}): its answers differ ` +
-            'only in volatile parts, but a language model may still react to variation that carries no information.',
-        ),
-      ...keys
-        .filter((one) => one.entry.classification === 'unprobed')
-        .map(
-          (one) =>
-            `Step ${one.step}: key ${one.action.name} (call ${one.action.occurrence}) was not probed: its pre-state ` +
-            'could not be reconstructed, so its volatility is unknown.',
-        ),
-    ],
+    carries: modelCarries(replays, keys, modelCaveats(keys)),
     decidingSteps: [
       { sampleId: run.sampleId, kind: 'none', actions: [], evidence: { kind: 'none', note: 'None found in this tier.' } },
     ],
   };
+}
+
+/**
+ * What a Model verdict does not rule out, key by key on the Run's path
+ * (spec section J): every volatile key that was not shown to steer, and why;
+ * every cosmetic key; every key that was not probed.
+ */
+function modelCaveats(keys: readonly PathKey[]): string[] {
+  const ofClass = (classification: KeyClassification): PathKey[] =>
+    keys.filter((one) => one.entry.classification === classification);
+  const at = (one: PathKey): string => `Step ${one.step}: `;
+  return [
+    ...[...ofClass('intermittent'), ...ofClass('semantic')].map(
+      (one) =>
+        `${at(one)}volatile key ${one.action.name} (call ${one.action.occurrence}) is ${one.entry.classification}, ` +
+        `but was not shown to steer: ${one.steering.missing.join('; ')}.`,
+    ),
+    ...ofClass('cosmetic').map(
+      (one) =>
+        `${at(one)}cosmetic key ${one.action.name} (call ${one.action.occurrence}): its answers differ only in ` +
+        'volatile parts, but a language model may still react to variation that carries no information.',
+    ),
+    ...ofClass('unprobed').map(
+      (one) =>
+        `${at(one)}key ${one.action.name} (call ${one.action.occurrence}) was not probed: its pre-state could not ` +
+        'be reconstructed, so its volatility is unknown.',
+    ),
+  ];
+}
+
+/**
+ * The Detection limit beside a Model verdict, and what it counts: the Run's
+ * replays, plus every answer pooled at each Request key on its path, live and
+ * recorded. A key asked at two Steps is one key.
+ */
+function modelCarries(
+  replays: ReplayFindingEntry,
+  keys: readonly PathKey[],
+  caveats: readonly string[],
+): ModelCarries {
+  const byKey = new Map(keys.map((one) => [one.entry.requestKey, one.entry] as const));
+  const trials = {
+    replays: replays.samples.length,
+    liveProbes: [...byKey.values()].reduce((total, entry) => total + entry.live.length, 0),
+    recordedAnswers: [...byKey.values()].reduce((total, entry) => total + entry.recorded.length, 0),
+  };
+  const count = trials.replays + trials.liveProbes + trials.recordedAnswers;
+  return { detectionLimit: { trials: count, ...detectionLimit(count) }, trials, caveats };
 }
 
 /**
@@ -525,18 +562,6 @@ function zipped(run: DiagnosisRun, sample: ReplayFindingSample): TapeAnswer[][] 
     cursor += one.actions.length;
     return answers;
   });
-}
-
-/**
- * The Detection limit beside a Model verdict: the Run's replays, plus every
- * answer pooled at each Request key on its path, live and recorded. A key
- * asked at two Steps is one key.
- */
-function modelLimit(replays: ReplayFindingEntry, keys: readonly PathKey[]): DetectionLimitTrials {
-  const byKey = new Map(keys.map((one) => [one.entry.requestKey, one.entry] as const));
-  let trials = replays.samples.length;
-  for (const entry of byKey.values()) trials += entry.live.length + entry.recorded.length;
-  return { trials, ...detectionLimit(trials) };
 }
 
 // ---- steering evidence: from the Tapes alone --------------------------------
