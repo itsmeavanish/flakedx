@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
 import { runDiagnose, type Diagnosis, type DiagnosisRun } from '../diagnose/index.ts';
-import { diagnosisToHtml } from './index.ts';
+import { diagnosisToHtml, diagnosisToMarkdown, escapeText } from './index.ts';
 
 type T = import('node:test').TestContext;
 
@@ -259,7 +259,7 @@ test('intermittent-tool-a: the failing build beside a passing one, as the Decidi
   assertWellFormed(html);
 });
 
-test('model-stochastic-a: the control is Model, with its Detection limit and every caveat, and no Deciding step', async (t) => {
+test('model-stochastic-a: the control is Model, with its Detection limit and every caveat, no Deciding step, and where each Run differed', async (t) => {
   const diagnosis = await diagnoseSeeded(t, 'model-stochastic-a', 6);
   const html = diagnosisToHtml(diagnosis);
   const text = textOf(html);
@@ -288,6 +288,24 @@ test('model-stochastic-a: the control is Model, with its Detection limit and eve
       ),
       `Run ${one.sampleId}: its Detection limit`,
     );
+    // Where the Run first differs from every passing Run (ticket 26): the
+    // write at Step 2, whose content is the wrong total. The Deciding step
+    // says none; the verdict says this, its Step linked into the timeline.
+    assert.ok(one.divergence != null, `Run ${one.sampleId}: a Model verdict carries where its Run differed`);
+    assert.equal(one.divergence.kind, 'action');
+    assert.equal(one.divergence.step, 2);
+    const verdicts = sectionOf(html, 'verdicts');
+    const place = runs.findIndex((run) => run.sampleId === one.sampleId) + 1;
+    const sentence = `at Step 2 this Run took a different Action from every passing Run that reached it (${one.divergence.comparedWith} passing Runs).`;
+    assert.ok(
+      verdicts.includes(`<strong>Where it differed:</strong> at <a href="#run-${place}-step-2">Step 2</a> ${sentence.slice('at Step 2 '.length)}`),
+      `Run ${one.sampleId}: where it differed, its Step a link into its own timeline`,
+    );
+    // The Run's Action beside the passing Runs', each as it was recorded.
+    assert.ok(verdicts.includes(`<pre>${escapeText(one.divergence.run)}</pre>`), `Run ${one.sampleId}: what it did there`);
+    for (const words of one.divergence.passing) assert.ok(verdicts.includes(`<pre>${escapeText(words)}</pre>`), `what the passing Runs did there: ${words}`);
+    // And the Markdown report of the same Diagnosis says the same thing.
+    assert.ok(diagnosisToMarkdown(diagnosis).includes(`  - where it differed: ${sentence}`), 'the Markdown says it too');
   }
   for (const caveat of diagnosis.caveats) {
     assert.ok(textOf(sectionOf(html, 'caveats')).includes(caveat), caveat);

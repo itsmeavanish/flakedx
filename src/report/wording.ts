@@ -6,6 +6,7 @@ import type {
   Diagnosis,
   DiagnosisAttribution,
   DiagnosisDecidingStep,
+  Divergence,
   ModelTrials,
 } from '../diagnose/index.ts';
 
@@ -109,6 +110,75 @@ export function attributionText(diagnosis: Diagnosis): string {
 /** Whether any failing Run carries a Model verdict: only then does a report say that a Model verdict assigns no blame. */
 export function hasModelVerdict(diagnosis: Diagnosis): boolean {
   return diagnosis.attribution?.perRun.some((one) => one.verdict === 'model') === true;
+}
+
+// ---- where a Model verdict's Run first differs (ticket 26) --------------------
+
+/** What the comparison is and is not, said after it; the lead says where it is read from. */
+export const DIVERGENCE_NOTE =
+  'Read from the Tapes: the earliest Step at which the Run differs from every passing Run that reached it. A difference, not a demonstrated cause.';
+
+/**
+ * Where a Model verdict's Run first differs from every passing Run, as one
+ * sentence in three parts: so each report can lay out the Step its own way —
+ * the HTML page links it into the Run's timeline — while both say the same
+ * words. Read in order: `before` ("at "), the Step ("Step 2"), `after` (" this
+ * Run replied …"). `at` is that Step's number. Where the Run differs nowhere
+ * there is no Step, and the sentence is "nowhere." and why.
+ */
+export function divergenceSaid(divergence: Divergence): {
+  readonly before: string;
+  readonly step: string;
+  readonly after: string;
+  readonly at: number | null;
+} {
+  const many = `${divergence.comparedWith} passing Run${divergence.comparedWith === 1 ? '' : 's'}`;
+  if (divergence.kind === 'none') {
+    return {
+      before: '',
+      step: 'nowhere.',
+      after:
+        divergence.comparedWith === 0
+          ? ' There was no passing Run to compare with.'
+          : ` No Step separates this Run from every passing Run (${many} compared).`,
+      at: null,
+    };
+  }
+  const step = divergence.step ?? 0;
+  // A Run stopped at its Step limit differs after its last Step: that is the Step named.
+  const named = divergence.kind === 'step-limit' ? step - 1 : step;
+  const at = (preposition: string): { readonly before: string; readonly step: string; readonly at: number } => ({
+    before: `${preposition} `,
+    step: `Step ${named}`,
+    at: named,
+  });
+  switch (divergence.kind) {
+    case 'step-limit':
+      return {
+        ...at('after'),
+        after: ` this Run reached its Step limit and stopped, where every passing Run went on (${many}).`,
+      };
+    case 'action':
+      return {
+        ...at('at'),
+        after: ` this Run took a different Action from every passing Run that reached it (${many}).`,
+      };
+    case 'malformed':
+      return {
+        ...at('at'),
+        after: ` this Run made ${divergence.run}, where every passing Run that reached it went on (${many}).`,
+      };
+    default:
+      return {
+        ...at('at'),
+        after: ` this Run ${divergence.run}, where every passing Run that reached it did otherwise (${many}).`,
+      };
+  }
+}
+
+/** The failing Run's side of the comparison, on one line: what it did at the Step, and its own words there in quotes when it gave any. */
+export function divergenceOwn(divergence: Divergence): string {
+  return divergence.text === null ? divergence.run : `${divergence.run} — "${divergence.text}"`;
 }
 
 /** The Detection limit over a number of trials, as one sentence. */

@@ -8,9 +8,10 @@ import type {
   Diagnosis,
   DiagnosisDecidingStep,
   DiagnosisRun,
+  Divergence,
   RunVerdict,
 } from '../diagnose/index.ts';
-import { diagnosisToHtml, escapeAttribute } from './index.ts';
+import { diagnosisToHtml, diagnosisToMarkdown, escapeAttribute } from './index.ts';
 
 // The HTML report (contracts section 21) is generated from the Diagnosis JSON
 // by a pure function: nothing here runs anything. A Diagnosis is fed in as the
@@ -624,6 +625,123 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
   assert.equal(section.match(/Detection limit over/g)?.length, 1);
   // The basis is a list, in the order the procedure wrote it.
   assert.match(section, /<ol class="basis">\s*<li>verifier verdict did not reproduce \(2 of 5 repeats differed\)<\/li>\s*<li>2 of 12 scripted replays passed<\/li>\s*<\/ol>/);
+});
+
+// ---- where a Model verdict's Run first differs --------------------------------
+
+/**
+ * Where a Model verdict's Run first differs from every passing Run (ticket 26,
+ * contracts section 18), one of each kind as the diagnose module writes it.
+ * The passing descriptions are what a passing Run did at that Step.
+ */
+const DIVERGENCES = {
+  reply: { kind: 'reply', step: 2, run: 'replied with no tool call', text: 'The report is built.', passing: ['build_report({})'], comparedWith: 1 },
+  action: { kind: 'action', step: 1, run: 'build_report({"target":"index"})', text: null, passing: ['build_report({})'], comparedWith: 1 },
+  malformed: {
+    kind: 'malformed',
+    step: 1,
+    run: 'a decision that could not be executed',
+    text: 'no tool is named "build_rport"',
+    passing: ['build_report({})'],
+    comparedWith: 1,
+  },
+  'step-limit': { kind: 'step-limit', step: 3, run: 'the Run had reached its Step limit and stopped', text: null, passing: ['build_report({})'], comparedWith: 1 },
+  'none, passing Runs compared': { kind: 'none', step: null, run: '', text: null, passing: [], comparedWith: 1 },
+  'none, nothing to compare with': { kind: 'none', step: null, run: '', text: null, passing: [], comparedWith: 0 },
+} as const satisfies Record<string, Divergence>;
+
+/** What each divergence comes to in a sentence, after "Where it differed: ". */
+const WHERE_IT_DIFFERED = {
+  reply: 'at Step 2 this Run replied with no tool call, where every passing Run that reached it did otherwise (1 passing Run).',
+  action: 'at Step 1 this Run took a different Action from every passing Run that reached it (1 passing Run).',
+  malformed: 'at Step 1 this Run made a decision that could not be executed, where every passing Run that reached it went on (1 passing Run).',
+  'step-limit': 'after Step 2 this Run reached its Step limit and stopped, where every passing Run went on (1 passing Run).',
+  'none, passing Runs compared': 'nowhere. No Step separates this Run from every passing Run (1 passing Run compared).',
+  'none, nothing to compare with': 'nowhere. There was no passing Run to compare with.',
+} as const;
+
+/** MIXED with its Model verdict's divergence replaced. */
+function withDivergence(divergence: Divergence | null): Diagnosis {
+  assert.ok(MIXED.attribution !== null);
+  return {
+    ...MIXED,
+    attribution: {
+      ...MIXED.attribution,
+      perRun: MIXED.attribution.perRun.map((one) => (one.verdict === 'model' ? { ...one, divergence } : one)),
+    },
+  };
+}
+
+/** What the page says after the sentence: where it is read from, and what it is. */
+const READ_FROM_THE_TAPES =
+  'Read from the Tapes: the earliest Step at which the Run differs from every passing Run that reached it. A difference, not a demonstrated cause.';
+
+test('a Model verdict says where its Run first differs from every passing Run, in the sentence the Markdown report says it', () => {
+  for (const [name, divergence] of Object.entries(DIVERGENCES)) {
+    const diagnosis = withDivergence(divergence);
+    const html = diagnosisToHtml(diagnosis);
+    const rows = rowsOf(sectionOf(html, 'verdicts'));
+    const said = WHERE_IT_DIFFERED[name as keyof typeof WHERE_IT_DIFFERED];
+    // After its basis, its limit and its caveats: nowhere else on the page.
+    assert.ok(rows[2]!.includes(`What this verdict does not rule out:\n${MODEL_CAVEAT}\nWhere it differed: ${said}`), `${name}: ${rows[2]}`);
+    assert.equal(textOf(html).split('Where it differed:').length - 1, 1, 'said once, beside the Model verdict');
+    // The other verdicts say nothing of it.
+    assert.equal(/Where it differed/.test(rows[0]! + rows[1]!), false);
+    assert.ok(rows[2]!.endsWith(`\n${READ_FROM_THE_TAPES}`), `${name}: it says where it is read from, and that it is a difference`);
+    // And the Markdown of the same Diagnosis says the same thing.
+    assert.ok(diagnosisToMarkdown(diagnosis).includes(`  - where it differed: ${said}`), `${name}: the Markdown says it too`);
+    tagsOf(html);
+  }
+  // A Diagnosis written before divergences were kept, or one with none beside the verdict: nothing is said.
+  for (const diagnosis of [MIXED, withDivergence(null)]) {
+    assert.equal(/Where it differed/.test(diagnosisToHtml(diagnosis)), false);
+  }
+});
+
+test('the Step it names is a link into the Run\u2019s own timeline, where it is; where the Run differs nowhere nothing is linked', () => {
+  // s-f3 is the fourth Run on the page.
+  assert.ok(sectionOf(diagnosisToHtml(withDivergence(DIVERGENCES.reply)), 'verdicts').includes('<strong>Where it differed:</strong> at <a href="#run-4-step-2">Step 2</a> this Run replied'));
+  // A Run stopped at its Step limit differs after its last Step, which is the Step the link names.
+  assert.ok(sectionOf(diagnosisToHtml(withDivergence(DIVERGENCES['step-limit'])), 'verdicts').includes('after <a href="#run-4-step-2">Step 2</a> this Run reached'));
+  assert.equal(sectionOf(diagnosisToHtml(withDivergence(DIVERGENCES['none, nothing to compare with'])), 'verdicts').includes('<a href="#run-4-step-'), false);
+});
+
+test('where it differs, the Run\u2019s own words or Actions sit beside what the passing Runs did there, each as it was recorded', () => {
+  const sides = (divergence: Divergence): string[] =>
+    splitsOf(sectionOf(diagnosisToHtml(withDivergence(divergence)), 'verdicts')).map((split) => textOf(split).trim());
+  // A reply: what the Run did, and its own words in quotes, as the Markdown shows them on one line.
+  assert.deepEqual(sides(DIVERGENCES.reply), ['This Run\nreplied with no tool call — "The report is built."\nThe passing Run compared\nbuild_report({})']);
+  // An Action that differs carries no words of its own: the Action, with its arguments, alone.
+  assert.deepEqual(sides(DIVERGENCES.action), ['This Run\nbuild_report({"target":"index"})\nThe passing Run compared\nbuild_report({})']);
+  // A decision that could not run: what it was, and the error it produced.
+  assert.deepEqual(sides(DIVERGENCES.malformed), [
+    'This Run\na decision that could not be executed — "no tool is named "build_rport""\nThe passing Run compared\nbuild_report({})',
+  ]);
+  // Each passing description once, as listed.
+  assert.deepEqual(
+    sides({ ...DIVERGENCES.action, passing: ['build_report({})', 'write_file({})'], comparedWith: 2 }),
+    ['This Run\nbuild_report({"target":"index"})\nThe passing Runs compared\nbuild_report({})\nwrite_file({})'],
+  );
+  // Where the Run differs nowhere, there is nothing to set beside anything.
+  assert.deepEqual(sides(DIVERGENCES['none, passing Runs compared']), []);
+  assert.deepEqual(sides(DIVERGENCES['none, nothing to compare with']), []);
+});
+
+test('whatever a Model said or a tool took where a Run differs, it arrives on the page as text', () => {
+  // Only the kinds that show something: where the Run differs nowhere its
+  // `run` and `text` are empty in a real Diagnosis, and the page shows none.
+  for (const divergence of Object.values(DIVERGENCES).filter((one) => one.kind !== 'none')) {
+    const strings: string[] = [];
+    const hostile = hostileCopy(JSON.parse(JSON.stringify(withDivergence(divergence))), '', strings) as Diagnosis;
+    const ofTheDivergence = strings.filter((made) => made.startsWith('attribution.perRun.2.divergence.'));
+    // Its run, its text where it has one, and each passing description.
+    assert.equal(ofTheDivergence.length, 1 + (divergence.text === null ? 0 : 1) + divergence.passing.length, `${divergence.kind}: each string of the divergence is hostile`);
+    const html = diagnosisToHtml(hostile);
+    const missing = ofTheDivergence.filter((made) => !textOf(html).includes(made));
+    assert.deepEqual(missing, [], `${divergence.kind}: each hostile string of the divergence is on the page as text`);
+    assert.equal(/<\/?script/i.test(html), false);
+    tagsOf(html);
+  }
 });
 
 test('a Run the stages could not decide shows no verdict, with the basis it has and what is missing', () => {

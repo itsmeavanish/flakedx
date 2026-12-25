@@ -10,9 +10,12 @@ import type {
   StepSeparation,
 } from '../diagnose/index.ts';
 import {
+  DIVERGENCE_NOTE,
   agreementText,
   attributionText,
   detectionLimitText,
+  divergenceOwn,
+  divergenceSaid,
   fixed,
   hasModelVerdict,
   headlineText,
@@ -284,37 +287,20 @@ function verdicts(diagnosis: Diagnosis): string[] {
 /**
  * Where a Model verdict's Run first differs from every passing Run. The Run's
  * own words and the passing Runs' tool calls are both the Model's text, so
- * they sit in one fence; the sentences around it are the report's own.
+ * they sit in one fence; the sentences around it are the report's own, said
+ * by `wording.ts` so that the HTML report says the same.
  */
 function divergenceLines(divergence: Divergence): string[] {
-  const many = `${divergence.comparedWith} passing Run${divergence.comparedWith === 1 ? '' : 's'}`;
-  const step = divergence.step ?? 0;
-  const lead =
-    divergence.kind === 'none'
-      ? divergence.comparedWith === 0
-        ? 'nowhere. There was no passing Run to compare with.'
-        : `nowhere. No Step separates this Run from every passing Run (${many} compared).`
-      : divergence.kind === 'step-limit'
-        ? `after Step ${step - 1} this Run reached its Step limit and stopped, where every passing Run went on (${many}).`
-        : divergence.kind === 'action'
-          ? `at Step ${step} this Run took a different Action from every passing Run that reached it (${many}).`
-          : divergence.kind === 'malformed'
-            ? `at Step ${step} this Run made ${divergence.run}, where every passing Run that reached it went on (${many}).`
-            : `at Step ${step} this Run ${divergence.run}, where every passing Run that reached it did otherwise (${many}).`;
-  const lines = [`  - where it differed: ${lead}`];
+  const { before, step, after } = divergenceSaid(divergence);
+  const lines = [`  - where it differed: ${before}${step}${after}`];
   if (divergence.kind === 'none') return lines;
   const label = 'passing Runs: ';
-  const own = divergence.text === null ? divergence.run : `${divergence.run} — "${divergence.text}"`;
   const shown = [
-    ...(divergence.kind === 'step-limit' ? [] : [`this Run:     ${own}`]),
+    ...(divergence.kind === 'step-limit' ? [] : [`this Run:     ${divergenceOwn(divergence)}`]),
     ...divergence.passing.map((words, index) => `${index === 0 ? label : ' '.repeat(label.length)}${words}`),
   ];
   lines.push(fence(shown.join('\n'), 'text'));
-  lines.push(
-    'Read from the Tapes: the earliest Step at which the Run differs from every passing Run that reached it. ' +
-      'A difference, not a demonstrated cause.',
-    '',
-  );
+  lines.push(DIVERGENCE_NOTE, '');
   return lines;
 }
 

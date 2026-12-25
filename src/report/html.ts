@@ -190,6 +190,7 @@ details[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 0
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 0.8rem; margin: 0.5rem 0; }
 .split > div { min-width: 0; }
 .split h4 { margin-top: 0; }
+.divergence { margin-top: 0.8rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
 .run { margin-top: 1.2rem; }
 .timeline { list-style: none; margin: 0.4rem 0; padding: 0; }
 .step h4 { margin: 0.8rem 0 0.2rem; }

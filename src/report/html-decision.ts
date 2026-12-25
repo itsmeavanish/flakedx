@@ -3,6 +3,7 @@ import type {
   Diagnosis,
   DiagnosisDecidingStep,
   DiagnosisRun,
+  Divergence,
   NextActionView,
   RunVerdict,
   StepSeparation,
@@ -10,9 +11,12 @@ import type {
 import { escapeText } from './escape.ts';
 import { attr, outcome, pre, shortened } from './html-parts.ts';
 import {
+  DIVERGENCE_NOTE,
   agreementText,
   attributionText,
   detectionLimitText,
+  divergenceOwn,
+  divergenceSaid,
   hasModelVerdict,
   named,
   stepsWithActions,
@@ -44,7 +48,7 @@ export function verdictsSection(diagnosis: Diagnosis): string {
     </tr>
   </thead>
   <tbody>
-${attribution.perRun.map(verdictRow).join('\n')}
+${attribution.perRun.map((one) => verdictRow(one, diagnosis.runs)).join('\n')}
   </tbody>
 </table>`,
   ]
@@ -52,8 +56,8 @@ ${attribution.perRun.map(verdictRow).join('\n')}
     .join('\n');
 }
 
-/** One failing Run's verdict: the word, then each basis in the order the procedure wrote it. */
-function verdictRow(one: RunVerdict): string {
+/** One failing Run's verdict: the word, then each basis in the order the procedure wrote it; a Model verdict's, then where its Run first differs. */
+function verdictRow(one: RunVerdict, runs: readonly DiagnosisRun[]): string {
   return [
     '    <tr>',
     `      <th scope="row">${escapeText(one.sampleId)}</th>`,
@@ -64,8 +68,45 @@ function verdictRow(one: RunVerdict): string {
     // section J: "What every Model verdict carries").
     one.detectionLimit === null ? '' : `        <p>${escapeText(detectionLimitText(one.detectionLimit, trialsInWords(one.trials)))}</p>`,
     one.caveats.length === 0 ? '' : `        <p>What this verdict does not rule out:</p>${caveatList(one.caveats)}`,
+    // What the Model did differently, which is what an Environment verdict's
+    // Deciding step says and a Model verdict's cannot (ticket 26). Absent in
+    // Diagnoses recorded before it.
+    one.verdict === 'model' && one.divergence != null ? divergenceBlock(one.sampleId, one.divergence, runs) : '',
     '      </td>',
     '    </tr>',
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
+/**
+ * Where a Model verdict's Run first differs from every passing Run: the
+ * sentence, with its Step a link into the Run's timeline; then the Run beside
+ * the passing Runs, since what each did there is a Model's words or a tool's
+ * arguments and both are shown as they were recorded; then what the
+ * comparison is. Where the Run differs nowhere there is nothing to set
+ * beside anything.
+ */
+function divergenceBlock(sampleId: string, divergence: Divergence, runs: readonly DiagnosisRun[]): string {
+  const { before, step, after, at } = divergenceSaid(divergence);
+  // The count is in the sentence; the heading only says which side this is.
+  const passing = divergence.comparedWith === 1 ? 'The passing Run compared' : 'The passing Runs compared';
+  return [
+    '        <div class="divergence">',
+    `          <p><strong>Where it differed:</strong> ${escapeText(before)}${
+      at === null ? escapeText(step) : stepLink(runs, sampleId, at, step)
+    }${escapeText(after)}</p>`,
+    divergence.kind === 'none'
+      ? ''
+      : comparison([
+          { heading: 'This Run', answers: [], html: `    ${pre(divergenceOwn(divergence))}` },
+          { heading: passing, answers: [], html: divergence.passing.map((words) => `    ${pre(words)}`).join('\n') },
+        ])
+          .split('\n')
+          .map((line) => `          ${line}`)
+          .join('\n'),
+    `          <p class="legend">${escapeText(DIVERGENCE_NOTE)}</p>`,
+    '        </div>',
   ]
     .filter((line) => line !== '')
     .join('\n');
