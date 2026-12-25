@@ -486,7 +486,8 @@ function verifierStep(run: DiagnosisRun, reverify: ReverifyEntry): DiagnosisDeci
  * could not be re-checked, since a Verifier verdict that did not reproduce
  * is then an open route to Environment (direct).
  */
-function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string[] {  const ofClass = (classification: KeyClassification): PathKey[] =>
+function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string[] {
+  const ofClass = (classification: KeyClassification): PathKey[] =>
     keys.filter((one) => one.entry.classification === classification);
   const at = (one: PathKey): string => `Step ${one.step}: `;
   return [
