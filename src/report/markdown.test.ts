@@ -739,6 +739,18 @@ test('unprobed keys are counted and never called stable', () => {
   assert.match(markdown, /1 key\(s\) were not probed; an unprobed key is never reported as stable\./);
 });
 
+test('a Probe with no question to ask says so, and claims no live repetition', () => {
+  // A Task whose only tools are workspace tools: nothing opaque was ever
+  // asked, so the stage restored nothing and executed nothing. The section must
+  // say that, not describe an experiment that did not happen.
+  const markdown = diagnosisToMarkdown(diagnosisOf2({ entries: [], problems: [] }));
+  const section = sectionOf(markdown, '## Stage 2 — Probe');
+  assert.match(section, /## Stage 2 — Probe\n\nNo opaque tool was asked in any Run or replay, so there was no question to put to the Environment again\. Nothing was probed\.\n\nOf 0 Request key\(s\): 0 stable, 0 cosmetic, 0 semantic, 0 intermittent, 0 unprobed\.\n\nNo material key sat on a failing path\.\n/);
+  // No live repetition ran, so no limit is printed over them.
+  assert.doesNotMatch(section, /live repetitions per failing-path key/);
+  assert.doesNotMatch(section, /executed live/);
+});
+
 test('a Diagnosis that stopped inside stage 2 records no finding for it', () => {
   const markdown = diagnosisToMarkdown(diagnosisOf2(null, false));
   assert.match(markdown, /## Stage 2 — Probe/);
