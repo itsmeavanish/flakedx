@@ -157,10 +157,12 @@ function assertSection18Shape(diagnosisDir: string): void {
     assert.ok(run['outcome'] === 'pass' || run['outcome'] === 'fail');
     assert.ok(run['verdict'] === null || verdicts.includes(String(run['verdict'])), 'a Run carries a verdict of the section\'s three, or none');
     for (const step of run['steps'] as Record<string, unknown>[]) {
-      // Section 18 names step, actions, observations and isError. An Action
-      // carries its name, args and occurrence as the section says, and the
-      // answer it got beside them (ticket 12: the procedure compares answers).
-      for (const field of ['step', 'actions', 'observations', 'isError']) assert.ok(field in step, `a Step has "${field}"`);
+      // Section 18 names step, message, actions, observations and isError. An
+      // Action carries its name, args and occurrence as the section says, and
+      // the answer it got beside them (ticket 12: the procedure compares
+      // answers). The message is the Model's own text for that Step (ticket 14).
+      for (const field of ['step', 'message', 'actions', 'observations', 'isError']) assert.ok(field in step, `a Step has "${field}"`);
+      assert.ok(step['message'] === null || typeof step['message'] === 'string', 'a Step\'s message is text, or null when the Model sent none');
       for (const action of step['actions'] as Record<string, unknown>[]) {
         for (const field of ['name', 'args', 'occurrence']) assert.ok(field in action, `an Action has "${field}"`);
       }
@@ -670,6 +672,18 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
   assert.deepEqual(diagnosis.caveats, [...METHOD_LIMITS, AGENT_CAVEAT]);
   // The Diagnosis's Detection limit is the weakest Model verdict's.
   assertLimit(diagnosis.detectionLimit, 3, 'the Diagnosis');
+
+  // Each Step carries the Model's own text for that Step and nothing of the
+  // history it was shown: the policy's three answers, passing and failing alike
+  // (ticket 14: the reports show a Step's own message, not the whole history).
+  const POLICY_MESSAGES = ['Reading the rate table and the order.', 'Writing total.txt.'];
+  for (const run of runs) {
+    assert.deepEqual(
+      run.steps.map((step) => step.message),
+      [...POLICY_MESSAGES, `The total is ${run.outcome === 'fail' ? '120' : '210'}.`],
+      `Run ${run.sampleId}: each Step's own message`,
+    );
+  }
 
   // No Deciding step: one entry per failing Run, naming no Action, which is
   // exactly what the manifest expects.

@@ -313,7 +313,7 @@ Experiment records:
   completeness: { complete, reachedStage: "0" | "1a" | "1b" | "2", reason },
   stage0: { k, passes, fails, voids, rate, failureBound },
   reverify: { flakyVerifier, unstableRuns: [sampleId] },
-  runs: [{ sampleId, outcome, verdict, steps: [{ step, actions: [{ name, args, occurrence }], observations: [text], isError }] }],
+  runs: [{ sampleId, outcome, verdict, steps: [{ step, message, actions: [{ name, args, occurrence }], observations: [text], isError }] }],
   attribution: {
     value: "not-flaky" | "systematic" | "environment-direct" | "environment-indirect" | "model" | "mixed" | "undetermined",
     perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string] }],
@@ -328,6 +328,8 @@ Experiment records:
 ```
 
 A verdict's `basis` lists the experiment results that produced it, in words.
+
+A Step's `message` (ticket 14) is the Model's own text for that Step — what it said beside its Actions — never the history it was shown. It is `null` when the Model sent none, and absent in a Diagnosis written before ticket 14 (that Run's Tapes still hold it).
 
 ## 19. Policy Model
 

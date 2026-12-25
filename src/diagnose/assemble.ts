@@ -196,7 +196,18 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
       observations.push(String(await resolveBlobRefs(data.content, (hash) => read.readBlob(hash))));
       if (data.isError === true) isError = true;
     }
-    steps.set(derived.step, { step: derived.step, actions: [], observations, isError });
+    // The Model's own words for this Step, and only those: the request's
+    // history stays on the Tape, so a report that shows a Step does not have
+    // to carry everything the Model was shown (contracts section 18).
+    const decision = (derived.response.data as { decision?: { text?: unknown } }).decision;
+    const text = await resolveBlobRefs(decision?.text, read.readBlob);
+    steps.set(derived.step, {
+      step: derived.step,
+      message: typeof text === 'string' ? text : null,
+      actions: [],
+      observations,
+      isError,
+    });
   }
   const occurrences = new Map<string, number>();
   for (const { step, answer } of await answeredActions(read)) {

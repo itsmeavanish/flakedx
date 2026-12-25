@@ -75,6 +75,12 @@ export interface DiagnosisAction extends TapeAnswer {
 /** One Step of a Run, summarised from its Tape. */
 export interface DiagnosisStep {
   readonly step: number;
+  /**
+   * The Model's own text for this Step — what it said beside its Actions, not
+   * the history it was shown (contracts section 18, ticket 14) — null when the
+   * Model sent none. Absent in a Diagnosis written before ticket 14.
+   */
+  readonly message?: string | null;
   readonly actions: DiagnosisAction[];
   /** Every Observation of the Step in order, a malformed decision's errors included. */
   readonly observations: string[];
