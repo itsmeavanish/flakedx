@@ -92,10 +92,12 @@ function maskDeclaredFields(value: JsonValue, fields: readonly string[]): JsonVa
 
 // ---- pass 2: the built-in masks ---------------------------------------------
 
-/** One mask: the pattern it matches and the marker it leaves behind. */
+/** One mask: the pattern it matches and what each match becomes. */
 interface Mask {
   readonly pattern: RegExp;
-  readonly marker: string;
+  /** The replacement every match becomes; when it is a function, the first
+   *  capture group feeds it. */
+  readonly replace: string | ((matched: string, group: string) => string);
 }
 
 const MASKS: readonly Mask[] = [
@@ -104,56 +106,56 @@ const MASKS: readonly Mask[] = [
   {
     pattern:
       /\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?/g,
-    marker: '[timestamp]',
+    replace: '[timestamp]',
   },
   // UUIDs, before the hex mask, which could otherwise eat their tail groups.
   {
     pattern: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
-    marker: '[uuid]',
+    replace: '[uuid]',
   },
   // Durations with a unit. The label survives: "3 s" and "3 min" differ.
   {
     pattern:
       /\b\d+(?:\.\d+)?\s*(?:ns|µs|us|ms|s|sec(?:s)?|second(?:s)?|min(?:s)?|minute(?:s)?|h(?:r)?(?:s)?|hour(?:s)?)\b/g,
-    marker: '[duration]',
+    replace: '[duration]',
   },
   // Memory figures with a unit.
   {
     pattern: /\b\d+(?:\.\d+)?\s*(?:KiB|MiB|GiB|TiB|kB|KB|MB|GB|TB|B|bytes)\b/g,
-    marker: '[memory]',
+    replace: '[memory]',
   },
-  // Labelled process ids and ports: the number goes, the label stays, so
-  // "pid 4" and "port 80" remain distinguishable. The label is folded to
-  // lower case: "PID 4" and "pid 5" carry the same information.
+  // Labelled process ids and ports: the number goes, the label stays (folded
+  // to lower case), so "pid 4" and "port 80" remain distinguishable while
+  // "PID 4" and "pid 5" carry the same information.
   {
     pattern: /\b(pid|process id|tid|thread id|port)s?[\s:#=]*\d+\b/gi,
-    marker: 'label',
+    replace: (_matched, label) => `${label.toLowerCase()} [id]`,
   },
   // Absolute paths: a Windows drive, a UNC share, or a POSIX root. A slash
   // preceded by a word character ("and/or", "3/4") or a colon ("https://")
   // is not the start of a path.
   {
     pattern: /(?<![\w])[A-Za-z]:[\\/][^\s`'"]*|(?<![\w:])\/[^\s`'"]+|(?<![\w])\\\\[^\s`'"]+/g,
-    marker: '[path]',
+    replace: '[path]',
   },
   // Hex strings of 16 or more characters, with at least one a-f character so
   // a purely numeric id is not swallowed. `0x` may introduce one.
   {
     pattern: /\b(?:0x)?(?=[0-9a-f]*[a-f])[0-9a-f]{16,}\b/gi,
-    marker: '[hex]',
+    replace: '[hex]',
   },
 ];
 
-/** Applies every built-in mask, in order. */
+/** Applies every built-in mask, in order. The two branches are the same call
+ *  with narrowed types: `String.replace` takes a string or a function, never
+ *  their union. */
 function maskBuiltins(text: string): string {
   let out = text;
   for (const mask of MASKS) {
-    if (mask.marker === 'label') {
-      // Keep the label (lower-cased), mask the number after it.
-      out = out.replace(mask.pattern, (_matched, label: string) => `${label.toLowerCase()} [id]`);
-    } else {
-      out = out.replace(mask.pattern, mask.marker);
-    }
+    out =
+      typeof mask.replace === 'string'
+        ? out.replace(mask.pattern, mask.replace)
+        : out.replace(mask.pattern, mask.replace);
   }
   return out;
 }

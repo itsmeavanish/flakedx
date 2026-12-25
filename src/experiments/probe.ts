@@ -96,6 +96,46 @@ export interface RecordedAnswer extends PooledAnswer {
 /** How a Request key is classified (spec section J's stage 2). */
 export type KeyClassification = 'intermittent' | 'semantic' | 'cosmetic' | 'stable' | 'unprobed';
 
+/** Material means intermittent or semantic (spec section J). */
+export function isMaterial(classification: KeyClassification): boolean {
+  return classification === 'intermittent' || classification === 'semantic';
+}
+
+/** One key's share of the Probe's repetitions (the cap arithmetic's answer). */
+export interface PlannedReps {
+  /** False when the cap left this key out: it is unprobed. */
+  readonly probed: boolean;
+  /** How many live repetitions a probed key gets. */
+  readonly reps: number;
+}
+
+/**
+ * The cap arithmetic in one place, so the fresh run, the record validation and
+ * the re-derived problems can never drift apart: keys on failing paths are
+ * always probed, `failingReps` each; of the rest, the first `otherKeys` in
+ * first-seen order are probed, `otherReps` each; the remainder are unprobed.
+ */
+export function plannedReps(
+  keys: readonly { onFailingPaths: boolean }[],
+  failingReps: number,
+  otherReps: number,
+  otherKeys: number,
+): PlannedReps[] {
+  const plan: PlannedReps[] = [];
+  let othersSeen = 0;
+  for (const key of keys) {
+    if (key.onFailingPaths) {
+      plan.push({ probed: true, reps: failingReps });
+    } else if (othersSeen < otherKeys) {
+      othersSeen += 1;
+      plan.push({ probed: true, reps: otherReps });
+    } else {
+      plan.push({ probed: false, reps: 0 });
+    }
+  }
+  return plan;
+}
+
 /**
  * Classifies one Request key over its pooled answers — the recorded answers of
  * every Run and replay, plus the Probe's live ones — as a pure function, so
@@ -247,14 +287,19 @@ export async function collectProbeKeys(options: ProbeWalkOptions): Promise<reado
     tool: key.tool,
     args: key.args as JsonValue,
     onFailingPaths: key.onFailingPaths,
-    recorded: key.answers.map((answer) => ({
-      sampleId: answer.sampleId,
-      step: answer.step,
-      text: answer.text,
-      stateDigest: answer.stateDigest,
-      isError: answer.isError,
-    })),
+    recorded: key.answers.map(recordedView),
   }));
+}
+
+/** One collected answer as the record names it (contracts section 17). */
+function recordedView(answer: CollectedAnswer): RecordedAnswer {
+  return {
+    sampleId: answer.sampleId,
+    step: answer.step,
+    text: answer.text,
+    stateDigest: answer.stateDigest,
+    isError: answer.isError,
+  };
 }
 
 /**
@@ -287,26 +332,26 @@ export async function probeRequests(options: ProbeOptions): Promise<ProbeResult>
   // reproducible from the Diagnosis's seed stream alone, one per probed
   // repetition, in key order.
   const pool = options.services.rng.fork(PROBE_SEED_LABEL);
+  const keyList = [...keys.values()];
+  const plan = plannedReps(keyList, failingReps, otherReps, otherKeys);
   const entries: ProbeEntry[] = [];
   const problems: ProbeProblem[] = [];
-  let othersProbed = 0;
-  for (const key of keys.values()) {
-    const withinCap = key.onFailingPaths || othersProbed < otherKeys;
-    if (!withinCap) {
+  for (let index = 0; index < keyList.length; index += 1) {
+    const key = keyList[index]!;
+    const planned = plan[index]!;
+    if (!planned.probed) {
       // A key beyond the cap is unprobed and never reported as stable.
       entries.push(entryOf(key, [], 'unprobed'));
       continue;
     }
-    if (!key.onFailingPaths) othersProbed += 1;
     const blobs = await preStateContents(options.services, key);
     if (blobs === null) {
       problems.push({ requestKey: key.requestKey, reason: unreconstructableReason(key.tool) });
       entries.push(entryOf(key, [], 'unprobed'));
       continue;
     }
-    const reps = key.onFailingPaths ? failingReps : otherReps;
     const live: PooledAnswer[] = [];
-    for (let repetition = 1; repetition <= reps; repetition += 1) {
+    for (let repetition = 1; repetition <= planned.reps; repetition += 1) {
       live.push(
         await probeOnce({
           task: options.task,
@@ -583,13 +628,7 @@ function entryOf(key: CollectedKey, live: readonly PooledAnswer[], classificatio
     tool: key.tool,
     args: key.args as JsonValue,
     onFailingPaths: key.onFailingPaths,
-    recorded: key.answers.map((answer) => ({
-      sampleId: answer.sampleId,
-      step: answer.step,
-      text: answer.text,
-      stateDigest: answer.stateDigest,
-      isError: answer.isError,
-    })),
+    recorded: key.answers.map(recordedView),
     live: [...live],
     classification,
   };

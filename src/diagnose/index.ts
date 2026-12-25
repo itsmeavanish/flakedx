@@ -15,6 +15,8 @@ import { AGENT_PROFILE, runSample, type SampleResult } from '../agent/index.ts';
 import {
   classifyKey,
   collectProbeKeys,
+  isMaterial,
+  plannedReps,
   probeRequests,
   PROBE_FAILING_REPS,
   PROBE_OTHER_KEYS,
@@ -447,7 +449,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         probe = { entries: result.entries, problems: result.problems };
         stage2Status = 'done';
         const material = result.entries.filter(
-          (entry) => entry.onFailingPaths && (entry.classification === 'intermittent' || entry.classification === 'semantic'),
+          (entry) => entry.onFailingPaths && isMaterial(entry.classification),
         ).length;
         const unprobed = result.entries.filter((entry) => entry.classification === 'unprobed').length;
         progress(
@@ -843,13 +845,18 @@ async function runStage2(
   if (existing !== null && probeRecordMatches(existing, collected, config, task.manifest.volatileFields)) {
     progress('stage 2: the experiment record on disk already covers these keys; it is reused');
     // The problems are transient (progress lines and caveats): re-derived from
-    // which in-cap keys hold no live answers, exactly as a fresh run derives them.
+    // which keys the cap admitted but no live answer came back for, exactly as
+    // a fresh run derives them.
+    const plan = plannedReps(
+      collected,
+      config.probeFailingReps,
+      config.probeOtherReps,
+      config.probeOtherKeys,
+    );
     const problems: ProbeProblem[] = [];
-    let othersSeen = 0;
-    for (const entry of existing) {
-      if (entry.onFailingPaths || othersSeen >= config.probeOtherKeys) continue;
-      othersSeen += 1;
-      if (entry.live.length === 0) {
+    for (let index = 0; index < existing.length; index += 1) {
+      if (plan[index]!.probed && existing[index]!.live.length === 0) {
+        const entry = existing[index]!;
         problems.push({ requestKey: entry.requestKey, reason: unreconstructableReason(entry.tool) });
       }
     }
@@ -1004,7 +1011,13 @@ function probeRecordMatches(
   volatileFields: readonly string[],
 ): boolean {
   if (existing.length !== collected.length) return false;
-  let othersSeen = 0;
+  // The same cap arithmetic the fresh run used, one answer per key.
+  const plan = plannedReps(
+    collected,
+    config.probeFailingReps,
+    config.probeOtherReps,
+    config.probeOtherKeys,
+  );
   for (let index = 0; index < existing.length; index += 1) {
     const entry = existing[index];
     const key = collected[index];
@@ -1019,12 +1032,10 @@ function probeRecordMatches(
     ) {
       return false;
     }
-    const withinCap = entry.onFailingPaths || othersSeen < config.probeOtherKeys;
-    if (!entry.onFailingPaths && withinCap) othersSeen += 1;
     // A key the cap excluded holds no live answers; a probed key holds exactly
     // its repetitions; a key whose pre-state could not be reconstructed holds
     // none while still within the cap.
-    const expected = !withinCap ? 0 : entry.onFailingPaths ? config.probeFailingReps : config.probeOtherReps;
+    const expected = plan[index]!.probed ? plan[index]!.reps : 0;
     if (entry.live.length !== expected && entry.live.length !== 0) return false;
     if (entry.classification !== classifyKey(entry.recorded, entry.live, volatileFields)) return false;
   }

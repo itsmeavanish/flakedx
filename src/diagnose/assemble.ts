@@ -1,5 +1,5 @@
 import { resolveBlobRefs } from '../core/index.ts';
-import type { ProbeEntry, ProbeProblem, RecordedAnswer } from '../experiments/index.ts';
+import { isMaterial, type ProbeEntry, type ProbeProblem, type RecordedAnswer } from '../experiments/index.ts';
 import { detectionLimit, failureBound, rate } from '../stats/index.ts';
 import type { TapeReadResult } from '../tape/index.ts';
 import type { DerivedState, Stage } from './state.ts';
@@ -252,7 +252,7 @@ function probeSummary(input: AssembleInput): Diagnosis['probe'] {
   const material = entries
     .filter(
       (entry): entry is ProbeEntry & { classification: 'intermittent' | 'semantic' } =>
-        entry.onFailingPaths && (entry.classification === 'intermittent' || entry.classification === 'semantic'),
+        entry.onFailingPaths && isMaterial(entry.classification),
     )
     .map((entry) => ({
       requestKey: entry.requestKey,

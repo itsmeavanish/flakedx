@@ -17,6 +17,8 @@ export type {
 export {
   classifyKey,
   collectProbeKeys,
+  isMaterial,
+  plannedReps,
   probeRequests,
   PROBE_FAILING_REPS,
   PROBE_OTHER_KEYS,
@@ -28,6 +30,7 @@ export {
 } from './probe.ts';
 export type {
   KeyClassification,
+  PlannedReps,
   PooledAnswer,
   ProbeEntry,
   ProbeKey,
