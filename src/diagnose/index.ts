@@ -1,8 +1,8 @@
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  ApparatusError,
   BudgetError,
+  canonicalJson,
   ConfigurationError,
   DailyLimitError,
   newDiagnosisId,
@@ -13,9 +13,22 @@ import {
 } from '../core/index.ts';
 import { AGENT_PROFILE, runSample, type SampleResult } from '../agent/index.ts';
 import {
+  classifyKey,
+  collectProbeKeys,
+  probeRequests,
+  PROBE_FAILING_REPS,
+  PROBE_OTHER_KEYS,
+  PROBE_OTHER_REPS,
+  unreconstructableReason,
   replayFailingRuns,
   reverifyRuns,
   REVERIFY_REPEATS,
+  type KeyClassification,
+  type ProbeEntry,
+  type ProbeKey,
+  type ProbeProblem,
+  type ProbeResult,
+  type RecordedAnswer,
   type ReplayEntry,
   type ReplaysResult,
   type ReverifyEntry,
@@ -25,7 +38,7 @@ import { createBudget, createProviderModel, PRESETS, type Budget } from '../prov
 import { REPORT_FILE, diagnosisToMarkdown } from '../report/index.ts';
 import { loadTask, type LoadedTask } from '../task/index.ts';
 import { readTape, type Outcome } from '../tape/index.ts';
-import { assembleDiagnosis, summarizeRun, type ReplaysFinding, type ReverifyFinding } from './assemble.ts';
+import { assembleDiagnosis, summarizeRun, type ProbeFinding, type ReplaysFinding, type ReverifyFinding } from './assemble.ts';
 import { acquireLock } from './lock.ts';
 import { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
 import {
@@ -66,10 +79,16 @@ export interface DiagnoseOptions {
   readonly outDir?: string;
   /** How many valid Runs to collect; 10 when omitted. */
   readonly k?: number;
-  /** The last stage to run; `0`, `1a` or `1b` (`2` is not implemented). */
+  /** The last stage to run; `2` when omitted (contracts section 20's default, now that it exists). */
   readonly maxStage?: Stage;
   /** How many Scripted replays each failing Run gets at stage 1b; 12 when omitted. */
   readonly scriptedReplays?: number;
+  /** Live Probe repetitions per key on failing paths at stage 2; 20 when omitted. */
+  readonly probeFailingReps?: number;
+  /** Live Probe repetitions per key elsewhere at stage 2; 5 when omitted. */
+  readonly probeOtherReps?: number;
+  /** How many keys off the failing paths stage 2 probes at most; 30 when omitted. */
+  readonly probeOtherKeys?: number;
   /** The provider preset name, or null: the Task's own Policy Model. */
   readonly provider?: string | null;
   /** The model id within the provider, or null: the preset's default. */
@@ -110,16 +129,29 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
   if (!Number.isInteger(k) || k < 1) {
     throw new ConfigurationError(`--k must be an integer of at least 1, got ${k}`);
   }
-  const maxStage: Stage = options.maxStage ?? '0';
-  if (maxStage === '2') {
-    throw new ApparatusError(
-      'stage 2 is not implemented in this version; only --max-stage 0, --max-stage 1a and --max-stage 1b exist',
-    );
-  }
+  const maxStage: Stage = options.maxStage ?? '2';
   const scriptedReplays = options.scriptedReplays ?? SCRIPTED_REPLAYS_DEFAULT;
   if (!Number.isInteger(scriptedReplays) || scriptedReplays < 1) {
     throw new ConfigurationError(
       `scriptedReplays must be an integer of at least 1, got ${scriptedReplays}`,
+    );
+  }
+  const probeFailingReps = options.probeFailingReps ?? PROBE_FAILING_REPS;
+  if (!Number.isInteger(probeFailingReps) || probeFailingReps < 1) {
+    throw new ConfigurationError(
+      `probeFailingReps must be an integer of at least 1, got ${probeFailingReps}`,
+    );
+  }
+  const probeOtherReps = options.probeOtherReps ?? PROBE_OTHER_REPS;
+  if (!Number.isInteger(probeOtherReps) || probeOtherReps < 1) {
+    throw new ConfigurationError(
+      `probeOtherReps must be an integer of at least 1, got ${probeOtherReps}`,
+    );
+  }
+  const probeOtherKeys = options.probeOtherKeys ?? PROBE_OTHER_KEYS;
+  if (!Number.isInteger(probeOtherKeys) || probeOtherKeys < 0) {
+    throw new ConfigurationError(
+      `probeOtherKeys must be an integer of at least 0, got ${probeOtherKeys}`,
     );
   }
   const provider = options.provider ?? null;
@@ -140,6 +172,9 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     model,
     maxRequests: options.maxRequests ?? null,
     scriptedReplays,
+    probeFailingReps,
+    probeOtherReps,
+    probeOtherKeys,
   };
 
   // The directory: resumed, or fresh under the out directory with an id drawn
@@ -192,6 +227,9 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       k: record.config.k,
       maxStage: record.config.maxStage,
       scriptedReplays: record.config.scriptedReplays,
+      probeFailingReps: record.config.probeFailingReps,
+      probeOtherReps: record.config.probeOtherReps,
+      probeOtherKeys: record.config.probeOtherKeys,
     };
   }
 
@@ -261,7 +299,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         await writeDiagnosisFiles({
           services, diagnosisDir, task, config, state, runs: [], complete: false,
           stoppedReason: 'stopped by a failure', reachedStage: '0', reverify: null, replays: null,
-          stage1a: 'pending', stage1b: 'pending',
+          stage1a: 'pending', stage1b: 'pending', probe: null, stage2: 'pending',
         });
         throw error;
       }
@@ -340,7 +378,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         await writeDiagnosisFiles({
           services, diagnosisDir, task, config, state, runs: partialRuns, complete: false,
           stoppedReason: 'stopped by a failure', reachedStage: '1a', reverify: null, stage1a: 'stopped',
-          replays: null, stage1b: 'pending',
+          replays: null, stage1b: 'pending', probe: null, stage2: 'pending',
         });
         throw error;
       }
@@ -352,6 +390,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     // two findings (ticket 12), not the stage's gating. Costs no Model
     // requests, so the budget cannot stop it either.
     let replays: ReplaysFinding | null = null;
+    let replaysResult: ReplaysResult | null = null;
     let stage1bStatus: StageStatus = 'pending';
     if (stage0Complete && stageAtLeast(config.maxStage, '1b') && fails > 0) {
       reachedStage = '1b';
@@ -362,6 +401,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       );
       try {
         const result = await runStage1b(services, diagnosisDir, task, config, failing, secrets, progress);
+        replaysResult = result;
         replays = {
           count: config.scriptedReplays,
           entries: result.entries.map((entry) => ({
@@ -384,7 +424,49 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         await writeDiagnosisFiles({
           services, diagnosisDir, task, config, state, runs: partialRuns, complete: false,
           stoppedReason: 'stopped by a failure', reachedStage: '1b', reverify, replays: null,
-          stage1a: 'done', stage1b: 'stopped',
+          stage1a: 'done', stage1b: 'stopped', probe: null, stage2: 'pending',
+        });
+        throw error;
+      }
+    }
+
+    // ---- Stage 2: the Probe (spec section J) ------------------------------
+    // After 1b, when the ask reaches it: every recorded question is put to
+    // the Environment again and pooled with every answer on the Tapes. Costs
+    // no Model requests, so the budget cannot stop it.
+    let probe: ProbeFinding | null = null;
+    let stage2Status: StageStatus = 'pending';
+    if (stage0Complete && stageAtLeast(config.maxStage, '2') && fails > 0 && replaysResult !== null) {
+      reachedStage = '2';
+      stage2Status = 'running';
+      progress('stage 2: probing every recorded question the Environment was asked (no model requests)');
+      try {
+        const result = await runStage2(
+          services, diagnosisDir, task, config, valid, replaysResult, secrets, progress,
+        );
+        probe = { entries: result.entries, problems: result.problems };
+        stage2Status = 'done';
+        const material = result.entries.filter(
+          (entry) => entry.onFailingPaths && (entry.classification === 'intermittent' || entry.classification === 'semantic'),
+        ).length;
+        const unprobed = result.entries.filter((entry) => entry.classification === 'unprobed').length;
+        progress(
+          `stage 2: ${result.entries.length} Request key(s) classified; ${material} material on failing ` +
+            `paths, ${unprobed} unprobed`,
+        );
+        for (const problem of result.problems) {
+          const tool = result.entries.find((entry) => entry.requestKey === problem.requestKey)?.tool ?? 'a tool';
+          progress(`stage 2: the recorded question to "${tool}" could not be probed: ${problem.reason}`);
+        }
+      } catch (error) {
+        // An abort inside Stage 2 still leaves an honest, incomplete record
+        // that names the stage it died in.
+        state = await deriveState(services, diagnosisDir);
+        const partialRuns = await readRunSummaries(services, diagnosisDir, state);
+        await writeDiagnosisFiles({
+          services, diagnosisDir, task, config, state, runs: partialRuns, complete: false,
+          stoppedReason: 'stopped by a failure', reachedStage: '2', reverify, replays,
+          stage1a: 'done', stage1b: 'done', probe: null, stage2: 'stopped',
         });
         throw error;
       }
@@ -404,8 +486,10 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       reachedStage,
       reverify,
       replays,
+      probe,
       stage1a: stage1aStatus,
       stage1b: stage1bStatus,
+      stage2: stage2Status,
     });
     if (!complete && (stopReason === 'budget' || stopReason === 'daily-limit')) {
       progress(
@@ -441,10 +525,14 @@ interface WriteDiagnosisInput {
   readonly reverify: ReverifyFinding | null;
   /** Stage 1b's finding, or null when Stage 1b did not run. */
   readonly replays: ReplaysFinding | null;
+  /** Stage 2's finding, or null when Stage 2 did not run. */
+  readonly probe: ProbeFinding | null;
   /** Stage 1a's status in `state.json`; `pending` when it never started. */
   readonly stage1a: StageStatus;
   /** Stage 1b's status in `state.json`; `pending` when it never started. */
   readonly stage1b: StageStatus;
+  /** Stage 2's status in `state.json`; `pending` when it never started. */
+  readonly stage2: StageStatus;
 }
 
 /** Writes `diagnosis.json`, `report.md` and the state's final status. */
@@ -461,11 +549,12 @@ async function writeDiagnosisFiles(input: WriteDiagnosisInput): Promise<Diagnosi
     reachedStage: input.reachedStage,
     reverify: input.reverify,
     replays: input.replays,
+    probe: input.probe,
   });
   await writeJsonAtomic(
     services,
     path.join(diagnosisDir, 'state.json'),
-    buildStateFile(state, complete ? 'done' : 'stopped', input.stage1a, input.stage1b),
+    buildStateFile(state, complete ? 'done' : 'stopped', input.stage1a, input.stage1b, input.stage2),
   );
   await writeJsonAtomic(services, path.join(diagnosisDir, 'diagnosis.json'), asJson(diagnosis));
   await writeTextAtomic(
@@ -514,9 +603,12 @@ async function readRecord(services: Services, diagnosisDir: string): Promise<Req
       provider: typeof config.provider === 'string' ? config.provider : null,
       model: typeof config.model === 'string' ? config.model : null,
       maxRequests: typeof config.maxRequests === 'number' ? config.maxRequests : null,
-      // A record from before stage 1b existed names no count; the default is
+      // A record from before a stage existed names no count; the default is
       // what that Diagnosis was meaning to run.
       scriptedReplays: typeof config.scriptedReplays === 'number' ? config.scriptedReplays : 12,
+      probeFailingReps: typeof config.probeFailingReps === 'number' ? config.probeFailingReps : 20,
+      probeOtherReps: typeof config.probeOtherReps === 'number' ? config.probeOtherReps : 5,
+      probeOtherKeys: typeof config.probeOtherKeys === 'number' ? config.probeOtherKeys : 30,
     },
   };
 }
@@ -712,6 +804,248 @@ function checkedReplayEntries(value: JsonValue): readonly ReplayEntry[] | null {
   return entries;
 }
 
+/** The Stage 2 experiment record's file (contracts section 17). */
+function probeRecordFile(diagnosisDir: string): string {
+  return path.join(diagnosisDir, 'experiments', 'probe.json');
+}
+
+/**
+ * Runs Stage 2, or reuses the record a previous process already wrote for
+ * exactly these keys: like the stages before it, the record is the result,
+ * trusted once its shape checks out AND it covers exactly the keys today's
+ * walk of the Tapes answers, in order, with the recorded answers equal and
+ * each classification agreeing with its own data. Anything else makes the
+ * stage simply run again — it costs no requests.
+ */
+async function runStage2(
+  services: Services,
+  diagnosisDir: string,
+  task: LoadedTask,
+  config: DiagnoseConfig,
+  valid: readonly (SampleSummary & { outcome: Outcome })[],
+  replays: ReplaysResult,
+  secrets: readonly string[],
+  progress: (line: string) => void,
+): Promise<ProbeResult> {
+  const walkView = {
+    task,
+    services,
+    runs: valid.map((sample) => ({ sampleId: sample.sampleId, outcome: sample.outcome })),
+    replays: replays.entries.map((entry) => ({
+      parentSampleId: entry.parentSampleId,
+      samples: entry.samples.map((sample) => ({ sampleId: sample.sampleId })),
+    })),
+    samplesDir: samplesDir(diagnosisDir),
+    replaysDir: path.join(diagnosisDir, 'experiments', 'replays'),
+  };
+  const collected = await collectProbeKeys(walkView);
+  const existing = await readProbeRecord(services, diagnosisDir);
+  if (existing !== null && probeRecordMatches(existing, collected, config, task.manifest.volatileFields)) {
+    progress('stage 2: the experiment record on disk already covers these keys; it is reused');
+    // The problems are transient (progress lines and caveats): re-derived from
+    // which in-cap keys hold no live answers, exactly as a fresh run derives them.
+    const problems: ProbeProblem[] = [];
+    let othersSeen = 0;
+    for (const entry of existing) {
+      if (entry.onFailingPaths || othersSeen >= config.probeOtherKeys) continue;
+      othersSeen += 1;
+      if (entry.live.length === 0) {
+        problems.push({ requestKey: entry.requestKey, reason: unreconstructableReason(entry.tool) });
+      }
+    }
+    return { entries: existing, problems };
+  }
+  // The stage owns its directory wholesale: a crash inside it leaves probe
+  // sandboxes beside no record, and a re-run must not trip over them (the
+  // same discard-an-unfinished-Sample rule stage 1b applies to its replays).
+  const probeDir = path.join(diagnosisDir, 'experiments', 'probe');
+  await withFsRetry(services, () => rm(probeDir, { recursive: true, force: true }));
+  const result = await probeRequests({
+    ...walkView,
+    probeDir,
+    probeFailingReps: config.probeFailingReps,
+    probeOtherReps: config.probeOtherReps,
+    probeOtherKeys: config.probeOtherKeys,
+    secrets,
+  });
+  await writeJsonAtomic(services, probeRecordFile(diagnosisDir), probeRecordJson(result.entries));
+  return result;
+}
+
+/** The record as `experiments/probe.json` holds it (contracts section 17). */
+function probeRecordJson(entries: readonly ProbeEntry[]): JsonValue {
+  return entries.map((entry) => ({
+    requestKey: entry.requestKey,
+    questionKey: entry.questionKey,
+    tool: entry.tool,
+    args: entry.args,
+    onFailingPaths: entry.onFailingPaths,
+    recorded: entry.recorded.map((answer) => ({
+      sampleId: answer.sampleId,
+      step: answer.step,
+      text: answer.text,
+      stateDigest: answer.stateDigest,
+      isError: answer.isError,
+    })),
+    live: entry.live.map((answer) => ({
+      text: answer.text,
+      stateDigest: answer.stateDigest,
+      isError: answer.isError,
+    })),
+    classification: entry.classification,
+  }));
+}
+
+/** Reads the record; null when it is absent, unparseable or not well-formed. */
+async function readProbeRecord(
+  services: Services,
+  diagnosisDir: string,
+): Promise<readonly ProbeEntry[] | null> {
+  let value: JsonValue;
+  try {
+    value = await readJsonFile(probeRecordFile(diagnosisDir), services);
+  } catch {
+    return null;
+  }
+  return checkedProbeEntries(value);
+}
+
+/** The five classes a key can carry (contracts section 17's classification). */
+const KEY_CLASSES: ReadonlySet<string> = new Set([
+  'intermittent',
+  'semantic',
+  'cosmetic',
+  'stable',
+  'unprobed',
+]);
+
+/** The record's shape, checked as strictly as the other stages' records:
+ *  exactly the eight section-17 fields per entry, well-formed answers, and a
+ *  classification the five classes know. */
+function checkedProbeEntries(value: JsonValue): readonly ProbeEntry[] | null {
+  if (!Array.isArray(value)) return null;
+  const entries: ProbeEntry[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
+    const record = item as Record<string, unknown>;
+    if (Object.keys(record).length !== 8) return null;
+    if (
+      !isHex64(record['requestKey']) ||
+      !isHex64(record['questionKey']) ||
+      typeof record['tool'] !== 'string' ||
+      typeof record['onFailingPaths'] !== 'boolean' ||
+      !KEY_CLASSES.has(String(record['classification']))
+    ) {
+      return null;
+    }
+    const args = record['args'];
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) return null;
+    if (!Array.isArray(record['recorded']) || !Array.isArray(record['live'])) return null;
+    const recorded: RecordedAnswer[] = [];
+    for (const answer of record['recorded']) {
+      if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) return null;
+      const one = answer as Record<string, unknown>;
+      if (Object.keys(one).length !== 5) return null;
+      if (
+        typeof one['sampleId'] !== 'string' ||
+        (one['step'] !== null && typeof one['step'] !== 'number') ||
+        typeof one['text'] !== 'string' ||
+        !isHex64(one['stateDigest']) ||
+        typeof one['isError'] !== 'boolean'
+      ) {
+        return null;
+      }
+      recorded.push({
+        sampleId: one['sampleId'],
+        step: one['step'] as number | null,
+        text: one['text'],
+        stateDigest: one['stateDigest'] as string,
+        isError: one['isError'] as boolean,
+      });
+    }
+    const live: { text: string; stateDigest: string; isError: boolean }[] = [];
+    for (const answer of record['live']) {
+      if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) return null;
+      const one = answer as Record<string, unknown>;
+      if (Object.keys(one).length !== 3) return null;
+      if (typeof one['text'] !== 'string' || !isHex64(one['stateDigest']) || typeof one['isError'] !== 'boolean') {
+        return null;
+      }
+      live.push({ text: one['text'], stateDigest: one['stateDigest'] as string, isError: one['isError'] as boolean });
+    }
+    const classification = record['classification'] as KeyClassification;
+    entries.push({
+      requestKey: record['requestKey'] as string,
+      questionKey: record['questionKey'] as string,
+      tool: record['tool'] as string,
+      args: args as JsonValue,
+      onFailingPaths: record['onFailingPaths'] as boolean,
+      recorded,
+      live,
+      classification,
+    });
+  }
+  return entries;
+}
+
+function isHex64(value: unknown): boolean {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+/**
+ * Whether a record on disk already covers exactly the keys today's walk
+ * answers, in order, with equal recorded answers, the right number of live
+ * repetitions per key, and classifications that agree with their own data.
+ */
+function probeRecordMatches(
+  existing: readonly ProbeEntry[],
+  collected: readonly ProbeKey[],
+  config: DiagnoseConfig,
+  volatileFields: readonly string[],
+): boolean {
+  if (existing.length !== collected.length) return false;
+  let othersSeen = 0;
+  for (let index = 0; index < existing.length; index += 1) {
+    const entry = existing[index];
+    const key = collected[index];
+    if (
+      entry.requestKey !== key.requestKey ||
+      entry.questionKey !== key.questionKey ||
+      entry.tool !== key.tool ||
+      entry.onFailingPaths !== key.onFailingPaths ||
+      canonicalJson(entry.args) !== canonicalJson(key.args) ||
+      entry.recorded.length !== key.recorded.length ||
+      !entry.recorded.every((answer, position) => recordedEqual(answer, key.recorded[position]))
+    ) {
+      return false;
+    }
+    const withinCap = entry.onFailingPaths || othersSeen < config.probeOtherKeys;
+    if (!entry.onFailingPaths && withinCap) othersSeen += 1;
+    // A key the cap excluded holds no live answers; a probed key holds exactly
+    // its repetitions; a key whose pre-state could not be reconstructed holds
+    // none while still within the cap.
+    const expected = !withinCap ? 0 : entry.onFailingPaths ? config.probeFailingReps : config.probeOtherReps;
+    if (entry.live.length !== expected && entry.live.length !== 0) return false;
+    if (entry.classification !== classifyKey(entry.recorded, entry.live, volatileFields)) return false;
+  }
+  return true;
+}
+
+/** Whether one recorded answer on the record equals the walk's own. */
+function recordedEqual(
+  one: RecordedAnswer,
+  other: RecordedAnswer | undefined,
+): boolean {
+  return (
+    other !== undefined &&
+    one.sampleId === other.sampleId &&
+    one.step === other.step &&
+    one.text === other.text &&
+    one.stateDigest === other.stateDigest &&
+    one.isError === other.isError
+  );
+}
+
 /** Reads the record; null when it is absent, unparseable or not well-formed. */
 async function readReverifyRecord(
   services: Services,
@@ -787,11 +1121,14 @@ export type {
   Diagnosis,
   DiagnosisAction,
   DiagnosisAttribution,
+  DiagnosisProbe,
+  DiagnosisProbeMaterial,
   DiagnosisReplays,
   DiagnosisReplaysEntry,
   DiagnosisRun,
   DiagnosisStep,
   DiagnoseConfig,
+  ProbeByClass,
   Stage0,
 } from './types.ts';
 export { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';

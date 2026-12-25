@@ -29,12 +29,12 @@ test('an unknown command exits 1', async () => {
   assert.match(err[0], /unknown command "wat"/);
 });
 
-test('a stage this version does not implement exits 2 and creates nothing', async (t) => {
+test('a stage outside the grammar exits 1 as a usage error and creates nothing', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-cli-stage-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const { err, io } = fakeIo();
-  assert.equal(await runCli(['diagnose', 'somewhere', '--max-stage', '2', '--out', dir], io), 2);
-  assert.match(err[0], /stage 2 is not implemented/);
+  assert.equal(await runCli(['diagnose', 'somewhere', '--max-stage', '3', '--out', dir], io), 1);
+  assert.match(err[0], /--max-stage must be one of 0, 1a, 1b, 2/);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 

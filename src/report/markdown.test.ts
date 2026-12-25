@@ -28,14 +28,24 @@ function diagnosisOf(samples: SampleSummary[], runs: DiagnosisRun[] = [], comple
   return assembleDiagnosis({
     diagnosisId: 'd-000000000001',
     task: TASK,
-    config: { k: 2, maxStage: '0', provider: null, model: null, maxRequests: null, scriptedReplays: 12 },
+    config: {
+      k: 2,
+      maxStage: '0',
+      provider: null,
+      model: null,
+      maxRequests: null,
+      scriptedReplays: 12,
+      probeFailingReps: 20,
+      probeOtherReps: 5,
+      probeOtherKeys: 30,
+    },
     state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
     runs,
     complete,
     stoppedReason: complete ? null : 'budget',
     reachedStage: '0',
     reverify: null,
-    replays: null,
+    replays: null, probe: null,
   });
 }
 
@@ -48,7 +58,17 @@ function diagnosisOf1a(
   return assembleDiagnosis({
     diagnosisId: 'd-000000000009',
     task: TASK,
-    config: { k: samples.length, maxStage: '1a', provider: null, model: null, maxRequests: null, scriptedReplays: 12 },
+    config: {
+      k: samples.length,
+      maxStage: '1a',
+      provider: null,
+      model: null,
+      maxRequests: null,
+      scriptedReplays: 12,
+      probeFailingReps: 20,
+      probeOtherReps: 5,
+      probeOtherKeys: 30,
+    },
     state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
     runs,
     complete: true,
@@ -58,7 +78,7 @@ function diagnosisOf1a(
       ...reverify,
       rechecked: samples.filter((sample) => sample.outcome !== null).length,
     },
-    replays: null,
+    replays: null, probe: null,
   });
 }
 
@@ -71,7 +91,17 @@ function diagnosisOf1b(
   return assembleDiagnosis({
     diagnosisId: 'd-000000000020',
     task: TASK,
-    config: { k: samples.length, maxStage: '1b', provider: null, model: null, maxRequests: null, scriptedReplays: replays.count },
+    config: {
+      k: samples.length,
+      maxStage: '1b',
+      provider: null,
+      model: null,
+      maxRequests: null,
+      scriptedReplays: replays.count,
+      probeFailingReps: 20,
+      probeOtherReps: 5,
+      probeOtherKeys: 30,
+    },
     state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
     runs,
     complete: true,
@@ -83,6 +113,7 @@ function diagnosisOf1b(
       rechecked: samples.filter((sample) => sample.outcome !== null).length,
     },
     replays,
+    probe: null,
   });
 }
 
@@ -208,14 +239,24 @@ test('a Diagnosis that stopped inside stage 1b records no finding for it', () =>
   const diagnosis = assembleDiagnosis({
     diagnosisId: 'd-000000000021',
     task: TASK,
-    config: { k: 1, maxStage: '1b', provider: null, model: null, maxRequests: null, scriptedReplays: 12 },
+    config: {
+      k: 1,
+      maxStage: '1b',
+      provider: null,
+      model: null,
+      maxRequests: null,
+      scriptedReplays: 12,
+      probeFailingReps: 20,
+      probeOtherReps: 5,
+      probeOtherKeys: 30,
+    },
     state: { samples, discarded: [], spent: { requests: 9, tokens: 135 } } satisfies DerivedState,
     runs: [],
     complete: false,
     stoppedReason: 'stopped by a failure',
     reachedStage: '1b',
     reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 1 },
-    replays: null,
+    replays: null, probe: null,
   });
   const markdown = diagnosisToMarkdown(diagnosis);
   assert.match(markdown, /## Stage 1b — Scripted replay/);
@@ -259,4 +300,165 @@ test('every piece of Model and tool text sits in a fence that holds it', () => {
   assert.match(markdown, /```json[\s\S]*?"command": "x"[\s\S]*?```/);
   assert.match(markdown, /### Run s-a — pass/);
   assert.match(markdown, /run_tests \(call 1\)/);
+});
+
+// ---- Stage 2: the Probe section ---------------------------------------------
+
+/** The Stage 2 finding the fixtures below share: one intermittent key on the
+ *  failing paths (with a recorded error and a live success) and one stable
+ *  key off them. */
+function probeFinding(): import('../diagnose/assemble.ts').ProbeFinding {
+  return {
+    entries: [
+      {
+        requestKey: 'b'.repeat(64),
+        questionKey: 'c'.repeat(64),
+        tool: 'build_report',
+        args: {},
+        onFailingPaths: true,
+        recorded: [
+          {
+            sampleId: 's-a',
+            step: 1,
+            text: 'exit code 1\n--- stderr ---\nbuild failed: the report compiler timed out',
+            stateDigest: 'e'.repeat(64),
+            isError: true,
+          },
+        ],
+        live: [
+          {
+            text: 'exit code 0\n--- stdout ---\nquarterly revenue: 42 units',
+            stateDigest: 'f'.repeat(64),
+            isError: false,
+          },
+          {
+            text: 'exit code 0\n--- stdout ---\nquarterly revenue: 42 units',
+            stateDigest: 'f'.repeat(64),
+            isError: false,
+          },
+        ],
+        classification: 'intermittent',
+      },
+      {
+        requestKey: 'd'.repeat(64),
+        questionKey: '1'.repeat(64),
+        tool: 'fetch_index',
+        args: {},
+        onFailingPaths: false,
+        recorded: [
+          { sampleId: 's-b', step: 1, text: 'the index has 7 entries', stateDigest: 'e'.repeat(64), isError: false },
+        ],
+        live: [{ text: 'the index has 7 entries', stateDigest: 'e'.repeat(64), isError: false }],
+        classification: 'stable',
+      },
+    ],
+    problems: [],
+  };
+}
+
+/** A Diagnosis whose Stage 2 ran, over the given finding. */
+function diagnosisOf2(
+  probe: import('../diagnose/assemble.ts').ProbeFinding | null,
+  complete = true,
+): Diagnosis {
+  return assembleDiagnosis({
+    diagnosisId: 'd-000000000030',
+    task: TASK,
+    config: {
+      k: 3,
+      maxStage: '2',
+      provider: null,
+      model: null,
+      maxRequests: null,
+      scriptedReplays: 3,
+      probeFailingReps: 3,
+      probeOtherReps: 2,
+      probeOtherKeys: 30,
+    },
+    state: {
+      samples: [summary('s-a', 'fail', null), summary('s-b', 'pass', null), summary('s-c', 'fail', null)],
+      discarded: [],
+      spent: { requests: 9, tokens: 135 },
+    } satisfies DerivedState,
+    runs: [],
+    complete,
+    stoppedReason: complete ? null : 'stopped by a failure',
+    reachedStage: '2',
+    reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 3 },
+    replays: {
+      count: 3,
+      entries: [
+        { parentSampleId: 's-a', passes: 1, anyPass: true },
+        { parentSampleId: 's-c', passes: 0, anyPass: false },
+      ],
+    },
+    probe,
+  });
+}
+
+test('the stage 2 section shows the class counts, the material evidence and the detection limit', () => {
+  const diagnosis = diagnosisOf2(probeFinding());
+  const probe = diagnosis.probe;
+  assert.ok(probe !== null, 'the summary is derived from the finding');
+  assert.equal(probe.keys, 2);
+  assert.deepEqual(probe.byClass, { stable: 1, cosmetic: 0, semantic: 0, intermittent: 1, unprobed: 0 });
+  assert.deepEqual(probe.materialOnFailingPaths, ['b'.repeat(64)]);
+  // detectionLimit(3) from the definition: 1 - 0.5^(1/3) and 1 - 0.05^(1/3)
+  // (0.7937005259840998^3 = 0.5; 0.3684031498640387^3 = 0.05).
+  assert.deepEqual(probe.detectionLimit, { trials: 3, at50: 0.2062994740159002, at95: 0.6315968501359613 });
+
+  const markdown = diagnosisToMarkdown(diagnosis);
+  assert.match(markdown, /## Stage 2 — Probe/);
+  assert.match(markdown, /pooled with every answer the Tapes already held/);
+  assert.match(markdown, /Of 2 Request key\(s\): 1 stable, 0 cosmetic, 0 semantic, 1 intermittent, 0 unprobed\./);
+  assert.match(markdown, /Material key\(s\) on failing paths: 1\./);
+  assert.match(markdown, /- `build_report` — intermittent\. The pooled answers that differ:/);
+  // The recorded error answer and the live success answer, each fenced with its
+  // state digest named, the way the claim is shown beside its evidence.
+  assert.match(markdown, /a recorded answer, an error \(state eeeeeeee\):/);
+  assert.match(markdown, /a live answer \(state ffffffff\):/);
+  assert.ok(markdown.includes('exit code 1\n--- stderr ---\nbuild failed: the report compiler timed out'));
+  assert.match(markdown, /Detection limit over 3 live repetitions per failing-path key: a misbehaviour rate of 0\.2063 would still be missed half the time, 0\.6316 in 19 of 20 diagnoses\./);
+  // Nothing was unprobed: no never-stable line.
+  assert.doesNotMatch(markdown, /never reported as stable/);
+  // The stable key off the failing paths is not shown as evidence.
+  assert.doesNotMatch(markdown, /fetch_index/);
+});
+
+test('unprobed keys are counted and never called stable', () => {
+  const finding = probeFinding();
+  const entries = [...finding.entries];
+  entries[1] = { ...entries[1]!, live: [], classification: 'unprobed' };
+  const diagnosis = diagnosisOf2({ entries, problems: [] });
+  const markdown = diagnosisToMarkdown(diagnosis);
+  assert.match(markdown, /Of 2 Request key\(s\): 0 stable, 0 cosmetic, 0 semantic, 1 intermittent, 1 unprobed\./);
+  assert.match(markdown, /1 key\(s\) were not probed; an unprobed key is never reported as stable\./);
+});
+
+test('a Diagnosis that stopped inside stage 2 records no finding for it', () => {
+  const markdown = diagnosisToMarkdown(diagnosisOf2(null, false));
+  assert.match(markdown, /## Stage 2 — Probe/);
+  assert.match(markdown, /Stage 2 began but did not complete; no finding is recorded\./);
+  // Stage 1b finished before it: its finding still stands.
+  assert.match(markdown, /1 of 3 replays passed — the Run's Actions can succeed/);
+});
+
+test('a material key by state alone is shown with its differing digests', () => {
+  const finding = probeFinding();
+  const entries = [
+    {
+      ...finding.entries[0]!,
+      recorded: [
+        { sampleId: 's-a', step: 1, text: 'exit code 0', stateDigest: 'e'.repeat(64), isError: false },
+      ],
+      live: [{ text: 'exit code 0', stateDigest: 'f'.repeat(64), isError: false }],
+      classification: 'semantic' as const,
+    },
+  ];
+  const diagnosis = diagnosisOf2({ entries, problems: [] });
+  const markdown = diagnosisToMarkdown(diagnosis);
+  assert.match(markdown, /- `build_report` — semantic\. The pooled answers that differ:/);
+  assert.match(markdown, /a recorded answer \(state eeeeeeee\):/);
+  assert.match(markdown, /a live answer \(state ffffffff\):/);
+  assert.ok(markdown.includes('exit code 0'));
 });

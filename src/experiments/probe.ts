@@ -49,6 +49,17 @@ export const PROBE_OTHER_KEYS = 30;
 export const PROBE_SEED_LABEL = 'flakedx-probe-seeds';
 
 /**
+ * The reason a key whose pre-state survives nowhere carries — the same words
+ * in the fresh-run record and in a reused one, so the caveat never drifts.
+ */
+export function unreconstructableReason(tool: string): string {
+  return (
+    `the pre-state of tool "${tool}" could not be reconstructed: the kept sandboxes ` +
+    'no longer hold every file the snapshot named'
+  );
+}
+
+/**
  * The Question key (CONTEXT.md): which Tool was asked, with what arguments —
  * the question without its context. The arguments are canonical, so the same
  * question asked with the same arguments in a different key order is the same
@@ -150,12 +161,11 @@ interface CollectedKey {
   readonly answers: CollectedAnswer[];
 }
 
-/** What `probeRequests` needs (the options mirror `reverifyRuns` and
- *  `replayFailingRuns`, tickets 09 and 10). */
-export interface ProbeOptions {
-  /** The loaded Task: the tools come from the manifest, the declared volatile fields too. */
+/** What walking the Tapes needs: everything but the probing. */
+export interface ProbeWalkOptions {
+  /** The loaded Task: its workspace tools are the transparent ones. */
   readonly task: LoadedTask;
-  /** The Diagnosis's services; the Probe's draw seeds are forked from its rng. */
+  /** The Diagnosis's services. */
   readonly services: Services;
   /** The valid Runs, in collection order, with the verdicts Stage 0 recorded. */
   readonly runs: readonly { sampleId: string; outcome: Outcome }[];
@@ -168,6 +178,11 @@ export interface ProbeOptions {
   readonly samplesDir: string;
   /** The directory holding `replays/<parentSampleId>/<n>`: each replay's Tape and kept sandbox. */
   readonly replaysDir: string;
+}
+
+/** What `probeRequests` needs (the options mirror `reverifyRuns` and
+ *  `replayFailingRuns`, tickets 09 and 10). */
+export interface ProbeOptions extends ProbeWalkOptions {
   /** The directory the Probe's sandboxes live in, `probe/<requestKey>/<n>`; created here. */
   readonly probeDir: string;
   /** Live repetitions per key on failing paths; twenty when omitted. */
@@ -198,12 +213,48 @@ export interface ProbeEntry {
   readonly classification: KeyClassification;
 }
 
+/** One Request key with its recorded answers, as the walk alone answers it —
+ *  what a caller needs to validate an experiment record on disk. */
+export interface ProbeKey {
+  readonly requestKey: string;
+  readonly questionKey: string;
+  readonly tool: string;
+  readonly args: JsonValue;
+  readonly onFailingPaths: boolean;
+  readonly recorded: readonly RecordedAnswer[];
+}
+
 /** What the whole experiment came to. */
 export interface ProbeResult {
   /** One entry per Request key, in first-seen order across the walk. */
   readonly entries: readonly ProbeEntry[];
   /** The keys that could not be probed at all, and why. */
   readonly problems: readonly ProbeProblem[];
+}
+
+/**
+ * Walks every Run's and every scripted replay's Tape and answers each Request
+ * key with its recorded answers, in first-seen order. The walk half of the
+ * Probe, on its own: the orchestrator uses it to check whether an experiment
+ * record on disk already covers exactly these keys (the stage is free, so
+ * anything else simply re-runs).
+ */
+export async function collectProbeKeys(options: ProbeWalkOptions): Promise<readonly ProbeKey[]> {
+  const keys = await collectKeys(options);
+  return [...keys.values()].map((key) => ({
+    requestKey: key.requestKey,
+    questionKey: key.questionKey,
+    tool: key.tool,
+    args: key.args as JsonValue,
+    onFailingPaths: key.onFailingPaths,
+    recorded: key.answers.map((answer) => ({
+      sampleId: answer.sampleId,
+      step: answer.step,
+      text: answer.text,
+      stateDigest: answer.stateDigest,
+      isError: answer.isError,
+    })),
+  }));
 }
 
 /**
@@ -230,29 +281,7 @@ export async function probeRequests(options: ProbeOptions): Promise<ProbeResult>
   // The walk: Runs in collection order, then the replays of each failing Run.
   // First-seen order over this walk is the keys' order, and it is stable
   // across resumes (the Tapes fix it).
-  const workspaceNames = new Set<string>(options.task.manifest.workspaceTools);
-  const keys = new Map<string, CollectedKey>();
-  for (const run of options.runs) {
-    const dir = path.join(options.samplesDir, run.sampleId);
-    const read = await readVerifiedTape(dir, options.services, `Run ${run.sampleId}`);
-    const answers = await walkTape(read, workspaceNames);
-    collectInto(keys, answers, {
-      sandboxSource: path.join(dir, 'fdx', run.sampleId),
-      failingPath: run.outcome === 'fail',
-    });
-  }
-  for (const replay of options.replays) {
-    for (let index = 0; index < replay.samples.length; index += 1) {
-      const dir = path.join(options.replaysDir, replay.parentSampleId, String(index + 1));
-      const read = await readVerifiedTape(dir, options.services, `the replay of Run ${replay.parentSampleId}`);
-      const answers = await walkTape(read, workspaceNames);
-      collectInto(keys, answers, {
-        sandboxSource: path.join(dir, 'fdx', replay.samples[index].sampleId),
-        // A Sample whose parent is a failing Run sits on a failing path.
-        failingPath: true,
-      });
-    }
-  }
+  const keys = await collectKeys(options);
 
   // One pool for the whole stage, forked under a stable label: the draws are
   // reproducible from the Diagnosis's seed stream alone, one per probed
@@ -271,12 +300,7 @@ export async function probeRequests(options: ProbeOptions): Promise<ProbeResult>
     if (!key.onFailingPaths) othersProbed += 1;
     const blobs = await preStateContents(options.services, key);
     if (blobs === null) {
-      problems.push({
-        requestKey: key.requestKey,
-        reason:
-          `the pre-state of tool "${key.tool}" could not be reconstructed: the kept sandboxes ` +
-          'no longer hold every file the snapshot named',
-      });
+      problems.push({ requestKey: key.requestKey, reason: unreconstructableReason(key.tool) });
       entries.push(entryOf(key, [], 'unprobed'));
       continue;
     }
@@ -307,6 +331,37 @@ async function readVerifiedTape(dir: string, services: Services, context: string
     throw new ApparatusError(`the Tape of ${context} does not verify; its answers cannot be pooled`);
   }
   return read;
+}
+
+/**
+ * The walk itself: every Run's Tape, then every scripted replay's, pooling the
+ * answers of each opaque-tool Action by Request key, first-seen order.
+ */
+async function collectKeys(options: ProbeWalkOptions): Promise<Map<string, CollectedKey>> {
+  const workspaceNames = new Set<string>(options.task.manifest.workspaceTools);
+  const keys = new Map<string, CollectedKey>();
+  for (const run of options.runs) {
+    const dir = path.join(options.samplesDir, run.sampleId);
+    const read = await readVerifiedTape(dir, options.services, `Run ${run.sampleId}`);
+    const answers = await walkTape(read, workspaceNames);
+    collectInto(keys, answers, {
+      sandboxSource: path.join(dir, 'fdx', run.sampleId),
+      failingPath: run.outcome === 'fail',
+    });
+  }
+  for (const replay of options.replays) {
+    for (let index = 0; index < replay.samples.length; index += 1) {
+      const dir = path.join(options.replaysDir, replay.parentSampleId, String(index + 1));
+      const read = await readVerifiedTape(dir, options.services, `the replay of Run ${replay.parentSampleId}`);
+      const answers = await walkTape(read, workspaceNames);
+      collectInto(keys, answers, {
+        sandboxSource: path.join(dir, 'fdx', replay.samples[index].sampleId),
+        // A Sample whose parent is a failing Run sits on a failing path.
+        failingPath: true,
+      });
+    }
+  }
+  return keys;
 }
 
 /** One opaque-tool Action as the Tape holds it, mid-walk. */

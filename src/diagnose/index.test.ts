@@ -151,13 +151,18 @@ test('a Diagnosis collects k valid Runs, writes every artifact, and releases the
   const record = readJson(path.join(dir, 'request.json'));
   assert.equal(record['taskId'], 'diagnose-test');
   assert.equal(record['flakedxVersion'], FLAKEDX_VERSION);
+  // The default ask is now the whole procedure (contracts section 20: stage 2),
+  // with the stage's own defaults recorded beside it.
   assert.deepEqual(record['config'], {
     k: 2,
-    maxStage: '0',
+    maxStage: '2',
     provider: null,
     model: null,
     maxRequests: 10,
     scriptedReplays: 12,
+    probeFailingReps: 20,
+    probeOtherReps: 5,
+    probeOtherKeys: 30,
   });
 
   const diagnosis = readJson(path.join(dir, 'diagnosis.json'));
@@ -355,13 +360,9 @@ test('a Sample a previous crash left unfinished is discarded on resume, its requ
   assert.equal(resumed.diagnosis.tapes.includes(torn), false);
 });
 
-test('an unimplemented stage or an unknown provider is refused before anything is created', async (t) => {
+test('a bad provider or a bad stage config is refused before anything is created', async (t) => {
   const taskDir = makeTaskDir(t);
   const outDir = makeOutDir(t);
-  await assert.rejects(
-    runDiagnose({ taskDir, outDir, maxStage: '2', services: virtualServices() }),
-    /stage 2 is not implemented/,
-  );
   await assert.rejects(
     runDiagnose({ taskDir, outDir, provider: 'nope', services: virtualServices() }),
     /no provider named "nope"/,
@@ -369,6 +370,14 @@ test('an unimplemented stage or an unknown provider is refused before anything i
   await assert.rejects(
     runDiagnose({ taskDir, outDir, scriptedReplays: 0, services: virtualServices() }),
     /scriptedReplays must be an integer of at least 1/,
+  );
+  await assert.rejects(
+    runDiagnose({ taskDir, outDir, probeFailingReps: 0, services: virtualServices() }),
+    /probeFailingReps must be an integer of at least 1/,
+  );
+  await assert.rejects(
+    runDiagnose({ taskDir, outDir, probeOtherKeys: -1, services: virtualServices() }),
+    /probeOtherKeys must be an integer of at least 0/,
   );
   assert.deepEqual(fs.readdirSync(outDir), []);
 });
