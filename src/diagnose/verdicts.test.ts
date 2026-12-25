@@ -153,7 +153,10 @@ function assertSection18Shape(diagnosisDir: string): void {
 
   const verdicts = ['environment-direct', 'environment-indirect', 'model'];
   for (const run of diagnosis['runs'] as Record<string, unknown>[]) {
-    assert.deepEqual(keysOf(run, 'a Run'), ['outcome', 'sampleId', 'steps', 'verdict']);
+    // Ticket 26 added how the loop ended, which is how the report tells a Run
+    // that ran out of Steps from one that answered.
+    assert.deepEqual(keysOf(run, 'a Run'), ['outcome', 'sampleId', 'steps', 'stopped', 'verdict']);
+    assert.ok(run['stopped'] === 'final' || run['stopped'] === 'step-limit');
     assert.ok(run['outcome'] === 'pass' || run['outcome'] === 'fail');
     assert.ok(run['verdict'] === null || verdicts.includes(String(run['verdict'])), 'a Run carries a verdict of the section\'s three, or none');
     for (const step of run['steps'] as Record<string, unknown>[]) {
@@ -165,6 +168,8 @@ function assertSection18Shape(diagnosisDir: string): void {
         for (const field of ['name', 'args', 'occurrence']) assert.ok(field in action, `an Action has "${field}"`);
       }
       assert.ok(Array.isArray(step['observations']));
+      // A Step's own text is kept only where it made no tool call (ticket 26).
+      if ((step['actions'] as unknown[]).length > 0) assert.equal('text' in step, false);
     }
   }
 
@@ -184,6 +189,16 @@ function assertSection18Shape(diagnosisDir: string): void {
     for (const field of ['sampleId', 'verdict', 'basis']) assert.ok(field in one, `a verdict has "${field}"`);
     assert.ok(one['verdict'] === null || verdicts.includes(String(one['verdict'])), 'a failing Run is decided by one of the section\'s three verdicts, or not yet');
     assert.ok(Array.isArray(one['basis']));
+    // Ticket 26: a Model verdict says where the Run first differs from every
+    // passing Run; no other verdict carries it.
+    if (one['verdict'] === 'model') {
+      const divergence = one['divergence'] as Record<string, unknown> | null | undefined;
+      assert.ok(divergence !== null && divergence !== undefined, 'a Model verdict carries its divergence');
+      assert.ok(['reply', 'action', 'malformed', 'step-limit', 'none'].includes(String(divergence['kind'])));
+      assert.deepEqual(keysOf(divergence, 'a divergence'), ['comparedWith', 'kind', 'passing', 'run', 'step', 'text']);
+    } else {
+      assert.equal(one['divergence'], null);
+    }
   }
   for (const entry of diagnosis['decidingSteps'] as Record<string, unknown>[]) {
     for (const field of ['sampleId', 'kind', 'actions', 'evidence']) assert.ok(field in entry, `a Deciding step has "${field}"`);

@@ -320,10 +320,10 @@ Experiment records:
   completeness: { complete, reachedStage: "0" | "1a" | "1b" | "2", reason },
   stage0: { k, passes, fails, voids, rate, failureBound },
   reverify: { flakyVerifier, unstableRuns: [sampleId] },
-  runs: [{ sampleId, outcome, verdict, steps: [{ step, actions: [{ name, args, occurrence }], observations: [text], isError }] }],
+  runs: [{ sampleId, outcome, verdict, stopped: "final" | "step-limit", steps: [{ step, actions: [{ name, args, occurrence }], observations: [text], isError, text? }] }],
   attribution: {
     value: "not-flaky" | "systematic" | "environment-direct" | "environment-indirect" | "model" | "mixed" | "undetermined",
-    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string] }],
+    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string], divergence }],
     counts: { "environment-direct": n, "environment-indirect": n, model: n }
   },
   decidingSteps: [{ sampleId, kind: "verifier" | "replay" | "steered" | "none" | "separating-set", actions: [{ tool, occurrence }], evidence }],
@@ -335,6 +335,12 @@ Experiment records:
 ```
 
 A verdict's `basis` lists the experiment results that produced it, in words.
+
+Amended 2026-12-25 (ticket 26), so that a Model verdict says what the Model did differently:
+
+- A Run carries `stopped`: `"final"` or `"step-limit"`.
+- A Step that made no tool call and gave text carries it as `text`; a Step that acted carries none.
+- A per-Run verdict carries `divergence`: `{ kind: "reply" | "action" | "malformed" | "step-limit" | "none", step, run, text, passing: [string], comparedWith }` beside a Model verdict, `null` beside every other. It is the earliest Step at which the Run differs from every passing Run that reached it: what the Run did there (`run`), its own words at that Step when it gave any (`text`: a reply, or the error a decision that could not run produced; null otherwise — the report shows them in a fence), and what those passing Runs did (`passing`, each distinct description once). It describes and never decides: it changes no verdict and no Attribution, and it is a difference, not a demonstrated cause. Diagnoses recorded before this amendment have no `divergence` and no `stopped`; a reader treats both as absent.
 
 ## 19. Policy Model
 

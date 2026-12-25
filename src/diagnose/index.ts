@@ -1212,4 +1212,5 @@ export type {
   TapeAnswer,
   Verdict,
 } from './types.ts';
+export type { Divergence, DivergenceKind } from './divergence.ts';
 export { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';

@@ -259,3 +259,34 @@ is the difficulty knob ticket 16 asks for; each setting is kept in the
 history.
 
 The day closed at 98 of 100 requests.
+
+## 2026-12-25 — a Model verdict says what the Model did
+
+The one failure of the day's last measurement was the interesting kind: the
+Model had worked out 93.84, all five Runs had, and this one **said it**
+instead of writing the file. A Model verdict, said plainly, would have read
+"Model, no Deciding step found" — true, and useless to anyone who did not
+open the Tape.
+
+An Environment verdict names its Deciding step. A Model verdict now names the
+earliest Step at which the failing Run differs from every passing Run that
+reached it, and what each side did there:
+
+- a reply where every passing Run acted
+- a different Action
+- a decision that could not be executed
+- the Step limit, where every passing Run went on
+
+For today's Run the report will say: at Step 4 this Run replied with no tool
+call — "The order total is **93.84**." — where every passing Run that reached
+it wrote `total.txt`. The Run's own words and the passing Runs' tool calls
+are both the Model's text, so they sit in a fence.
+
+It describes and does not decide. The sentence beside it says so: the earliest
+difference is read from the Tapes; it is a difference, not a demonstrated
+cause. Steps compare by position, the way a Run's own replays do.
+
+Two things the tests caught while building it. A decision can talk and act at
+once, so "a Step's text" is kept only where the Step made no tool call — the
+contract wording was wrong before the code was. And a spread leaked a helper
+field into a pinned shape; the shapes are pinned so that it would.

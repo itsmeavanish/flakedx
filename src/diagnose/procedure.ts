@@ -9,6 +9,7 @@ import {
   type ReverifyEntry,
 } from '../experiments/index.ts';
 import { AGENT_PROFILE_VERSION } from '../agent/index.ts';
+import { divergenceOf, type Divergence } from './divergence.ts';
 import { detectionLimit, failureBound } from '../stats/index.ts';
 import type { Outcome } from '../tape/index.ts';
 import type {
@@ -104,6 +105,8 @@ interface RunDecision {
   readonly basis: string[];
   /** Beside a Model verdict only. */
   readonly carries: ModelCarries | null;
+  /** Beside a Model verdict only: where the Run first differs from every passing Run. */
+  readonly divergence: Divergence | null;
   readonly decidingSteps: readonly DiagnosisDecidingStep[];
 }
 
@@ -127,6 +130,7 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
               detectionLimit: one.carries?.detectionLimit ?? null,
               trials: one.carries?.trials ?? null,
               caveats: [...(one.carries?.caveats ?? [])],
+              divergence: one.divergence,
             })),
             counts: tally(verdicts),
           },
@@ -364,6 +368,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       verdict: 'environment-direct',
       basis,
       carries: null,
+      divergence: null,
       // A Run reached by both routes reports both (spec section J: one row per route).
       decidingSteps: [
         ...(reverify?.unstable === true ? [verifierStep(run, reverify)] : []),
@@ -375,7 +380,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   // experiment's answer, so a stage that did not run leaves the Run undecided.
   if (reverify === null || replays === null || input.probe === null) {
     basis.push(`no verdict: ${namedStages(missingStages(input))} did not run`);
-    return { run, verdict: null, basis, carries: null, decidingSteps: [] };
+    return { run, verdict: null, basis, carries: null, divergence: null, decidingSteps: [] };
   }
 
   const keys = pathKeys(run, input);
@@ -391,6 +396,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       verdict: 'environment-indirect',
       basis,
       carries: null,
+      divergence: null,
       decidingSteps: [steeredStep(run, earliest)],
     };
   }
@@ -406,6 +412,12 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
     verdict: 'model',
     basis,
     carries: modelCarries(replays, keys, modelCaveats(keys, reverify)),
+    // What the Model did differently is the one thing an Environment verdict
+    // has that this one lacks; the Tapes hold it, so the verdict says it.
+    divergence: divergenceOf(
+      run,
+      input.runs.filter((one) => one.outcome === 'pass'),
+    ),
     decidingSteps: [
       { sampleId: run.sampleId, kind: 'none', actions: [], evidence: { kind: 'none', route: 'model', note: 'None found in this tier.' } },
     ],
