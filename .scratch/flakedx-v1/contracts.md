@@ -306,9 +306,11 @@ Confidence is 95% throughout; alpha is 0.05; stated once in the report.
 
 Experiment records:
 
-- `experiments/reverify.json`: `[{ sampleId, originalOutcome, repeats: ["pass" | "fail"], unstable }]`
+- `experiments/reverify.json`: `[{ sampleId, originalOutcome, repeats: ["pass" | "fail"], unstable, durationMs }]` (amended 2026-12-25, ticket 27; `durationMs` until then absent, and since a re-check leaves no Tape, nothing on the disk said how long the re-checks took)
 - `experiments/replays.json`: `[{ parentSampleId, mode: "flat" | "paced", samples: [{ sampleId, outcome }], anyPass }]`
-- `experiments/probe.json`: `[{ requestKey, questionKey, tool, args, onFailingPaths, recorded: [{ sampleId, step, text, stateDigest, isError }], live: [{ text, stateDigest, isError }], classification }]`
+- `experiments/probe.json`: `[{ requestKey, questionKey, tool, args, onFailingPaths, recorded: [{ sampleId, step, text, stateDigest, isError }], live: [{ text, stateDigest, isError }], classification, durationMs }]` (amended 2026-12-25, ticket 27; `durationMs` until then absent, for the same reason)
+
+`durationMs` on a reverify entry is how long the Run's re-checks took in all, on the injected clock: each from the restore before it to its Verifier's exit. On a probe entry it is how long the key's live repetitions took, each from the restore before it to the snapshot after it. Both are zero where nothing ran. A record written before the field existed carries none: it is not trusted on resume, and the stage runs again, as for any record that does not match (it costs no requests).
 
 ## 18. Diagnosis shape
 
@@ -323,18 +325,28 @@ Experiment records:
   runs: [{ sampleId, outcome, verdict, steps: [{ step, actions: [{ name, args, occurrence }], observations: [text], isError }] }],
   attribution: {
     value: "not-flaky" | "systematic" | "environment-direct" | "environment-indirect" | "model" | "mixed" | "undetermined",
-    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string] }],
+    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string], caveats: [string], detectionLimit, trials }],
     counts: { "environment-direct": n, "environment-indirect": n, model: n }
   },
   decidingSteps: [{ sampleId, kind: "verifier" | "replay" | "steered" | "none" | "separating-set", actions: [{ tool, occurrence }], evidence }],
   caveats: [string],
   detectionLimit: { trials, at50, at95 },
-  cost: { requests, tokens, durationMs },
+  cost: { requests, tokens, durationMs, durationByStage: [{ stage, samples, durationMs }], uncounted: [string] },
   tapes: [sampleId]
 }
 ```
 
 A verdict's `basis` lists the experiment results that produced it, in words.
+
+A verdict's `caveats` say what it does not rule out (amended 2026-12-25, ticket 27; until then they were a Model verdict's alone, as spec section J asks, and an Environment (indirect) verdict carried none, though its central claim is observed and not tested). A Model verdict's are section J's list, key by key. Every Environment (indirect) verdict carries one: that its steered Step is observed on the Tape and not tested, and that a Frozen world is the experiment that would test it. Environment (direct) and an undecided Run carry none. Each caveat reaches the Diagnosis's `caveats` beside its Run, as `Run <sampleId>: <caveat>`. A verdict's `detectionLimit` and `trials` are a Model verdict's (ticket 12) and `null` beside every other verdict.
+
+`cost` and `tapes` cover every Sample of the Diagnosis (amended 2026-12-25, ticket 27; until then they covered Stage 0's Samples alone, so one default-ask Diagnosis reported `duration: 1.5 s across all Samples` over 46 Tapes that spanned 11.6 s, and the re-verification Samples of stage 1a, the Scripted replays of stage 1b and the Probe's Samples of stage 2 were counted nowhere):
+
+- `requests` and `tokens` are every Model request and token any Sample spent, a discarded Sample's included. No stage after 0 consults a Model, so they are the Runs' and Voids'.
+- `durationMs` is the time every counted Sample took, all stages alike: the sum of `durationByStage`.
+- `durationByStage` is the same time stage by stage, in the procedure's order, each entry naming the stage and how many Samples it executed. Stage 0's Samples are its Runs and its Voids. A stage that left no record has no entry.
+- `uncounted` says, in words, what ran and is not in `durationMs`: a stage that began and did not complete (its record is written once, at its end, so its executions are on none), or a Sample of Stage 0 discarded unfinished (its requests are charged; its time is nowhere). It is empty when the duration covers every Sample. The report prints each sentence beside the cost, and its duration line says "across all Samples" only while the list is empty.
+- `tapes` lists every Sample that finished with a Tape: Stage 0's Runs and Voids in collection order, then stage 1b's Scripted replays in record order. The re-checks of stage 1a and the live repetitions of stage 2 leave no Tape; their time is in their experiment records (section 17).
 
 ## 19. Policy Model
 
