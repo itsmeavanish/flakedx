@@ -14,6 +14,7 @@ type T = import('node:test').TestContext;
 
 const BIN = path.resolve(import.meta.dirname, '../../bin/flakedx.ts');
 const SEEDED_TASK = path.resolve(import.meta.dirname, '../../tasks/flaky-verifier-a');
+const INTERMITTENT_TASK = path.resolve(import.meta.dirname, '../../tasks/intermittent-tool-a');
 
 interface Spawned {
   code: number | null;
@@ -425,7 +426,7 @@ function makeFailingTaskDir(t: T): string {
   return dir;
 }
 
-test('the default ask now reaches stage 2: no --max-stage flag, exit 0, probe.json written', async (t) => {
+test('the default ask reaches stage 2 and a full Diagnosis: no --max-stage flag, exit 0, every stage decided', async (t) => {
   const taskDir = makeFailingTaskDir(t);
   const outDir = makeOutDir(t);
   const run = await runCli(['diagnose', taskDir, '--k', '2', '--out', outDir]);
@@ -435,6 +436,7 @@ test('the default ask now reaches stage 2: no --max-stage flag, exit 0, probe.js
   const diagnosis = JSON.parse(fs.readFileSync(path.join(dir, 'diagnosis.json'), 'utf8')) as {
     completeness: { complete: boolean; reachedStage: string };
     probe: { keys: number } | null;
+    attribution: { value: string; perRun: { verdict: string }[] };
   };
   // The default max-stage is 2 now that stage 2 exists (contracts section 20).
   assert.equal(diagnosis.completeness.complete, true);
@@ -443,8 +445,57 @@ test('the default ask now reaches stage 2: no --max-stage flag, exit 0, probe.js
   assert.ok(diagnosis.probe !== null);
   assert.equal(diagnosis.probe.keys, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'experiments', 'probe.json'), 'utf8')), []);
+  // Every Run failed, the Verifier's verdict reproduces, no replay passes and
+  // nothing steered: a systematic failure, the procedure's own word for it.
+  // The unseen pass rate's bound is failureBound(0, 2).
+  assert.equal(diagnosis.attribution.value, 'systematic');
+  assert.deepEqual(diagnosis.attribution.perRun.map((one) => one.verdict), ['model', 'model']);
   const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.match(markdown, /All 2 Runs failed\. Systematic: no failing Run has an Environment verdict, and the unseen pass rate is at most 0\.7764 \(95%, one-sided\)\./);
   assert.match(markdown, /## Stage 2 — Probe/);
-  assert.match(markdown, /Of 0 Request key\(s\): 0 stable, 0 cosmetic, 0 semantic, 0 intermittent, 0 unprobed\./);
+  assert.match(
+    markdown,
+    /Of 0 Request key\(s\): 0 stable, 0 cosmetic, 0 semantic, 0 intermittent, 0 unprobed\./,
+  );
   assert.match(run.stdout, /stage 2: 0 Request key\(s\) classified/);
+  assert.match(run.stdout, /attribution: systematic \(0 environment-direct, 0 environment-indirect, 2 model of 2 failing Run\(s\)\)/);
+});
+
+test('the default ask on intermittent-tool-a: a full Diagnosis with the command\u2019s call as the Deciding step', async (t) => {
+  // The CLI runs on the system's own rng. With the command failing about 30%
+  // of the time, k = 4 draws at least one failing Run about 3 times in 4; a
+  // draw without one is honestly not-flaky and stops at Stage 0.
+  const outDir = makeOutDir(t);
+  const run = await runCli(['diagnose', INTERMITTENT_TASK, '--k', '4', '--out', outDir]);
+
+  assert.equal(run.code, 0, `stderr: ${run.stderr}`);
+  const dir = path.join(outDir, fs.readdirSync(outDir)[0] as string);
+  const diagnosis = JSON.parse(fs.readFileSync(path.join(dir, 'diagnosis.json'), 'utf8')) as {
+    completeness: { complete: boolean; reachedStage: string };
+    stage0: { passes: number; fails: number };
+    attribution: { value: string; perRun: { sampleId: string; verdict: string }[] };
+    decidingSteps: { sampleId: string; kind: string; actions: { tool: string; occurrence: number }[] }[];
+  };
+  if (diagnosis.stage0.fails === 0) {
+    assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '0', reason: null });
+    assert.equal(diagnosis.attribution.value, 'not-flaky');
+    return;
+  }
+  assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '2', reason: null });
+  // A failing Run's Actions are sufficient to pass: its twelve replays pass,
+  // the earliest separating Step is the build's own call, and the Runs agree.
+  assert.equal(diagnosis.attribution.value, 'environment-direct');
+  const failing = diagnosis.attribution.perRun.map((one) => one.sampleId);
+  assert.equal(diagnosis.attribution.perRun.length, diagnosis.stage0.fails);
+  for (const sampleId of failing) {
+    assert.deepEqual(
+      diagnosis.decidingSteps.filter((entry) => entry.sampleId === sampleId && entry.actions.length > 0).map((entry) => entry.actions),
+      [[{ tool: 'build_report', occurrence: 1 }]],
+      `Run ${sampleId}'s Deciding step is the command's call`,
+    );
+  }
+  const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.match(markdown, /## Verdicts\n\nAttribution: Environment \(direct\) — \d of \d failing Runs?\./);
+  assert.match(markdown, /## Deciding steps\n\n- Run s-[0-9a-f]{12} — replay: Step 1 — build_report \(call 1\)\./);
+  assert.match(markdown, /The failing Runs agree on the Deciding step: build_report \(call 1\)\./);
 });
