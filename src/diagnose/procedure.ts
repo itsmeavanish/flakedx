@@ -299,6 +299,45 @@ function tally(verdicts: readonly (Verdict | null)[]): DiagnosisAttribution['cou
   };
 }
 
+/** The Deciding steps of the failing Runs, one list per Run, and whether they agree. */
+export interface DecidingStepsSummary {
+  /** One entry per failing Run that has a verdict, in the order given. */
+  readonly perRun: readonly {
+    readonly sampleId: string;
+    /** The Actions of the Run's entry that names any; empty when it names none. */
+    readonly actions: readonly { readonly tool: string; readonly occurrence: number }[];
+  }[];
+  /** Whether every such Run names the same Actions — the same Step(s), or none at all. */
+  readonly agree: boolean;
+}
+
+/**
+ * Reads the Deciding steps Run by Run, for the report and the scoring: a Run
+ * has at most one entry that names Actions (the replay route for Environment
+ * (direct), the steered Step for Environment (indirect)), and the report says
+ * so when the failing Runs disagree (spec section J).
+ */
+export function decidingStepsSummary(
+  entries: readonly DiagnosisDecidingStep[],
+  failingRunIds: readonly string[],
+): DecidingStepsSummary {
+  const perRun = failingRunIds
+    .filter((sampleId) => entries.some((entry) => entry.sampleId === sampleId))
+    .map((sampleId) => ({
+      sampleId,
+      actions: entries.find((entry) => entry.sampleId === sampleId && entry.actions.length > 0)?.actions ?? [],
+    }));
+  const first = perRun[0]?.actions ?? [];
+  const same = (one: readonly { tool: string; occurrence: number }[]): boolean => {
+    const other = first;
+    return one.length === other.length && one.every((action, index) => {
+      const mine = other[index];
+      return mine !== undefined && mine.tool === action.tool && mine.occurrence === action.occurrence;
+    });
+  };
+  return { perRun, agree: perRun.every((one) => same(one.actions)) };
+}
+
 /** The verdict table for one failing Run: the first row whose condition holds wins. */
 function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   const reverify = input.reverify?.find((entry) => entry.sampleId === run.sampleId) ?? null;
