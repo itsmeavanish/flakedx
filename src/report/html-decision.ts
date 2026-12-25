@@ -152,6 +152,9 @@ function articleBody(entry: DiagnosisDecidingStep, runs: readonly DiagnosisRun[]
               { heading: "The failing Run's answer", answers: one.run },
               ...sideOf(one),
             ]),
+            // One replay is shown beside the Run, as the Markdown shows one;
+            // the reader is told when more of them differ.
+            one.replays.length > 1 ? `  <p class="legend">${escapeText(`One replay is shown beside the Run, a passing one where any differs; ${one.replays.length} replays' answers differ from the Run's here.`)}</p>` : '',
           ].filter((line) => line !== ''),
         ),
       ];

@@ -18,9 +18,9 @@ export function attr(name: string, value: string): string {
   return ` ${name}="${escapeAttribute(value)}"`;
 }
 
-/** An Outcome as the page always shows it: the word itself, coloured. Never the colour without the word. */
+/** An Outcome as the page always shows it: the word itself, coloured. Never the colour without the word. The word is escaped like any other, even though the procedure only ever writes "pass" or "fail": a record read back from disk is not the procedure. */
 export function outcome(value: Diagnosis['runs'][number]['outcome']): string {
-  return `<span${attr('class', value)}>${value}</span>`;
+  return `<span${attr('class', value)}>${escapeText(value)}</span>`;
 }
 
 /**

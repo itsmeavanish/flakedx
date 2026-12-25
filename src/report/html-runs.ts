@@ -10,13 +10,24 @@ import { attr, outcome, pre } from './html-parts.ts';
  * was shown is on the Run's Tape, not here, so the page stays small.
  */
 
-/** Every Run in collection order, each a timeline of its Steps. */
+/** Every Run in collection order, each a timeline of its Steps; then where each Sample's Tape is. */
 export function runsSection(diagnosis: Diagnosis): string {
   if (diagnosis.runs.length === 0) return '<p>No valid Run was recorded.</p>';
   return [
     "<p class=\"legend\">Each Run as a timeline: one entry per Step, folded. Open a Step for what the Model said there, what it asked of each Action, and what each Action was answered. The conversation the Model was shown is on the Run's Tape, not on this page.</p>",
     ...diagnosis.runs.map((run, index) => runArticle(run, `run-${index + 1}`, index + 1)),
-  ].join('\n');
+    tapesLine(diagnosis.tapes),
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
+/** Where the full record of each Sample is: its Tape, named by Sample, so a reader can go from a Step to everything the Model was shown. */
+function tapesLine(tapes: readonly string[]): string {
+  if (tapes.length === 0) return '';
+  return `<p class="legend">Tapes, the full record of every Sample (Runs, and Voids and replays too), one directory each under <code>samples/</code>: ${tapes
+    .map((sampleId) => `<code>${escapeText(sampleId)}</code>`)
+    .join(', ')}</p>`;
 }
 
 function runArticle(run: DiagnosisRun, id: string, number: number): string {

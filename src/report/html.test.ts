@@ -9,7 +9,7 @@ import type {
   DiagnosisRun,
   RunVerdict,
 } from '../diagnose/index.ts';
-import { diagnosisToHtml } from './index.ts';
+import { diagnosisToHtml, escapeAttribute } from './index.ts';
 
 // The HTML report (contracts section 21) is generated from the Diagnosis JSON
 // by a pure function: nothing here runs anything. A Diagnosis is fed in as the
@@ -241,7 +241,14 @@ function tagsOf(html: string): Tag[] {
       tags.push({ name: name.toLowerCase(), closing: slash === '/', attributes });
       return '';
     });
-  assert.equal(/[<>]/.test(rest), false, 'every angle bracket on the page belongs to a tag the generator wrote');
+  const stray = rest.search(/[<>]/);
+  assert.equal(
+    stray >= 0,
+    false,
+    stray < 0
+      ? ''
+      : `every angle bracket on the page belongs to a tag the generator wrote; one does not: ${JSON.stringify(rest.slice(Math.max(0, stray - 160), stray + 60))}`,
+  );
   return tags;
 }
 
@@ -661,6 +668,8 @@ test('each Run is a timeline of folded Steps: the Step number and its Actions in
   assert.match(section, /<article class="run" id="run-1">\s*<h3>Run 1 — s-p1 — <span class="pass">pass<\/span><\/h3>/);
   assert.match(section, /<article class="run" id="run-2">\s*<h3>Run 2 — s-f1 — <span class="fail">fail<\/span>, verdict: environment-direct<\/h3>/);
   assert.match(text, /Each Run as a timeline/);
+  // The page keeps no history, so it says where each Sample's full record is.
+  assert.match(section, /<p class="legend">Tapes, the full record of every Sample \(Runs, and Voids and replays too\), one directory each under <code>samples\/<\/code>: <code>s-p1<\/code>, <code>s-f1<\/code><\/p>/);
 
   // One folded block per Step: two Runs of two Steps. None starts open, and
   // nothing folds that is not a Step.
@@ -1117,4 +1126,108 @@ test('a Diagnosis with nothing to caveat says so rather than showing an empty li
   const section = sectionOf(diagnosisToHtml(diagnosisOf({ caveats: [] })), 'caveats');
   assert.match(textOf(section), /No caveat is recorded\./);
   assert.equal(section.includes('<ul'), false);
+});
+
+// ---- hostile text, end to end ------------------------------------------------
+
+/** The three payloads the ticket names, in the places a Model or a tool puts text. */
+test('a </details> tag, a quote inside an attribute value, and an angle-bracket payload all render as text', () => {
+  const quote = `He said "hi" & left \`onload=1\``;
+  const run: DiagnosisRun = {
+    sampleId: 's-x',
+    outcome: 'fail',
+    verdict: 'model',
+    steps: [
+      {
+        step: 1,
+        message: quote,
+        actions: [
+          {
+            ...action('write_file', 1, '</details><script>alert(1)</script>', {
+              path: 'out.txt',
+              content: '" onmouseover="alert(1)"</details>',
+            }),
+          },
+        ],
+        observations: ['</details><script>alert(1)</script>'],
+        isError: false,
+      },
+    ],
+  };
+  const html = diagnosisToHtml(diagnosisOf({ runs: [run] }));
+  const section = sectionOf(html, 'runs');
+  const [step] = foldedOf(section);
+
+  assert.ok(step!.includes('<pre>&lt;/details&gt;&lt;script&gt;alert(1)&lt;/script&gt;</pre>'), 'the closing tag a tool printed is text');
+  assert.equal(html.split('</details>').length - 1, 2, 'the Probe\u2019s evidence and this one Step, and no more');
+  assert.equal(/<\/?script/i.test(html), false);
+  // The quote is escaped inside the attribute and left alone in the text
+  // node, and in both places the reader sees the same words.
+  assert.ok(section.includes(`title="He said &quot;hi&quot; &amp; left &#96;onload&#61;1&#96;"`), 'escaped in the attribute');
+  assert.ok(section.includes(`<pre>He said "hi" &amp; left \`onload=1\`</pre>`), 'escaped only where needed in the text');
+  assert.ok(textOf(section).includes(`What the Model said\n${quote}`), 'the reader sees the same words in both');
+  // The arguments hold a value built to break out of an attribute. Inside a
+  // text node it keeps JSON's own escaping of the quotes, and nothing more.
+  assert.ok(
+    step!.includes('<pre>{\n  "path": "out.txt",\n  "content": "\\" onmouseover=\\"alert(1)\\"&lt;/details&gt;"\n}</pre>'),
+    'the arguments as JSON text, its tags escaped',
+  );
+  tagsOf(html);
+});
+
+/** The keys whose strings are the procedure's own vocabulary, never a Model's or a tool's: they keep their values. */
+const VOCABULARY = new Set(['kind', 'route', 'outcome', 'verdict', 'value', 'classification', 'origin', 'reachedStage', 'maxStage']);
+
+/** A copy of a Diagnosis in which every other string — everything a Model, a tool or a crafted file could say — is hostile, each tagged with where it came from; `strings` collects them as they are made. */
+function hostileCopy(value: unknown, path: string, strings: string[]): unknown {
+  if (typeof value === 'string') {
+    const made = `${path}</details><script>alert(1)</script>" onmouseover="alert(1)" \` onload=alert(1) & <b>=</b> <!--`;
+    strings.push(made);
+    return made;
+  }
+  if (Array.isArray(value)) return value.map((item, index) => hostileCopy(item, `${path}.${index}`, strings));
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[key] = VOCABULARY.has(key) ? item : hostileCopy(item, path === '' ? key : `${path}.${key}`, strings);
+    }
+    return out;
+  }
+  return value;
+}
+
+test('whatever a Model or a tool printed, the page is still only the page: every string arrives as text', () => {
+  const strings: string[] = [];
+  const hostile = hostileCopy(JSON.parse(JSON.stringify(EVERY_ROUTE)), '', strings) as Diagnosis;
+  assert.ok(strings.length > 60, `every free-text string is hostile: ${strings.length} of them`);
+
+  const html = diagnosisToHtml(hostile);
+  // The page is still made only of the tags and attributes the generator writes.
+  tagsOf(html);
+  assert.equal(/<\/?script/i.test(html), false);
+  assert.equal(html.includes('<b>'), false, 'no element a tool named is on the page');
+  assert.equal(html.includes('<!--'), false, 'no comment a tool opened is on the page');
+
+  // And every one of those strings reaches the reader as the text it is: in
+  // the text of the page, or in the one attribute that carries it in full.
+  // The fields below are the page's to skip or to show in another form, each
+  // for a stated reason; anything else that is missing is a bug.
+  const deliberatelyNotVerbatim: readonly { readonly pattern: RegExp; readonly why: string }[] = [
+    { pattern: /^probe\.materialOnFailingPaths\.\d+$/, why: 'the list repeats the keys of the material entries, which are shown' },
+    { pattern: /^runs\.\d+\.steps\.\d+\.observations\.\d+$/, why: "a Step's observations repeat its Actions' own answers, shown from the Actions" },
+    { pattern: /^decidingSteps\.\d+\.evidence\.steps\.\d+\.replays\.[1-9]\d*/, why: 'one replay is shown beside the Run, and the page says how many differ' },
+    { pattern: /^decidingSteps\.3\.actions\.\d+\.tool$/, why: 'a steered Step is named from its evidence, which repeats the entry\u2019s own Action' },
+    { pattern: /\.args\.[^.]+$/, why: 'arguments are shown as JSON, which escapes a quote in its own way' },
+  ];
+  const text = textOf(html);
+  const missing = strings.filter((made) => {
+    const where = made.split('</details>')[0]!;
+    if (deliberatelyNotVerbatim.some(({ pattern }) => pattern.test(where))) return false;
+    return !text.includes(made) && !html.includes(`title="${escapeAttribute(made)}"`);
+  });
+  assert.deepEqual(missing, [], 'each hostile string is on the page as text');
+  // The skips are real, not an empty allowance: each pattern matched something.
+  for (const { pattern, why } of deliberatelyNotVerbatim) {
+    assert.ok(strings.some((made) => pattern.test(made.split('</details>')[0]!)), `${pattern} matched a string: ${why}`);
+  }
 });
