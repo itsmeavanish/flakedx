@@ -38,6 +38,14 @@ export interface SampleSummary {
   readonly finishedAtMs: number;
 }
 
+/** What one finished Sample's Tape says it spent. */
+export interface SampleCost {
+  readonly requests: number;
+  readonly tokens: number;
+  /** From the `sample_started` timestamp to the `sample_finished` one, on the injected clock. */
+  readonly durationMs: number;
+}
+
 /** Everything the Samples on the disk say, without trusting any cache. */
 export interface DerivedState {
   /** Finished Samples, ordered by finish time then id. */
@@ -94,21 +102,32 @@ export async function deriveState(services: Services, diagnosisDir: string): Pro
   return { samples, discarded, spent: { requests, tokens } };
 }
 
+/**
+ * A Tape's `sample_finished`: what the Sample spent, as its own Tape says.
+ * Null when there is none to trust, which is a Sample the state discards: a
+ * Tape that never finished spent time nobody recorded.
+ */
+export function finishedCost(read: TapeReadResult): SampleCost | null {
+  const last = read.events[read.events.length - 1];
+  if (last === undefined || last.kind !== 'sample_finished') return null;
+  const data = last.data as { requests?: unknown; tokens?: unknown; durationMs?: unknown };
+  if (typeof data.requests !== 'number' || typeof data.tokens !== 'number') return null;
+  return {
+    requests: data.requests,
+    tokens: data.tokens,
+    durationMs: typeof data.durationMs === 'number' ? data.durationMs : 0,
+  };
+}
+
 /** A Tape's `sample_finished` summary, or null when there is none to trust. */
 function summarise(read: TapeReadResult): SampleSummary | null {
   const started = read.events[0];
   if (started === undefined || started.kind !== 'sample_started') return null;
   const last = read.events[read.events.length - 1];
   if (last === undefined || last.kind !== 'sample_finished') return null;
-  const data = last.data as {
-    outcome: Outcome | null;
-    void: string | null;
-    incomplete: boolean;
-    requests: number;
-    tokens: number;
-    durationMs: number;
-  };
-  if (typeof data.requests !== 'number' || typeof data.tokens !== 'number') return null;
+  const cost = finishedCost(read);
+  if (cost === null) return null;
+  const data = last.data as { outcome: Outcome | null; void: string | null; incomplete: boolean };
   const begun = started.data as { sampleId: string; kind: SampleKind };
   return {
     sampleId: begun.sampleId,
@@ -116,9 +135,9 @@ function summarise(read: TapeReadResult): SampleSummary | null {
     outcome: data.outcome,
     void: data.void,
     incomplete: data.incomplete,
-    requests: data.requests,
-    tokens: data.tokens,
-    durationMs: typeof data.durationMs === 'number' ? data.durationMs : 0,
+    requests: cost.requests,
+    tokens: cost.tokens,
+    durationMs: cost.durationMs,
     finishedAtMs: last.t,
   };
 }

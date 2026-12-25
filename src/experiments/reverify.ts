@@ -20,7 +20,9 @@ import { checkedSnapshot } from './snapshot-event.ts';
  * fresh child seed. A Run is verifier-unstable when its original verdict and
  * its five repeats are not all equal. No Model is consulted, so the stage
  * costs no requests; the record of it is the caller's experiment file
- * (contracts section 17), not a Tape.
+ * (contracts section 17), not a Tape. What the stage does say about its
+ * executions is how long they took, so a cost that covers every Sample can
+ * count the re-checks beside the Tapes.
  */
 
 /** How many times each Run's Verifier is re-run (spec section H: five). */
@@ -57,6 +59,12 @@ export interface ReverifyEntry {
   readonly repeats: readonly Outcome[];
   /** True when the original verdict and the repeats are not all equal. */
   readonly unstable: boolean;
+  /**
+   * How long the Run's re-checks took in all, on the injected clock: each
+   * from the restore before it to its Verifier's exit. Zero when there are
+   * no repeats. A re-check leaves no Tape, so this is where its time lives.
+   */
+  readonly durationMs: number;
 }
 
 /** Why one Run's final workspace could not be reconstructed for re-checking. */
@@ -121,7 +129,7 @@ async function reverifyRun(
     // record is zero repeats, not an invented verdict and not a dead
     // Diagnosis; the caller reports it.
     return {
-      entry: { sampleId: run.sampleId, originalOutcome: run.outcome, repeats: [], unstable: false },
+      entry: { sampleId: run.sampleId, originalOutcome: run.outcome, repeats: [], unstable: false, durationMs: 0 },
       problem: {
         sampleId: run.sampleId,
         reason: `the kept sandbox no longer holds ${missing.map((file) => file.path).join(', ')}`,
@@ -146,16 +154,20 @@ async function reverifyRun(
   const plan = planChild(task.manifest.verifier.argv, hostPlanOptions(sandboxDir, 'the verifier'));
 
   const repeats: Outcome[] = [];
+  let durationMs = 0;
   for (let repeat = 0; repeat < REVERIFY_REPEATS; repeat += 1) {
     // A fresh restore before every re-check: no re-check may inherit another
     // one's side effects, and each sees byte-for-byte the workspace the Tape
-    // named as final.
+    // named as final. The restore is part of the re-check, so its time is
+    // the re-check's too, measured like a Tape measures a Sample's.
+    const begun = services.clock.now();
     await restore(services, sandboxDir, snap, readBlob);
     const result = await launchChild(
       { services, seeds, sandbox: sandboxDir, taskDir: task.dir, clockOffsetMs: 0 },
       plan,
       task.manifest.verifier.timeoutMs,
     );
+    durationMs += services.clock.now() - begun;
     repeats.push(isChildError(result) ? 'fail' : 'pass');
   }
   return {
@@ -164,6 +176,7 @@ async function reverifyRun(
       originalOutcome: run.outcome,
       repeats,
       unstable: repeats.some((outcome) => outcome !== run.outcome),
+      durationMs,
     },
     problem: null,
   };

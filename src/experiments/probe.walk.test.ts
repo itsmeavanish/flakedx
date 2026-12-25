@@ -33,6 +33,35 @@ function servicesAt(seed: number): Services {
   };
 }
 
+/**
+ * Real time through the injected services, with the clock and every wait
+ * exposed to the test: the clock moves only when a wait is served, and each
+ * wait is recorded, so a duration the code reports can be checked against the
+ * clock it was measured on.
+ */
+function timedServices(seed: number): { services: Services; now: () => number; waits: number[] } {
+  const time = createVirtualTime();
+  const waits: number[] = [];
+  return {
+    now: () => time.clock.now(),
+    waits,
+    services: {
+      clock: time.clock,
+      rng: createRng(seed),
+      sleeper: {
+        sleep: (ms) =>
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              waits.push(ms);
+              time.clock.advance(ms);
+              resolve();
+            }, ms);
+          }),
+      },
+    },
+  };
+}
+
 /** The seeded flakiness: fails when the child seed is a failing one. */
 const BUILD_REPORT = [
   'import { writeFileSync } from "node:fs";',
@@ -201,9 +230,11 @@ test('the failing command key pools its recorded error with every success and is
   assert.equal(passing2.outcome, 'pass');
 
   const probeRoot = makeDir(t, 'fdx-probe-run-');
+  const timed = timedServices(7);
+  const begunAt = timed.now();
   const result = await probeRequests({
     task,
-    services: servicesAt(7),
+    services: timed.services,
     runs: [
       { sampleId: 's-probeaaaaaa01', outcome: 'fail' },
       { sampleId: 's-probeaaaaaa02', outcome: 'pass' },
@@ -224,6 +255,20 @@ test('the failing command key pools its recorded error with every success and is
   assert.equal(entry.tool, 'build_report');
   assert.deepEqual(entry.args, {});
   assert.equal(entry.onFailingPaths, true);
+  // The key says how long its live repetitions took: whole milliseconds on
+  // the injected clock, and more than none, since three commands really ran.
+  assert.ok(Number.isInteger(entry.durationMs), 'an integer number of milliseconds');
+  assert.ok(entry.durationMs > 0, 'three live repetitions took time on the clock');
+  // That time is the clock's own, all of it: across the stage the clock moved
+  // by what the entries add up to. A filesystem retry would also move it, and
+  // one outside a repetition is not any repetition's; none is expected, and
+  // the sum may fall short by no more than what the retries waited.
+  const total = result.entries.reduce((sum, one) => sum + one.durationMs, 0);
+  const advance = timed.now() - begunAt;
+  const poll = Math.min(...timed.waits);
+  const retried = timed.waits.filter((ms) => ms > poll).reduce((sum, ms) => sum + ms, 0);
+  assert.ok(total <= advance, `the repetitions took ${total} ms of the stage's ${advance} ms`);
+  assert.ok(total + retried >= advance, `the stage's ${advance} ms are the repetitions' ${total} ms and at most ${retried} ms of retries`);
   // The three Runs asked the same question in the same state: one key, three
   // recorded answers, one of them the error the failing Run saw.
   assert.equal(entry.recorded.length, 3);
@@ -331,6 +376,8 @@ test('a key beyond the cap is unprobed and keeps its recorded answers', async (t
   assert.equal(entry.classification, 'unprobed');
   assert.equal(entry.live.length, 0);
   assert.equal(entry.recorded.length, 2);
+  // A key the cap left out was never executed, so it is timed at nothing.
+  assert.equal(entry.durationMs, 0);
   // Nothing was probed: the probe directory holds no sandbox at all.
   assert.equal(fs.existsSync(path.join(probeRoot, 'probe')), false);
 });
@@ -412,6 +459,8 @@ test('a pre-state whose bytes survive nowhere is unprobed, and a problem says wh
   assert.equal(entry.classification, 'unprobed');
   assert.equal(entry.live.length, 0);
   assert.equal(entry.recorded.length, 2);
+  // Nothing could be restored, so nothing ran and nothing is timed.
+  assert.equal(entry.durationMs, 0);
   assert.equal(result.problems.length, 1);
   assert.equal(result.problems[0]?.requestKey, entry.requestKey);
   assert.match(result.problems[0]?.reason ?? '', /could not be reconstructed/);
@@ -522,4 +571,7 @@ test('a task tool that answers differently per draw is semantic', async (t) => {
   assert.match(entry.recorded[0]?.text ?? '', /"value":421/);
   assert.match(entry.recorded[1]?.text ?? '', /"value":270/);
   assert.equal(entry.classification, 'semantic');
+  // A task tool runs in this process and waits for nothing, so on this clock
+  // its three repetitions took no time at all: zero is the honest duration.
+  assert.equal(entry.durationMs, 0);
 });

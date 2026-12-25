@@ -204,6 +204,11 @@ test('three consecutive Voids abort with exit 2 and an incomplete record', async
   assert.equal(outcome.diagnosis.completeness.reason, 'three consecutive Voids');
   assert.equal(outcome.diagnosis.stage0.voids, 3);
   assert.equal(fs.readdirSync(path.join(outcome.diagnosisDir, 'samples')).length, 3);
+  // Each Void finished its Tape, so each is a Sample the cost counts.
+  assert.deepEqual(outcome.diagnosis.cost.uncounted, []);
+  assert.deepEqual(outcome.diagnosis.cost.durationByStage, [
+    { stage: '0', samples: 3, durationMs: outcome.diagnosis.cost.durationMs },
+  ]);
   assert.equal(fs.existsSync(path.join(outcome.diagnosisDir, LOCK_NAME)), false);
 });
 
@@ -221,6 +226,11 @@ test('the budget stops the Diagnosis cleanly with exit 3, and resume finishes wi
   assert.equal(stopped.diagnosis.completeness.reason, 'budget');
   assert.equal(stopped.diagnosis.stage0.passes, 1);
   assert.equal(fs.readdirSync(path.join(stopped.diagnosisDir, 'samples')).length, 1);
+  // The one Tape that finished is the one Sample the cost counts, and nothing ran that it leaves out.
+  assert.deepEqual(stopped.diagnosis.cost.durationByStage, [
+    { stage: '0', samples: 1, durationMs: stopped.diagnosis.cost.durationMs },
+  ]);
+  assert.deepEqual(stopped.diagnosis.cost.uncounted, []);
 
   const lines: string[] = [];
   const resumed = await runDiagnose({
@@ -358,6 +368,15 @@ test('a Sample a previous crash left unfinished is discarded on resume, its requ
   assert.equal(resumed.exitCode, 0);
   assert.equal(resumed.diagnosis.stage0.passes, 2);
   assert.equal(resumed.diagnosis.tapes.includes(torn), false);
+  // The discarded Sample's requests stay charged, and the time it ran for is
+  // nowhere. The cost says so in words, instead of letting its duration read
+  // as every Sample's: the two Tapes that finished are what it counts.
+  assert.deepEqual(resumed.diagnosis.cost.uncounted, [
+    '1 Sample of Stage 0 was discarded unfinished: the Model requests it had made are counted, the time it ran for is not.',
+  ]);
+  assert.deepEqual(resumed.diagnosis.cost.durationByStage, [
+    { stage: '0', samples: 2, durationMs: resumed.diagnosis.cost.durationMs },
+  ]);
 });
 
 test('a bad provider or a bad stage config is refused before anything is created', async (t) => {
@@ -428,12 +447,15 @@ test('a fixed-seed diagnosis of flaky-verifier-a reaches stage 1a and reports th
     runs.map((run) => run.sampleId),
   );
   for (const entry of record) {
-    assert.deepEqual(Object.keys(entry).sort(), ['originalOutcome', 'repeats', 'sampleId', 'unstable']);
+    // The five section-17 fields: the record says how long each Run's
+    // re-checks took, so the Diagnosis's cost can count them.
+    assert.deepEqual(Object.keys(entry).sort(), ['durationMs', 'originalOutcome', 'repeats', 'sampleId', 'unstable']);
     assert.equal(entry['originalOutcome'], outcomes.get(entry['sampleId'] as string));
     const repeats = entry['repeats'] as string[];
     assert.equal(repeats.length, 5);
     for (const repeat of repeats) assert.ok(repeat === 'pass' || repeat === 'fail');
     assert.equal(typeof entry['unstable'], 'boolean');
+    assert.ok(Number.isInteger(entry['durationMs']) && (entry['durationMs'] as number) >= 0, 'a whole number of milliseconds, none negative');
   }
 
   // The finding: the Verifier is flaky, and BOTH directions show — a failing
@@ -680,6 +702,68 @@ test('a budget-stopped --max-stage 1a Diagnosis resumes into stage 1a and never 
   const after = fs.readFileSync(path.join(again.diagnosisDir, 'experiments', 'reverify.json'), 'utf8');
   assert.equal(after, before);
   assert.equal(fs.readdirSync(path.join(again.diagnosisDir, 'samples')).length, 2);
+  // The same Tapes and the same record, read again: the resumed Diagnosis
+  // reports the cost it reported before, to the millisecond.
+  assert.deepEqual(again.diagnosis.cost, resumed.diagnosis.cost);
+  assert.deepEqual(again.diagnosis.tapes, resumed.diagnosis.tapes);
+});
+
+test('a stage 1a record from before the re-checks were timed is not trusted: the stage runs again, and times them', async (t) => {
+  const outDir = makeOutDir(t);
+  const taskDir = seededTaskDir();
+  // The same two steps as the test above: a budget-stopped collection of one
+  // Run, then a resume that draws a failing second Run, so stage 1a runs.
+  const stopped = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 2,
+    maxStage: '1a',
+    maxRequests: 2,
+    services: realTimeServices(7),
+  });
+  assert.equal(stopped.exitCode, 3);
+  const resumed = await runDiagnose({
+    taskDir,
+    resumeDir: stopped.diagnosisDir,
+    maxRequests: 20,
+    services: realTimeServices(5),
+  });
+  assert.equal(resumed.exitCode, 0);
+  assert.equal(resumed.diagnosis.completeness.reachedStage, '1a');
+
+  // An earlier FlakeDx wrote the record: the four fields it knew, and no
+  // duration. Its re-checks cannot be counted, so it is not the result.
+  const recordFile = path.join(resumed.diagnosisDir, 'experiments', 'reverify.json');
+  const untimed = readReverify(resumed.diagnosisDir).map((entry) => ({
+    sampleId: entry['sampleId'],
+    originalOutcome: entry['originalOutcome'],
+    repeats: entry['repeats'],
+    unstable: entry['unstable'],
+  }));
+  fs.writeFileSync(recordFile, JSON.stringify(untimed));
+
+  const lines: string[] = [];
+  const retimed = await runDiagnose({
+    taskDir,
+    resumeDir: resumed.diagnosisDir,
+    services: realTimeServices(4),
+    onProgress: (line) => lines.push(line),
+  });
+  assert.equal(retimed.exitCode, 0);
+  assert.equal(retimed.diagnosis.completeness.reachedStage, '1a');
+  // The stage ran again rather than trusting a record it cannot count...
+  assert.ok(lines.some((line) => line.startsWith('stage 1a: re-verifying')), 'stage 1a ran again');
+  assert.equal(lines.some((line) => line.includes('already covers these Runs')), false);
+  // ...its record now says how long the re-checks took, and it is trusted by
+  // the next resume, like any record whose shape checks out.
+  for (const entry of readReverify(retimed.diagnosisDir)) {
+    assert.ok(Number.isInteger(entry['durationMs']), 'the re-checks are timed');
+  }
+  const onceMore: string[] = [];
+  await runDiagnose({ taskDir, resumeDir: retimed.diagnosisDir, services: realTimeServices(3), onProgress: (line) => onceMore.push(line) });
+  assert.ok(onceMore.some((line) => line.includes('stage 1a: the experiment record on disk already covers these Runs')));
+  // None of this repeated a Run: the two Stage 0 Samples are the same Tapes.
+  assert.equal(fs.readdirSync(path.join(retimed.diagnosisDir, 'samples')).length, 2);
 });
 
 // ---- Stage 1b: the Scripted replay, wired into the orchestrator ----------
@@ -772,6 +856,40 @@ test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 1b and shows p
   }
   assert.equal(replayTapes, 6);
   assert.equal((diagnosis['cost'] as Record<string, unknown>)['requests'], 12); // Stage 0's six Runs, two calls each
+  // The replays are Samples of the Diagnosis: each is a Tape it lists, after
+  // Stage 0's, and the duration counts their time beside the Runs' and the
+  // re-checks'. Read back from the disk, the three add up to the whole.
+  const typed = outcome.diagnosis;
+  assert.deepEqual(typed.tapes.slice(0, 6), typed.runs.map((run) => run.sampleId));
+  assert.deepEqual(
+    typed.tapes.slice(6),
+    record.flatMap((entry) => (entry['samples'] as { sampleId: string }[]).map((sample) => sample.sampleId)),
+  );
+  assert.equal(typed.tapes.length, 12);
+  const tapeMs = (sampleDir: string): number => {
+    const lines = fs.readFileSync(path.join(sampleDir, 'events.jsonl'), 'utf8').split('\n').filter((line) => line !== '');
+    return (JSON.parse(lines[lines.length - 1] ?? '{}') as { data: { durationMs?: number } }).data.durationMs ?? -1;
+  };
+  const runsMs = typed.runs.reduce((total, run) => total + tapeMs(path.join(dir, 'samples', run.sampleId)), 0);
+  const replaysMs = record.reduce(
+    (total, entry) =>
+      total +
+      (entry['samples'] as { sampleId: string }[]).reduce(
+        (sum, _sample, index) => sum + tapeMs(path.join(dir, 'experiments', 'replays', String(entry['parentSampleId']), String(index + 1))),
+        0,
+      ),
+    0,
+  );
+  const rechecksMs = readReverify(dir).reduce((total, entry) => total + (entry['durationMs'] as number), 0);
+  assert.deepEqual(
+    typed.cost.durationByStage.map((one) => [one.stage, one.samples]),
+    [['0', 6], ['1a', 30], ['1b', 6]],
+  );
+  assert.equal(typed.cost.durationByStage[0]?.durationMs, runsMs, "Stage 0's time is its six Tapes'");
+  assert.equal(typed.cost.durationByStage[2]?.durationMs, replaysMs, "stage 1b's time is its six replays' Tapes'");
+  assert.equal(typed.cost.durationByStage[1]?.durationMs, rechecksMs, "stage 1a's time is its record's");
+  assert.equal(typed.cost.durationMs, runsMs + rechecksMs + replaysMs);
+  assert.deepEqual(typed.cost.uncounted, []);
 
   // The finding is in the Diagnosis for the report to render.
   const replays = diagnosis['replays'] as {

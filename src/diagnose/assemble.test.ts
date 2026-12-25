@@ -5,7 +5,7 @@ import type { ReverifyEntry } from '../experiments/index.ts';
 import { assembleDiagnosis } from './index.ts';
 import { summarizeRun } from './index.ts';
 import { deriveSteps, type TapeEvent, type TapeReadResult } from '../tape/index.ts';
-import type { DerivedState, DiagnosisRun, SampleSummary } from './index.ts';
+import type { DerivedState, DiagnosisRun, ProbeFinding, SampleSummary } from './index.ts';
 
 // Stage 0's reading and the placing of the procedure's decision into the
 // Diagnosis (contracts section 18): pure functions of persisted results, so
@@ -30,8 +30,8 @@ function summary(sampleId: string, outcome: 'pass' | 'fail' | null, voidReason: 
   };
 }
 
-function stateOf(samples: SampleSummary[], spent = { requests: 0, tokens: 0 }): DerivedState {
-  return { samples, discarded: [], spent };
+function stateOf(samples: SampleSummary[], spent = { requests: 0, tokens: 0 }, discarded: string[] = []): DerivedState {
+  return { samples, discarded, spent };
 }
 
 type Stage = '0' | '1a' | '1b' | '2';
@@ -57,6 +57,15 @@ function runsOf(samples: readonly SampleSummary[]): DiagnosisRun[] {
     .map((sample) => ({ sampleId: sample.sampleId, outcome: sample.outcome ?? 'pass', verdict: null, steps: [] }));
 }
 
+/** What the fixture's five re-checks of a Run took. */
+const RECHECK_MS = 100;
+
+/** What one fixture Scripted replay took; it consults no Model, so it spent no request. */
+const REPLAY_MS = 50;
+
+/** What one fixture live repetition of the Probe took. */
+const LIVE_PROBE_MS = 100;
+
 /** Stage 1a's record: every verdict reproduces, except the unstable Runs' (one repeat differs). */
 function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string[] = []): ReverifyEntry[] {
   return runsOf(samples).map((run) => {
@@ -68,6 +77,7 @@ function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string
         isUnstable && index === 0 ? (run.outcome === 'pass' ? 'fail' : 'pass') : run.outcome,
       ),
       unstable: isUnstable,
+      durationMs: RECHECK_MS,
     };
   });
 }
@@ -84,10 +94,35 @@ function replaysOf(
       return {
         parentSampleId: run.sampleId,
         mode: 'flat' as const,
-        samples: outcomes.map((outcome, index) => ({ sampleId: `r-${run.sampleId}-${index + 1}`, outcome, answers: [] })),
+        samples: outcomes.map((outcome, index) => ({
+          sampleId: `r-${run.sampleId}-${index + 1}`,
+          outcome,
+          answers: [],
+          cost: { requests: 0, tokens: 0, durationMs: REPLAY_MS },
+        })),
         anyPass: outcomes.includes('pass'),
       };
     });
+}
+
+/** Stage 2's finding: one stable key off the failing paths, probed live `live` times. */
+function probeOf(live: number, durationMs = live * LIVE_PROBE_MS): ProbeFinding {
+  return {
+    entries: [
+      {
+        requestKey: 'b'.repeat(64),
+        questionKey: 'c'.repeat(64),
+        tool: 'fetch',
+        args: {},
+        onFailingPaths: false,
+        recorded: [],
+        live: Array.from({ length: live }, () => ({ text: 'a live answer', stateDigest: 'e'.repeat(64), isError: false })),
+        classification: 'stable',
+        durationMs,
+      },
+    ],
+    problems: [],
+  };
 }
 
 test('f = 0: not-flaky, with the exact failure bound and the detection limit beside it', () => {
@@ -132,7 +167,15 @@ test('f = 0: not-flaky, with the exact failure bound and the detection limit bes
   assert.deepEqual(diagnosis.decidingSteps, []);
   assert.deepEqual(diagnosis.runs.map((run) => run.verdict), [null, null]);
   assert.deepEqual(diagnosis.tapes, ['s-a', 's-b', 's-v']);
-  assert.deepEqual(diagnosis.cost, { requests: 13, tokens: 195, durationMs: 300 });
+  // The cost covers Stage 0's Samples, which are every Sample there is here:
+  // the two valid Runs and the Void. The Void's time is spent like a Run's.
+  assert.deepEqual(diagnosis.cost, {
+    requests: 13,
+    tokens: 195,
+    durationMs: 300,
+    durationByStage: [{ stage: '0', samples: 3, durationMs: 300 }],
+    uncounted: [],
+  });
   // The reference Agent caveat is always there; no flaky wording when f = 0.
   assert.deepEqual(diagnosis.caveats, [AGENT_CAVEAT]);
 });
@@ -272,12 +315,18 @@ test('stage 1a ran and nothing is unstable: the finding says so, and the Runs st
   assert.equal(diagnosis.attribution?.value, 'undetermined');
   assert.deepEqual(diagnosis.attribution?.perRun[0]?.basis, ['verifier verdict reproduced (0 of 5 repeats differed)', 'no verdict: stages 1b (Scripted replay) and 2 (Probe) did not run']);
   assert.equal(diagnosis.caveats.some((caveat) => caveat.includes('Verifier is stable')), false);
+  // A stage that did not run made no Sample, so there is nothing to leave out.
+  assert.deepEqual(diagnosis.cost.uncounted, []);
+  assert.deepEqual(diagnosis.cost.durationByStage, [
+    { stage: '0', samples: 2, durationMs: 200 },
+    { stage: '1a', samples: 10, durationMs: 200 },
+  ]);
 });
 
 test('Runs whose final workspace could not be restored are a caveat, not a silence', () => {
   const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'pass', null)];
   const reverify = reverifyOf(samples, ['s-b']);
-  reverify[0] = { sampleId: 's-a', originalOutcome: 'pass', repeats: [], unstable: false };
+  reverify[0] = { sampleId: 's-a', originalOutcome: 'pass', repeats: [], unstable: false, durationMs: 0 };
   const diagnosis = assembleDiagnosis({
     diagnosisId: 'd-000000000008',
     task: TASK,
@@ -416,6 +465,137 @@ test('a budget Void is not a replaced Void, and with no Run at all no rate is in
     diagnosis.caveats.includes('No valid Run completed, so no pass rate or bound is computed.'),
     true,
   );
+});
+
+// ---- the cost and the tapes: every Sample of the Diagnosis ------------------
+
+/** A Diagnosis at stage 2 over three Runs (one passing, two failing), with every later stage's finding over them. */
+function atStage2(over: Partial<Parameters<typeof assembleDiagnosis>[0]> = {}) {
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'fail', null)];
+  return assembleDiagnosis({
+    diagnosisId: 'd-000000000020',
+    task: TASK,
+    config: configOf(3, '2'),
+    state: stateOf(samples, { requests: 12, tokens: 180 }),
+    runs: runsOf(samples),
+    complete: true,
+    stoppedReason: null,
+    reachedStage: '2',
+    reverify: reverifyOf(samples),
+    replays: replaysOf(samples),
+    probe: probeOf(3),
+    volatileFields: [],
+    ...over,
+  });
+}
+
+test('the cost covers every Sample of every stage, and the tapes list every Tape', () => {
+  const diagnosis = atStage2();
+
+  // Stage by stage: Stage 0's three Samples at 100 ms each; stage 1a's five
+  // re-checks of each of the three Runs, 100 ms a Run; stage 1b's twelve
+  // replays of each of the two failing Runs at 50 ms; stage 2's three live
+  // repetitions at 100 ms. The whole is their sum, and nothing is left out.
+  assert.deepEqual(diagnosis.cost, {
+    requests: 12,
+    tokens: 180,
+    durationMs: 300 + 300 + 24 * 50 + 300,
+    durationByStage: [
+      { stage: '0', samples: 3, durationMs: 300 },
+      { stage: '1a', samples: 15, durationMs: 300 },
+      { stage: '1b', samples: 24, durationMs: 1200 },
+      { stage: '2', samples: 3, durationMs: 300 },
+    ],
+    uncounted: [],
+  });
+  // Every Tape of the Diagnosis: Stage 0's Samples, then the replays in the
+  // order the record lists them, by failing Run and by replay.
+  assert.deepEqual(diagnosis.tapes, [
+    's-a',
+    's-b',
+    's-c',
+    ...Array.from({ length: 12 }, (_, index) => `r-s-b-${index + 1}`),
+    ...Array.from({ length: 12 }, (_, index) => `r-s-c-${index + 1}`),
+  ]);
+});
+
+test('what a replay\u2019s Tape says it spent joins the total, requests and tokens included', () => {
+  // A Scripted replay consults no Model, so this is a fixture and not a case
+  // the product produces. It pins where the requests and tokens come from:
+  // every Tape of the Diagnosis, not Stage 0's alone.
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null)];
+  const recorded = replaysOf(samples)[0]!;
+  const replays: import('./index.ts').ReplayFindingEntry[] = [
+    { ...recorded, samples: [{ ...recorded.samples[0]!, cost: { requests: 2, tokens: 30, durationMs: 70 } }, ...recorded.samples.slice(1)] },
+  ];
+  const diagnosis = atStage2({ state: stateOf(samples, { requests: 12, tokens: 180 }), runs: runsOf(samples), reverify: reverifyOf(samples), replays });
+  const replayed = 70 + 11 * REPLAY_MS;
+  assert.deepEqual(
+    [diagnosis.cost.requests, diagnosis.cost.tokens],
+    [12 + 2, 180 + 30],
+  );
+  assert.deepEqual(diagnosis.cost.durationByStage.find((one) => one.stage === '1b'), {
+    stage: '1b',
+    samples: 12,
+    durationMs: replayed,
+  });
+  assert.equal(diagnosis.cost.durationMs, 200 + 2 * RECHECK_MS + replayed + 3 * LIVE_PROBE_MS);
+});
+
+test('a stage that began and did not complete left executions no record counts: the cost says so, in words', () => {
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null)];
+  const died = { complete: false, stoppedReason: 'stopped by a failure' };
+  const of = (reachedStage: Stage, rest: Partial<Parameters<typeof assembleDiagnosis>[0]>) =>
+    atStage2({
+      ...died,
+      reachedStage,
+      state: stateOf(samples),
+      runs: runsOf(samples),
+      reverify: null,
+      replays: null,
+      probe: null,
+      ...rest,
+    });
+
+  // The stage that died wrote no record, so the re-checks, the replays or the
+  // live repetitions it made before it stopped are in no number; the stages
+  // before it finished and are counted.
+  assert.deepEqual(of('1a', {}).cost.uncounted, [
+    'Stage 1a (Verifier replay) began but did not complete; the re-checks it made before it stopped are not counted.',
+  ]);
+  const in1b = of('1b', { reverify: reverifyOf(samples) });
+  assert.deepEqual(in1b.cost.uncounted, [
+    'Stage 1b (Scripted replay) began but did not complete; the replays it made before it stopped are not counted.',
+  ]);
+  assert.deepEqual(in1b.cost.durationByStage, [
+    { stage: '0', samples: 2, durationMs: 200 },
+    { stage: '1a', samples: 10, durationMs: 200 },
+  ]);
+  const in2 = of('2', { reverify: reverifyOf(samples), replays: replaysOf(samples) });
+  assert.deepEqual(in2.cost.uncounted, [
+    'Stage 2 (Probe) began but did not complete; the live repetitions it made before it stopped are not counted.',
+  ]);
+  // Only the stage that died left executions behind: the stages after it never started.
+  assert.equal(in2.cost.durationByStage.length, 3);
+});
+
+test('a Sample of Stage 0 discarded unfinished is named: its requests are counted, its time is not', () => {
+  const samples = [summary('s-a', 'pass', null)];
+  const over = (discarded: string[]) =>
+    atStage2({ state: stateOf(samples, { requests: 6, tokens: 90 }, discarded), runs: runsOf(samples), reverify: reverifyOf(samples), replays: [] });
+
+  // The discarded Sample's requests are in what was spent: a Model call spent
+  // is spent. Its Tape never finished, so how long it ran is nowhere.
+  const one = over(['s-torn']);
+  assert.deepEqual([one.cost.requests, one.cost.tokens], [6, 90]);
+  assert.deepEqual(one.cost.uncounted, [
+    '1 Sample of Stage 0 was discarded unfinished: the Model requests it had made are counted, the time it ran for is not.',
+  ]);
+  assert.deepEqual(over(['s-torn', 's-torn2']).cost.uncounted, [
+    '2 Samples of Stage 0 were discarded unfinished: the Model requests they had made are counted, the time they ran for are not.',
+  ]);
+  // And a discarded Sample is no Tape of the Diagnosis.
+  assert.deepEqual(one.tapes, ['s-a']);
 });
 
 // ---- summarizeRun: a Run's Steps, with each Action's own answer, from its Tape

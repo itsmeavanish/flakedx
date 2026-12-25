@@ -261,16 +261,24 @@ What this does and does not show:
   wrong answer there is nothing to compare a failing Run with: the Attribution
   is `systematic`, each verdict is Model, and each caveat names the volatile
   key as not shown to steer. Seen on `volatile-steering-a` above.
+- A steered Step is observed on the Tape, not tested: the Frozen world that
+  would test it is a later tier. Every Environment (indirect) verdict carries
+  a caveat saying so (ticket 27); before that, the report carried none.
+- The cost's duration is the time inside the Samples, all stages alike since
+  ticket 27, and not the Diagnosis's wall time. One default-ask Diagnosis of
+  `volatile-steering-a` (k = 10, 4 failing Runs) reported 12159 ms: 1427 ms in
+  its ten Runs, 4757 ms in fifty Verifier re-checks, 5917 ms in forty-eight
+  Scripted replays and 58 ms in twenty live probes. Before ticket 27 the same
+  line would have printed the Runs' 1.4 s over "all Samples" and listed 10 of
+  its 58 Tapes. What runs between Samples is in no number: the first
+  Diagnosis of that Task this evening took 58 s of wall time for 19 s of
+  Tapes, the same two stages took 7 s when the Diagnosis was resumed, and I
+  did not find where the rest went.
 - The offline benchmark scores an all-pass replicate `not-flaky`, and
   incorrect against any expectation, because a manifest's expectation is not
   conditional on the flake showing. At k = 10 and a Task that fails three in
   ten that is 2.8% of replicates; 8 of 140 were seen (above), each listed
   under the table's off-diagonal line and none corrected for.
-- The cost's time, and the Diagnosis's `tapes` list, cover the Runs of Stage 0
-  alone. The replays' Tapes are on disk under `experiments/` but are neither
-  listed nor timed. One default-ask Diagnosis of `volatile-steering-a` (k = 10,
-  3 failing Runs) reported 1.5 s across its 10 Samples; its 46 Tapes span
-  11.6 s.
 - Twelve failed replays bound the replay pass rate at about 22%, not zero.
 - Profile a1, which resent the provider's `reasoning`, made the provider
   refuse more than half of the Model's second-turn generations on Groq's
