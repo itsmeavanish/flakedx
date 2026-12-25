@@ -45,6 +45,10 @@ export type LaunchResult = { readonly ok: true } | { readonly ok: false; readonl
  * does not wait for the program to finish: an opener hands the file to
  * another program and exits, or shows a dialog and waits, and neither is
  * this process's to sit through.
+ *
+ * The program is detached, because this one is about to exit: the CLI prints
+ * the report's path and is done, and on Windows a child that is not detached
+ * is ended with it, before `start` has handed the file to anything.
  */
 export function launch(opener: Opener): Promise<LaunchResult> {
   return new Promise((resolve) => {
@@ -52,6 +56,7 @@ export function launch(opener: Opener): Promise<LaunchResult> {
     try {
       child = spawn(opener.command, [...opener.args], {
         stdio: 'ignore',
+        detached: true,
         windowsHide: true,
         windowsVerbatimArguments: opener.verbatim,
         shell: false,

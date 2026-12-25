@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launch, openerFor } from './index.ts';
 
 // Opening the report is the one place the CLI reaches outside itself. Which
@@ -78,4 +80,33 @@ test('on Windows the command line openerFor writes reaches cmd whole: a path wit
   }
   // The empty title and the quoted path: cmd echoed the line it was given, whole.
   assert.equal(fs.readFileSync(out, 'utf8').trim(), `"" "${tricky}"`);
+});
+
+test('what the opener starts outlives the program that asked: a launcher that exits at once, as the CLI does, still gets the file opened', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-open-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const opened = path.join(dir, 'opened.txt');
+  // A launcher with the CLI's shape: it asks `launch` for the opener and then
+  // exits without waiting, which is what bin/flakedx.ts does after `show`.
+  // `start` stands the browser's place with a command that writes a file.
+  const script = path.join(dir, 'launcher.mts');
+  const module = pathToFileURL(fileURLToPath(new URL('./index.ts', import.meta.url))).href;
+  fs.writeFileSync(
+    script,
+    `import { launch } from ${JSON.stringify(module)};\n` +
+      `await launch(${JSON.stringify({
+        command: 'cmd.exe',
+        args: ['/d', '/c', 'start', '""', `cmd.exe /c "echo opened > "${opened}"`],
+        verbatim: true,
+      })});\n`,
+  );
+  const child = spawn(process.execPath, [script], { stdio: 'ignore' });
+  const code = await new Promise<number | null>((resolve) => child.once('close', resolve));
+  assert.equal(code, 0, 'the launcher exited cleanly, at once');
+  // The launcher is gone; what it started must still arrive.
+  const deadline = Date.now() + 15_000;
+  while (!fs.existsSync(opened) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(fs.existsSync(opened), 'the file `start` was asked to open was written after its launcher had exited');
 });
