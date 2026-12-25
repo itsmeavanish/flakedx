@@ -63,7 +63,7 @@ const GOOD_BODY = JSON.stringify({
   usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
 });
 
-const RAW_MESSAGE = JSON.parse(GOOD_BODY).choices[0].message as unknown;
+const RAW_MESSAGE = JSON.parse(GOOD_BODY).choices[0].message as Record<string, unknown>;
 
 const REQUEST: ModelRequest = {
   messages: [
@@ -149,6 +149,7 @@ interface Overrides {
   timeoutMs?: number;
   retryBackoffMs?: readonly number[];
   singleAttempt?: boolean;
+  resendReasoning?: boolean;
 }
 
 /**
@@ -204,6 +205,7 @@ async function makeHarness(
     timeoutMs: overrides.timeoutMs,
     retryBackoffMs: overrides.retryBackoffMs,
     ...(overrides.singleAttempt !== undefined ? { singleAttempt: overrides.singleAttempt } : {}),
+    ...(overrides.resendReasoning !== undefined ? { resendReasoning: overrides.resendReasoning } : {}),
   });
   return { model, sleeps: services.sleeps, services, requests: local.requests, ledgerPath };
 }
@@ -568,7 +570,10 @@ test('the default transport backoff schedule is what the contracts ask for', () 
   assert.deepEqual(DEFAULT_TRANSPORT_BACKOFF_MS, [500, 1000, 2000, 4000]);
 });
 
-test("the provider's own assistant message round-trips verbatim through the wire", async (t) => {
+test("the provider's own assistant message round-trips through the wire without its reasoning", async (t) => {
+  // Every extra field comes back on the follow-up, or real providers refuse
+  // it (contracts section 9) — except `reasoning`, which profile a2 never
+  // resends: resent, it made Groq refuse 5 of 9 of the Model's next tool calls.
   const harness = await makeHarness(t, (_req, res) => respond(res, 200, GOOD_BODY), {
     preset: FAST_PRESET,
   });
@@ -584,8 +589,31 @@ test("the provider's own assistant message round-trips verbatim through the wire
     { role: 'tool', toolCallId: 'c1', name: 'read_file', content: 'the file', isError: false },
   ];
   await harness.model.complete({ messages: followUp, tools: REQUEST.tools });
-  const second = JSON.parse(harness.requests[1].body) as { messages: unknown[] };
-  assert.deepEqual(second.messages[2], RAW_MESSAGE);
+  const second = JSON.parse(harness.requests[1].body) as { messages: Record<string, unknown>[] };
+  const expected = { ...RAW_MESSAGE };
+  delete expected['reasoning'];
+  assert.deepEqual(second.messages[2], expected);
+  assert.equal('reasoning' in second.messages[2]!, false);
+});
+
+test("resendReasoning asks for profile a1's request shape, which the turn-2 experiment needs to reproduce", async (t) => {
+  // Only `scripts/turn2-rejection.ts` sets it. Without it arm A of that
+  // experiment would silently become arm B the moment profile a2 landed.
+  const harness = await makeHarness(t, (_req, res) => respond(res, 200, GOOD_BODY), {
+    preset: FAST_PRESET,
+    resendReasoning: true,
+  });
+  const first = await harness.model.complete(REQUEST);
+  await harness.model.complete({
+    messages: [
+      ...REQUEST.messages,
+      { role: 'assistant', content: null, actions: [...first.decision.actions], raw: first.raw },
+      { role: 'tool', toolCallId: 'c1', name: 'read_file', content: 'the file', isError: false },
+    ],
+    tools: REQUEST.tools,
+  });
+  const second = JSON.parse(harness.requests[1].body) as { messages: Record<string, unknown>[] };
+  assert.equal(second.messages[2]!['reasoning'], 'internal thoughts');
 });
 
 test('a preset without reasoning support does not send reasoning_effort', async (t) => {

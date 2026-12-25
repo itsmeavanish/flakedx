@@ -1,0 +1,7 @@
+# Pricing rules
+
+1. Backordered lines are excluded from the order.
+2. The subtotal is the sum of quantity times unit price over the remaining lines.
+3. Orders whose subtotal is over 100.00 get 10% off the subtotal.
+4. Shipping is 5.00. It is waived when the amount after any discount is 80.00 or more.
+5. The order total is the amount after any discount, plus shipping unless waived, written with two decimals.

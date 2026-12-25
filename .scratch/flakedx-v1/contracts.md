@@ -186,11 +186,17 @@ Decision      { text: string | null, actions: Action[],
 Sampling      { temperature: number | null, maxOutputTokens, reasoningEffort: "low" | "medium" | null }
 ```
 
-`raw` is the provider's own assistant message. The Agent stores it untouched and resends it in later requests, because some providers reject a follow-up request without their extra fields.
+`raw` is the provider's own assistant message. The Agent stores it untouched and resends it in later requests, because some providers reject a follow-up request without their extra fields — with one exception from profile a2: its reasoning (`reasoning`, `reasoning_content`) is kept on the Tape and never resent (amended 2026-12-25; the experiment is `scripts/turn2-rejection.ts`).
 
 ## 10. Agent profile
 
-Version string `a1`. Recorded on every Tape.
+Version string `a2` (amended 2026-12-25; `a1` until then). Recorded on every Tape.
+
+- System prompt, fixed: "You are completing a task in a workspace. Use the tools provided. Check your work with the tools available. When the task is finished, reply with a short summary and no tool calls."
+- Observations are plain text (section 6 and 7 formats).
+- Sampling by preset; Groq's is `temperature: null`, `maxOutputTokens: 1024`, `reasoningEffort: "low"` until verified otherwise.
+- The loop executes Actions one at a time in the order given.
+- a2 only: the provider's reasoning fields are never resent. Profile a1 resent the assistant message whole. On Groq's gpt-oss-20b the second turn of a Run was then refused 5 times in 9 with a channel marker inside the tool name, and 0 times in 9 without the field, arms interleaved, one request per trial. The Diagnoses recorded under a1 (`docs/evidence/live-2026-12-25-flaky-verifier-a`) say a1 on their Tapes and stay as recorded.
 
 - System prompt, fixed: "You are completing a task in a workspace. Use the tools provided. Check your work with the tools available. When the task is finished, reply with a short summary and no tool calls."
 - Observations are plain text (section 6 and 7 formats).

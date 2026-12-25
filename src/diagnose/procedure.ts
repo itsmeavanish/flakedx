@@ -8,6 +8,7 @@ import {
   type ProbeProblem,
   type ReverifyEntry,
 } from '../experiments/index.ts';
+import { AGENT_PROFILE_VERSION } from '../agent/index.ts';
 import { detectionLimit, failureBound } from '../stats/index.ts';
 import type { Outcome } from '../tape/index.ts';
 import type {
@@ -137,7 +138,7 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
 }
 
 /** The Agent caveat every report carries (ADR-0002). */
-const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a1), not any other agent.";
+const AGENT_CAVEAT = `Results describe FlakeDx's reference Agent (profile ${AGENT_PROFILE_VERSION}), not any other agent.`;
 
 /** Every caveat of the Diagnosis, in reading order: what is not known, what each Model verdict does not rule out, and the experiments' own gaps. */
 function caveatsOf(

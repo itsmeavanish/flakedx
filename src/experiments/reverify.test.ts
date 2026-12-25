@@ -314,7 +314,7 @@ test('a Tape with no snapshot event, and a missing kept sandbox, are apparatus e
       parent: null,
       drawSeed: 1,
       clockOffsetMs: 0,
-      agentProfileVersion: 'a1',
+      agentProfileVersion: 'a2',
       modelIdentity: 'policy/x',
     },
   });
@@ -345,7 +345,7 @@ test('a Tape with no snapshot event, and a missing kept sandbox, are apparatus e
       parent: null,
       drawSeed: 2,
       clockOffsetMs: 0,
-      agentProfileVersion: 'a1',
+      agentProfileVersion: 'a2',
       modelIdentity: 'policy/x',
     },
   });

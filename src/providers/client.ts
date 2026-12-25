@@ -7,7 +7,7 @@ import {
   TransportError,
   type Services,
 } from '../core/index.ts';
-import type { ModelPort, ModelRequest, ModelResponse, Sampling } from '../agent/index.ts';
+import { NOT_RESENT, type ModelPort, type ModelRequest, type ModelResponse, type Sampling } from '../agent/index.ts';
 import { buildRequestBody, estimateRequestTokens } from './body.ts';
 import { parseResponse, type ParsedResponse } from './parse.ts';
 import { createLimiter, type LimiterKey, type RateLimiter } from './limiter.ts';
@@ -50,7 +50,7 @@ export class VoidResponseError extends Error {
   }
 }
 
-/** Profile a1's Groq sampling (contracts section 10), the default until the caller says otherwise. */
+/** The profile's Groq sampling (contracts section 10), the default until the caller says otherwise. */
 export const DEFAULT_SAMPLING: Sampling = {
   temperature: null,
   maxOutputTokens: 1024,
@@ -77,7 +77,7 @@ export interface ProviderModelOptions {
   readonly services: Services;
   /** The model id; the preset's default when omitted. */
   readonly model?: string;
-  /** Sampling; profile a1's when omitted. */
+  /** Sampling; the profile's when omitted. */
   readonly sampling?: Sampling;
   /** The API key; read from `process.env[preset.envVar]` when omitted. Never printed. */
   readonly apiKey?: string;
@@ -108,6 +108,12 @@ export interface ProviderModelOptions {
    * bounded patience is the taxonomy's own policy.
    */
   readonly singleAttempt?: boolean;
+  /**
+   * Resend the provider's reasoning fields: profile a1's request shape. Off
+   * by default, which is profile a2. Only `scripts/turn2-rejection.ts` sets
+   * it, to keep reproducing what a1 sent; a Diagnosis never does.
+   */
+  readonly resendReasoning?: boolean;
 }
 
 /** How often the timeout watch looks at the injected clock. */
@@ -172,7 +178,13 @@ export async function createProviderModel(options: ProviderModelOptions): Promis
         );
       }
 
-      const body = buildRequestBody(request.messages, request.tools, effectiveSampling, model);
+      const body = buildRequestBody(
+        request.messages,
+        request.tools,
+        effectiveSampling,
+        model,
+        options.resendReasoning === true ? [] : NOT_RESENT,
+      );
       const bodyText = JSON.stringify(body);
       const estimate = estimateRequestTokens(bodyText, effectiveSampling.maxOutputTokens);
 
