@@ -97,7 +97,11 @@ test('a bare name is searched in the sandbox before PATH', (t) => {
   }
 });
 
-test('the .cmd check on a bare name is case-insensitive', (t) => {
+// The case-insensitive name match mirrors the Windows loader, which is the
+// only place the behaviour exists: on a case-sensitive filesystem (CI's Ubuntu
+// leg), Build.CMD and build.CMD are different files, so the check runs on
+// Windows only.
+test('the .cmd check on a bare name is case-insensitive', { skip: process.platform !== 'win32' }, (t) => {
   const sandbox = makeDir(t, 'fdx-plan-', { 'Build.CMD': '' });
   const pathDir = makeDir(t, 'fdx-path-', {});
   const plan = planChild(['build.CMD'], options(sandbox, pathDir));
