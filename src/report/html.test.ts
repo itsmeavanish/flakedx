@@ -173,7 +173,7 @@ function sectionOf(html: string, id: string): string {
 }
 
 /** The sections a Diagnosis with failing Runs has, in page order: the order contracts section 21 gives them. */
-const SECTION_IDS = ['headline', 'stages', 'verdicts'];
+const SECTION_IDS = ['headline', 'stages', 'verdicts', 'runs'];
 
 // ---- one file that needs nothing else ---------------------------------------
 
@@ -615,4 +615,123 @@ test('a Diagnosis with no verdict to present has no Verdicts section, and the co
   const html = diagnosisToHtml(NOT_FLAKY);
   assert.equal(html.includes('id="verdicts"'), false);
   assert.equal(html.includes('href="#verdicts"'), false);
+});
+
+// ---- the Runs, as timelines --------------------------------------------------
+
+/** The blocks of a section that fold: one per `<details>`, from its tag to its close. */
+function foldedOf(section: string): string[] {
+  return [...section.matchAll(/<details [\s\S]*?<\/details>/g)].map((match) => match[0]!);
+}
+
+test('each Run is a timeline of folded Steps: the Step number and its Actions in the summary, folded until opened', () => {
+  const html = diagnosisToHtml(BASE);
+  const section = sectionOf(html, 'runs');
+  const text = textOf(section);
+
+  // One Run after another, each named, with its Outcome as the coloured word.
+  assert.match(section, /<article class="run" id="run-1">\s*<h3>Run 1 — s-p1 — <span class="pass">pass<\/span><\/h3>/);
+  assert.match(section, /<article class="run" id="run-2">\s*<h3>Run 2 — s-f1 — <span class="fail">fail<\/span>, verdict: environment-direct<\/h3>/);
+  assert.match(text, /Each Run as a timeline/);
+
+  // One folded block per Step: two Runs of two Steps. None starts open, and
+  // nothing folds that is not a Step.
+  const folded = foldedOf(section);
+  assert.equal(folded.length, 4);
+  assert.equal(section.match(/<details/g)?.length, 4);
+  for (const block of folded) assert.doesNotMatch(block, /^<details[^>]*\sopen[\s>]/, 'a Step starts folded');
+  assert.deepEqual(
+    folded.map((block) => textOf(block.match(/<summary[\s\S]*?<\/summary>/)?.[0] ?? '').trim()),
+    ['Step 1 — build_report (call 1)', 'Step 2 — no Action', 'Step 1 — build_report (call 1), an error returned', 'Step 2 — no Action'],
+  );
+  // Each Step can be linked to from elsewhere on the page.
+  assert.deepEqual(folded.map((block) => /<details id="([^"]+)"/.exec(block)?.[1]), ['run-1-step-1', 'run-1-step-2', 'run-2-step-1', 'run-2-step-2']);
+});
+
+test('an opened Step shows that Step\u2019s own Model message, each Action\u2019s arguments and its Observation, and nothing of any other Step', () => {
+  const section = sectionOf(diagnosisToHtml(BASE), 'runs');
+  const [p1s1, p1s2, f1s1, f1s2] = foldedOf(section) as [string, string, string, string];
+
+  // The Model's own words for the Step, as a block of text.
+  assert.match(p1s1, /<pre>Building the report\.<\/pre>/);
+  assert.match(f1s2, /<pre>The build failed\. Giving up\.<\/pre>/);
+  assert.match(p1s2, /<pre>The report is built\.<\/pre>/);
+  // The summary carries the same message as hover text: Model text in an
+  // attribute value, escaped for that place.
+  assert.match(p1s1, /<summary title="Building the report\.">/);
+
+  // Each Action: its tool and call, its arguments as JSON, the Observation that answered it.
+  assert.match(f1s1, /<h4>Action 1 — build_report \(call 1\)<\/h4>/);
+  assert.match(f1s1, /<pre>\{\}<\/pre>/);
+  assert.ok(f1s1.includes(`<pre>${BUILD_FAILED}</pre>`), 'the Observation, exactly as the tool printed it');
+  assert.ok(p1s1.includes(`<pre>${BUILD_PASSED}</pre>`));
+  assert.match(textOf(f1s1), /Observation, an error\n/, 'an error Observation is named as one');
+
+  // Only that Step's own: a Step shows neither another Step's message nor
+  // its Observations, and never the history the Model was shown.
+  assert.equal(f1s1.includes('Giving up'), false, "Step 1 does not show Step 2's message");
+  assert.equal(f1s1.includes('The report is built'), false);
+  assert.equal(f1s2.includes(BUILD_FAILED), false, "Step 2 does not show Step 1's Observation");
+  assert.equal(p1s2.includes(BUILD_PASSED), false);
+  assert.equal(f1s2.includes('Writing total'), false);
+  // A Step whose Model asked for nothing shows the message alone.
+  assert.equal((f1s2.match(/<pre>/g) ?? []).length, 1, 'a final answer has one block: its message');
+});
+
+test('a Step whose Model sent no text, or one from a Diagnosis written before messages were kept, says which', () => {
+  const run: DiagnosisRun = {
+    ...runOf('s-q', 'pass', BUILD_PASSED, false),
+    steps: [
+      { step: 1, message: null, actions: [], observations: [], isError: false },
+      { step: 2, actions: [], observations: [], isError: false },
+    ],
+  };
+  const html = diagnosisToHtml(diagnosisOf({ runs: [run] }));
+  const [silent, unkept] = foldedOf(sectionOf(html, 'runs')) as [string, string];
+  assert.match(silent, /The Model sent no text with this decision\./);
+  assert.match(unkept, /This Diagnosis was written before each Step kept the Model's message; the Run's Tape holds it\./);
+  assert.equal(/<summary[^>]* title=/.test(silent), false, 'no message, so no hover text');
+  assert.equal(/<summary[^>]* title=/.test(unkept), false);
+});
+
+test('an error returned on no Action, a malformed decision\u2019s, is shown as the Step\u2019s own Observation', () => {
+  const run: DiagnosisRun = {
+    sampleId: 's-m',
+    outcome: 'fail',
+    verdict: 'model',
+    steps: [
+      {
+        step: 1,
+        message: 'Calling a tool that does not exist.',
+        actions: [],
+        observations: ['malformed decision: action 1 (frobnicate): unknown tool "frobnicate"'],
+        isError: true,
+      },
+    ],
+  };
+  const html = diagnosisToHtml(diagnosisOf({ runs: [run] }));
+  const [step] = foldedOf(sectionOf(html, 'runs'));
+  assert.match(textOf(step!), /An error returned on no Action: a malformed decision's error/);
+  // In a text node a quote needs no escaping, so the Observation reads exactly as printed.
+  assert.ok(step!.includes('<pre>malformed decision: action 1 (frobnicate): unknown tool "frobnicate"</pre>'));
+});
+
+test('a block of Model or tool text that starts with a line break keeps it', () => {
+  const run: DiagnosisRun = {
+    sampleId: 's-n',
+    outcome: 'pass',
+    verdict: null,
+    steps: [{ step: 1, message: '\nstarts with a blank line', actions: [], observations: [], isError: false }],
+  };
+  const html = diagnosisToHtml(diagnosisOf({ runs: [run] }));
+  // A parser drops one line break after the tag, so the page writes two.
+  assert.ok(html.includes('<pre>\n\nstarts with a blank line</pre>'));
+});
+
+test('every in-page link leads somewhere: each href has an element of that id', () => {
+  const html = diagnosisToHtml(BASE);
+  const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]!));
+  const hrefs = [...html.matchAll(/ href="#([^"]+)"/g)].map((match) => match[1]!);
+  assert.ok(hrefs.length > 0);
+  for (const href of hrefs) assert.ok(ids.has(href), `#${href} is on the page`);
 });

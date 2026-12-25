@@ -4,6 +4,7 @@ import { attr, rateFigure, stat, statHtml, statsTable } from './html-parts.ts';
 import { escapeText } from './escape.ts';
 import { stagesSection } from './html-stages.ts';
 import { verdictsSection } from './html-decision.ts';
+import { runsSection } from './html-runs.ts';
 import { agreementText, attributionText, fixed, headlineText, modelName } from './wording.ts';
 
 /**
@@ -67,7 +68,7 @@ function sectionsOf(diagnosis: Diagnosis): Section[] {
     { id: 'stages', title: 'Experiments', html: stagesSection(diagnosis) },
     { id: 'verdicts', title: 'Verdicts', html: verdictsSection(diagnosis) },
     { id: 'deciding-steps', title: 'Deciding steps', html: '' },
-    { id: 'runs', title: 'Runs', html: '' },
+    { id: 'runs', title: 'Runs', html: runsSection(diagnosis) },
     { id: 'caveats', title: 'Caveats', html: '' },
     { id: 'detection-limit', title: 'Detection limit', html: '' },
     { id: 'cost', title: 'Cost', html: '' },
@@ -188,6 +189,11 @@ details[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 0
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 0.8rem; margin: 0.5rem 0; }
 .split > div { min-width: 0; }
 .split h4 { margin-top: 0; }
+.run { margin-top: 1.2rem; }
+.timeline { list-style: none; margin: 0.4rem 0; padding: 0; }
+.step h4 { margin: 0.8rem 0 0.2rem; }
+.step > h4:first-child { margin-top: 0.2rem; }
+.step p.legend { margin: 0 0.1rem; }
 footer { margin-top: 2.5rem; padding-top: 0.8rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
 @media (max-width: 48rem) { nav ol { columns: 1; } }
 @media print { body { max-width: none; padding: 0; } nav { display: none; } pre { max-height: none; overflow: visible; } a { color: inherit; } }
