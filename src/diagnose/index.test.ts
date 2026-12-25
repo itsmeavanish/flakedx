@@ -428,12 +428,15 @@ test('a fixed-seed diagnosis of flaky-verifier-a reaches stage 1a and reports th
     runs.map((run) => run.sampleId),
   );
   for (const entry of record) {
-    assert.deepEqual(Object.keys(entry).sort(), ['originalOutcome', 'repeats', 'sampleId', 'unstable']);
+    // The five section-17 fields: the record says how long each Run's
+    // re-checks took, so the Diagnosis's cost can count them.
+    assert.deepEqual(Object.keys(entry).sort(), ['durationMs', 'originalOutcome', 'repeats', 'sampleId', 'unstable']);
     assert.equal(entry['originalOutcome'], outcomes.get(entry['sampleId'] as string));
     const repeats = entry['repeats'] as string[];
     assert.equal(repeats.length, 5);
     for (const repeat of repeats) assert.ok(repeat === 'pass' || repeat === 'fail');
     assert.equal(typeof entry['unstable'], 'boolean');
+    assert.ok(Number.isInteger(entry['durationMs']) && (entry['durationMs'] as number) >= 0, 'a whole number of milliseconds, none negative');
   }
 
   // The finding: the Verifier is flaky, and BOTH directions show — a failing
@@ -680,6 +683,64 @@ test('a budget-stopped --max-stage 1a Diagnosis resumes into stage 1a and never 
   const after = fs.readFileSync(path.join(again.diagnosisDir, 'experiments', 'reverify.json'), 'utf8');
   assert.equal(after, before);
   assert.equal(fs.readdirSync(path.join(again.diagnosisDir, 'samples')).length, 2);
+});
+
+test('a stage 1a record from before the re-checks were timed is not trusted: the stage runs again, and times them', async (t) => {
+  const outDir = makeOutDir(t);
+  const taskDir = seededTaskDir();
+  // The same two steps as the test above: a budget-stopped collection of one
+  // Run, then a resume that draws a failing second Run, so stage 1a runs.
+  const stopped = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 2,
+    maxStage: '1a',
+    maxRequests: 2,
+    services: realTimeServices(7),
+  });
+  assert.equal(stopped.exitCode, 3);
+  const resumed = await runDiagnose({
+    taskDir,
+    resumeDir: stopped.diagnosisDir,
+    maxRequests: 20,
+    services: realTimeServices(5),
+  });
+  assert.equal(resumed.exitCode, 0);
+  assert.equal(resumed.diagnosis.completeness.reachedStage, '1a');
+
+  // An earlier FlakeDx wrote the record: the four fields it knew, and no
+  // duration. Its re-checks cannot be counted, so it is not the result.
+  const recordFile = path.join(resumed.diagnosisDir, 'experiments', 'reverify.json');
+  const untimed = readReverify(resumed.diagnosisDir).map((entry) => ({
+    sampleId: entry['sampleId'],
+    originalOutcome: entry['originalOutcome'],
+    repeats: entry['repeats'],
+    unstable: entry['unstable'],
+  }));
+  fs.writeFileSync(recordFile, JSON.stringify(untimed));
+
+  const lines: string[] = [];
+  const retimed = await runDiagnose({
+    taskDir,
+    resumeDir: resumed.diagnosisDir,
+    services: realTimeServices(4),
+    onProgress: (line) => lines.push(line),
+  });
+  assert.equal(retimed.exitCode, 0);
+  assert.equal(retimed.diagnosis.completeness.reachedStage, '1a');
+  // The stage ran again rather than trusting a record it cannot count...
+  assert.ok(lines.some((line) => line.startsWith('stage 1a: re-verifying')), 'stage 1a ran again');
+  assert.equal(lines.some((line) => line.includes('already covers these Runs')), false);
+  // ...its record now says how long the re-checks took, and it is trusted by
+  // the next resume, like any record whose shape checks out.
+  for (const entry of readReverify(retimed.diagnosisDir)) {
+    assert.ok(Number.isInteger(entry['durationMs']), 'the re-checks are timed');
+  }
+  const onceMore: string[] = [];
+  await runDiagnose({ taskDir, resumeDir: retimed.diagnosisDir, services: realTimeServices(3), onProgress: (line) => onceMore.push(line) });
+  assert.ok(onceMore.some((line) => line.includes('stage 1a: the experiment record on disk already covers these Runs')));
+  // None of this repeated a Run: the two Stage 0 Samples are the same Tapes.
+  assert.equal(fs.readdirSync(path.join(retimed.diagnosisDir, 'samples')).length, 2);
 });
 
 // ---- Stage 1b: the Scripted replay, wired into the orchestrator ----------

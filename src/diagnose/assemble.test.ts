@@ -57,6 +57,9 @@ function runsOf(samples: readonly SampleSummary[]): DiagnosisRun[] {
     .map((sample) => ({ sampleId: sample.sampleId, outcome: sample.outcome ?? 'pass', verdict: null, steps: [] }));
 }
 
+/** What the fixture's five re-checks of a Run took. */
+const RECHECK_MS = 50;
+
 /** Stage 1a's record: every verdict reproduces, except the unstable Runs' (one repeat differs). */
 function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string[] = []): ReverifyEntry[] {
   return runsOf(samples).map((run) => {
@@ -68,6 +71,7 @@ function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string
         isUnstable && index === 0 ? (run.outcome === 'pass' ? 'fail' : 'pass') : run.outcome,
       ),
       unstable: isUnstable,
+      durationMs: RECHECK_MS,
     };
   });
 }
@@ -277,7 +281,7 @@ test('stage 1a ran and nothing is unstable: the finding says so, and the Runs st
 test('Runs whose final workspace could not be restored are a caveat, not a silence', () => {
   const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'pass', null)];
   const reverify = reverifyOf(samples, ['s-b']);
-  reverify[0] = { sampleId: 's-a', originalOutcome: 'pass', repeats: [], unstable: false };
+  reverify[0] = { sampleId: 's-a', originalOutcome: 'pass', repeats: [], unstable: false, durationMs: 0 };
   const diagnosis = assembleDiagnosis({
     diagnosisId: 'd-000000000008',
     task: TASK,

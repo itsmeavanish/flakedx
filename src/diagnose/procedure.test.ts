@@ -84,6 +84,12 @@ function run(sampleId: string, outcome: Outcome, ...steps: DiagnosisStep[]): Dia
 
 const other = (outcome: Outcome): Outcome => (outcome === 'pass' ? 'fail' : 'pass');
 
+/** What the fixture's five re-checks of a Run took; a Run that could not be re-checked took nothing. */
+const RECHECK_MS = 50;
+
+/** What one fixture live repetition of a Probe took. */
+const LIVE_PROBE_MS = 20;
+
 /** Stage 1a's record over these Runs: every verdict reproduces, except the unstable ones' (2 of 5). */
 function reverifyOf(runs: readonly DiagnosisRun[], unstable: readonly string[] = []): ReverifyEntry[] {
   return runs.map((one) => {
@@ -95,6 +101,7 @@ function reverifyOf(runs: readonly DiagnosisRun[], unstable: readonly string[] =
         isUnstable && (index === 1 || index === 3) ? other(one.outcome) : one.outcome,
       ),
       unstable: isUnstable,
+      durationMs: RECHECK_MS,
     };
   });
 }
@@ -162,6 +169,7 @@ interface KeySpec {
 /** Stage 2's record entry for one Request key. */
 function key(spec: KeySpec): ProbeEntry {
   const n = (count: number | undefined): number => count ?? (spec.classification === 'unprobed' ? 2 : 1);
+  const liveCount = spec.classification === 'unprobed' ? 0 : (spec.live ?? 20);
   return {
     requestKey: keyOf(spec.tool, spec.args, spec.pre),
     questionKey: 'q'.repeat(64),
@@ -175,15 +183,13 @@ function key(spec: KeySpec): ProbeEntry {
       stateDigest: POST_OK,
       isError: false,
     })),
-    live:
-      spec.classification === 'unprobed'
-        ? []
-        : Array.from({ length: spec.live ?? 20 }, () => ({
-            text: 'a live answer',
-            stateDigest: POST_OK,
-            isError: false,
-          })),
+    live: Array.from({ length: liveCount }, () => ({
+      text: 'a live answer',
+      stateDigest: POST_OK,
+      isError: false,
+    })),
     classification: spec.classification,
+    durationMs: liveCount * LIVE_PROBE_MS,
   };
 }
 
@@ -1024,7 +1030,10 @@ test('incomplete Diagnoses: the Attribution is given only where the evidence is 
       input: {
         ...inputOf({
           runs: [runs[0]!, runs[1]!],
-          reverify: [{ sampleId: 's-p', originalOutcome: 'pass', repeats: ['pass', 'pass', 'pass', 'pass', 'pass'], unstable: false }, { sampleId: 's-f1', originalOutcome: 'fail', repeats: [], unstable: false }],
+          reverify: [
+            { sampleId: 's-p', originalOutcome: 'pass', repeats: ['pass', 'pass', 'pass', 'pass', 'pass'], unstable: false, durationMs: RECHECK_MS },
+            { sampleId: 's-f1', originalOutcome: 'fail', repeats: [], unstable: false, durationMs: 0 },
+          ],
           probe: {
             entries: [key({ tool: 'oracle', classification: 'unprobed', onFailingPaths: false })],
             problems: [{ requestKey: keyOf('oracle'), reason: 'the pre-state of tool "oracle" could not be reconstructed' }],

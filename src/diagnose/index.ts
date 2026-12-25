@@ -736,6 +736,7 @@ function reverifyRecordJson(entries: readonly ReverifyEntry[]): JsonValue {
     originalOutcome: entry.originalOutcome,
     repeats: [...entry.repeats],
     unstable: entry.unstable,
+    durationMs: entry.durationMs,
   }));
 }
 
@@ -949,6 +950,7 @@ function probeRecordJson(entries: readonly ProbeEntry[]): JsonValue {
       isError: answer.isError,
     })),
     classification: entry.classification,
+    durationMs: entry.durationMs,
   }));
 }
 
@@ -975,22 +977,30 @@ const KEY_CLASSES: ReadonlySet<string> = new Set([
   'unprobed',
 ]);
 
+/** Whether a duration is what the injected clock could have measured: whole milliseconds, none negative. */
+function isDuration(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
 /** The record's shape, checked as strictly as the other stages' records:
- *  exactly the eight section-17 fields per entry, well-formed answers, and a
- *  classification the five classes know. */
+ *  exactly the nine section-17 fields per entry, well-formed answers, a
+ *  classification the five classes know, and a duration the clock could have
+ *  measured. A record from before the durations were written has eight fields
+ *  and is not trusted: its repetitions cannot be counted. */
 function checkedProbeEntries(value: JsonValue): readonly ProbeEntry[] | null {
   if (!Array.isArray(value)) return null;
   const entries: ProbeEntry[] = [];
   for (const item of value) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
     const record = item as Record<string, unknown>;
-    if (Object.keys(record).length !== 8) return null;
+    if (Object.keys(record).length !== 9) return null;
     if (
       !isHex64(record['requestKey']) ||
       !isHex64(record['questionKey']) ||
       typeof record['tool'] !== 'string' ||
       typeof record['onFailingPaths'] !== 'boolean' ||
-      !KEY_CLASSES.has(String(record['classification']))
+      !KEY_CLASSES.has(String(record['classification'])) ||
+      !isDuration(record['durationMs'])
     ) {
       return null;
     }
@@ -1039,6 +1049,7 @@ function checkedProbeEntries(value: JsonValue): readonly ProbeEntry[] | null {
       recorded,
       live,
       classification,
+      durationMs: record['durationMs'],
     });
   }
   return entries;
@@ -1120,21 +1131,24 @@ async function readReverifyRecord(
   return checkedReverifyEntries(value);
 }
 
-/** The record's shape, checked as strictly as the state is: exactly the four
- * fields, outcomes in {pass, fail}, five repeats or none (a Run that could not
- * be re-checked), and `unstable` agreeing with its own data. */
+/** The record's shape, checked as strictly as the state is: exactly the five
+ *  fields, outcomes in {pass, fail}, five repeats or none (a Run that could not
+ *  be re-checked), `unstable` agreeing with its own data, and a duration the
+ *  clock could have measured. A record from before the durations were written
+ *  has four fields and is not trusted: its re-checks cannot be counted. */
 function checkedReverifyEntries(value: JsonValue): readonly ReverifyEntry[] | null {
   if (!Array.isArray(value)) return null;
   const entries: ReverifyEntry[] = [];
   for (const item of value) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
     const record = item as Record<string, unknown>;
-    if (Object.keys(record).length !== 4) return null;
+    if (Object.keys(record).length !== 5) return null;
     if (
       typeof record['sampleId'] !== 'string' ||
       (record['originalOutcome'] !== 'pass' && record['originalOutcome'] !== 'fail') ||
       typeof record['unstable'] !== 'boolean' ||
-      !Array.isArray(record['repeats'])
+      !Array.isArray(record['repeats']) ||
+      !isDuration(record['durationMs'])
     ) {
       return null;
     }
@@ -1152,6 +1166,7 @@ function checkedReverifyEntries(value: JsonValue): readonly ReverifyEntry[] | nu
       originalOutcome: record['originalOutcome'],
       repeats,
       unstable: record['unstable'],
+      durationMs: record['durationMs'],
     });
   }
   return entries;

@@ -81,6 +81,9 @@ function diagnosisOf(spec: {
   });
 }
 
+/** What the fixture's five re-checks of a Run took. */
+const RECHECK_MS = 50;
+
 /** Stage 1a's record over the Samples: every verdict reproduces, except the unstable Runs' (one repeat differs). */
 function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string[] = []) {
   return samples
@@ -95,6 +98,7 @@ function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string
           isUnstable && index === 0 ? (outcome === 'pass' ? ('fail' as const) : ('pass' as const)) : outcome,
         ),
         unstable: isUnstable,
+        durationMs: RECHECK_MS,
       };
     });
 }
@@ -672,6 +676,7 @@ function probeFinding(): NonNullable<Parameters<typeof assembleDiagnosis>[0]['pr
           },
         ],
         classification: 'intermittent',
+        durationMs: 60,
       },
       {
         requestKey: 'd'.repeat(64),
@@ -684,6 +689,7 @@ function probeFinding(): NonNullable<Parameters<typeof assembleDiagnosis>[0]['pr
         ],
         live: [{ text: 'the index has 7 entries', stateDigest: 'e'.repeat(64), isError: false }],
         classification: 'stable',
+        durationMs: 20,
       },
     ],
     problems: [],

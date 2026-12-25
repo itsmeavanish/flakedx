@@ -79,13 +79,14 @@ test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 2 and the fail
   const diagnosis = readJson(path.join(dir, 'diagnosis.json'));
   assert.deepEqual(diagnosis['completeness'], { complete: true, reachedStage: '2', reason: null });
 
-  // The experiment record: exactly the eight section-17 fields, one key.
+  // The experiment record: exactly the nine section-17 fields, one key.
   const record = readProbe(dir);
   assert.equal(record.length, 1);
   const entry = record[0] as Record<string, unknown>;
   assert.deepEqual(Object.keys(entry).sort(), [
     'args',
     'classification',
+    'durationMs',
     'live',
     'onFailingPaths',
     'questionKey',
@@ -99,6 +100,8 @@ test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 2 and the fail
   assert.equal(entry['classification'], 'intermittent');
   assert.match(String(entry['requestKey']), /^[0-9a-f]{64}$/);
   assert.notEqual(entry['requestKey'], entry['questionKey']);
+  // The key says how long its live repetitions took, so the Diagnosis's cost can count them.
+  assert.ok(Number.isInteger(entry['durationMs']) && (entry['durationMs'] as number) > 0);
 
   // The pool: six Run answers plus the two failing Runs' three replays each,
   // runs carrying Steps and replays carrying none.
@@ -280,6 +283,40 @@ test('a stage 2 record is reused on resume, and a lost one re-runs the stage wit
   assert.ok(
     reused.some((line) => line.includes('stage 2: the experiment record on disk already covers these keys')),
   );
+
+  // A record an earlier FlakeDx wrote carries no duration: its repetitions
+  // cannot be counted, so it is not the result. The stage runs again, and
+  // its record then says how long the repetitions took.
+  const recordFile = path.join(dir, 'experiments', 'probe.json');
+  const UNTIMED_FIELDS = [
+    'args',
+    'classification',
+    'live',
+    'onFailingPaths',
+    'questionKey',
+    'recorded',
+    'requestKey',
+    'tool',
+  ];
+  const untimed = (JSON.parse(fs.readFileSync(recordFile, 'utf8')) as Record<string, unknown>[]).map((entry) =>
+    Object.fromEntries(UNTIMED_FIELDS.map((field) => [field, entry[field]])),
+  );
+  assert.deepEqual(Object.keys(untimed[0] ?? {}).length, UNTIMED_FIELDS.length);
+  fs.writeFileSync(recordFile, JSON.stringify(untimed));
+  const retimed: string[] = [];
+  const rerunTimed = await runDiagnose({
+    taskDir,
+    resumeDir: dir,
+    services: realTimeServices(6),
+    onProgress: (line) => retimed.push(line),
+  });
+  assert.equal(rerunTimed.exitCode, 0);
+  assert.ok(retimed.some((line) => line.startsWith('stage 2: probing every recorded question')));
+  assert.equal(retimed.some((line) => line.includes('already covers these keys')), false);
+  const timed = readProbe(dir);
+  assert.equal(timed.length, 1);
+  assert.equal(timed[0]?.['durationMs'] !== undefined, true, 'the repetitions are timed');
+  assert.equal(fs.readdirSync(path.join(dir, 'samples')).length, samplesBefore);
 
   // A crash inside the stage gets the same discard-an-unfinished-experiment
   // rule stage 1b applies: the record and the sandboxes go, the stage re-runs,

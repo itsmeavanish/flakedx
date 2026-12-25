@@ -33,7 +33,9 @@ import { checkedSnapshot } from './snapshot-event.ts';
  * failure that was recorded once is recognised even if none of the live
  * repetitions reproduce it. No Model is consulted anywhere, so the stage costs
  * no requests; the record of it is the caller's experiment file (contracts
- * section 17), not a Tape.
+ * section 17), not a Tape. What the stage does say about its executions is
+ * how long they took, so a cost that covers every Sample can count the live
+ * repetitions beside the Tapes.
  */
 
 /** How many live repetitions a key on a failing path gets (spec section H: twenty). */
@@ -251,6 +253,13 @@ export interface ProbeEntry {
   readonly recorded: readonly RecordedAnswer[];
   readonly live: readonly PooledAnswer[];
   readonly classification: KeyClassification;
+  /**
+   * How long the key's live repetitions took in all, on the injected clock:
+   * each from the restore before it to the snapshot after it. Zero for a key
+   * that was not probed. A repetition leaves no Tape, so this is where its
+   * time lives.
+   */
+  readonly durationMs: number;
 }
 
 /** One Request key with its recorded answers, as the walk alone answers it —
@@ -341,17 +350,21 @@ export async function probeRequests(options: ProbeOptions): Promise<ProbeResult>
     const planned = plan[index]!;
     if (!planned.probed) {
       // A key beyond the cap is unprobed and never reported as stable.
-      entries.push(entryOf(key, [], 'unprobed'));
+      entries.push(entryOf(key, [], 'unprobed', 0));
       continue;
     }
     const blobs = await preStateContents(options.services, key);
     if (blobs === null) {
       problems.push({ requestKey: key.requestKey, reason: unreconstructableReason(key.tool) });
-      entries.push(entryOf(key, [], 'unprobed'));
+      entries.push(entryOf(key, [], 'unprobed', 0));
       continue;
     }
     const live: PooledAnswer[] = [];
+    let durationMs = 0;
     for (let repetition = 1; repetition <= planned.reps; repetition += 1) {
+      // The restore is part of the repetition, so its time is the
+      // repetition's too, measured like a Tape measures a Sample's.
+      const begun = options.services.clock.now();
       live.push(
         await probeOnce({
           task: options.task,
@@ -363,8 +376,9 @@ export async function probeRequests(options: ProbeOptions): Promise<ProbeResult>
           drawSeed: pool.int(2 ** 32),
         }),
       );
+      durationMs += options.services.clock.now() - begun;
     }
-    entries.push(entryOf(key, live, classifyKey(key.answers, live, options.task.manifest.volatileFields)));
+    entries.push(entryOf(key, live, classifyKey(key.answers, live, options.task.manifest.volatileFields), durationMs));
   }
   return { entries, problems };
 }
@@ -621,7 +635,12 @@ async function probeOnce(input: {
 }
 
 /** One key's record entry (contracts section 17). */
-function entryOf(key: CollectedKey, live: readonly PooledAnswer[], classification: KeyClassification): ProbeEntry {
+function entryOf(
+  key: CollectedKey,
+  live: readonly PooledAnswer[],
+  classification: KeyClassification,
+  durationMs: number,
+): ProbeEntry {
   return {
     requestKey: key.requestKey,
     questionKey: key.questionKey,
@@ -631,6 +650,7 @@ function entryOf(key: CollectedKey, live: readonly PooledAnswer[], classificatio
     recorded: key.answers.map(recordedView),
     live: [...live],
     classification,
+    durationMs,
   };
 }
 
