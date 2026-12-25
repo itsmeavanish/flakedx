@@ -548,3 +548,78 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
     'every caveat, each with its reason',
   );
 });
+
+test('model-stochastic-a on the other draws a fixed seed can give: every Run failing is systematic, every Run passing is not flaky, and neither is Environment', async (t) => {
+  // A Task whose Environment never varies has exactly three readings by its
+  // draw: some failing Runs (Model), every Run failing, every Run passing. The
+  // first test pins the first; this one pins the other two, and that neither
+  // is ever read as the Environment's doing.
+
+  // Services seeded 2, k = 2: both Runs drew a wrong answer.
+  const allFail = await runDiagnose({
+    taskDir: controlTaskDir(),
+    outDir: makeOutDir(t),
+    k: 2,
+    scriptedReplays: 3,
+    probeFailingReps: 3,
+    services: realTimeServices(2),
+  });
+  assert.equal(allFail.exitCode, 0);
+  const failed = allFail.diagnosis;
+  assert.deepEqual(failed.completeness, { complete: true, reachedStage: '2', reason: null });
+  assert.deepEqual([failed.stage0.passes, failed.stage0.fails], [0, 2]);
+  assert.deepEqual(failed.runs.map((run) => run.outcome), ['fail', 'fail']);
+  assert.equal(failed.attribution?.value, 'systematic');
+  // Systematic, and not Environment: each Run's verdict is Model, and every
+  // Model verdict still carries its Detection limit and its caveats.
+  assert.deepEqual(
+    failed.attribution?.perRun.map((one) => one.verdict),
+    ['model', 'model'],
+  );
+  assert.deepEqual(failed.attribution?.counts, { 'environment-direct': 0, 'environment-indirect': 0, model: 2 });
+  for (const one of failed.attribution?.perRun ?? []) {
+    assert.deepEqual(one.caveats, []);
+    assertLimit(one.detectionLimit, 3, `Run ${one.sampleId}`);
+  }
+  assert.deepEqual(failed.decidingSteps.map((entry) => [entry.kind, entry.actions]), [
+    ['none', []],
+    ['none', []],
+  ]);
+  assert.deepEqual(failed.caveats, [...METHOD_LIMITS]);
+  const failedReport = fs.readFileSync(path.join(allFail.diagnosisDir, 'report.md'), 'utf8');
+  assert.match(
+    failedReport,
+    /All 2 Runs failed\. Systematic: no failing Run has an Environment verdict, and the unseen pass rate is at most 0\.\d{4} \(95%, one-sided\)\./,
+  );
+  // The Task's Attribution is systematic while each Run's verdict is Model,
+  // and the report says both.
+  assert.match(failedReport, /## Verdicts\n\nAttribution: systematic\.\n/);
+  for (const one of failed.attribution?.perRun ?? []) {
+    assert.ok(failedReport.includes(`- Run ${one.sampleId} — model\n`));
+  }
+
+  // Services seeded 32, k = 6: every Run drew a right answer. Not flaky at k:
+  // Stage 0 alone decides it, and the stages after it do not run.
+  const allPass = await runDiagnose({
+    taskDir: controlTaskDir(),
+    outDir: makeOutDir(t),
+    k: 6,
+    services: realTimeServices(32),
+  });
+  assert.equal(allPass.exitCode, 0);
+  const passed = allPass.diagnosis;
+  assert.deepEqual([passed.stage0.passes, passed.stage0.fails], [6, 0]);
+  assert.deepEqual(passed.completeness, { complete: true, reachedStage: '0', reason: null });
+  assert.equal(passed.attribution?.value, 'not-flaky');
+  assert.deepEqual(passed.attribution?.perRun, []);
+  assert.deepEqual(passed.attribution?.counts, { 'environment-direct': 0, 'environment-indirect': 0, model: 0 });
+  assert.deepEqual(passed.runs.map((run) => run.verdict), [null, null, null, null, null, null]);
+  assert.equal(passed.replays, null);
+  assert.equal(passed.probe, null);
+  assert.deepEqual(passed.decidingSteps, []);
+  assert.deepEqual(passed.caveats, [METHOD_LIMITS[2]]);
+  assert.match(
+    fs.readFileSync(path.join(allPass.diagnosisDir, 'report.md'), 'utf8'),
+    /Not flaky: 0 of 6 Runs failed\. The unseen failure rate is at most 0\.\d{4} \(95%, one-sided\)\./,
+  );
+});
