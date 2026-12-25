@@ -1,47 +1,18 @@
-import { resolveBlobRefs } from '../core/index.ts';
-import { isMaterial, type ProbeEntry, type ProbeProblem, type RecordedAnswer } from '../experiments/index.ts';
+import { ApparatusError, resolveBlobRefs, type JsonValue } from '../core/index.ts';
+import { isMaterial, type ProbeEntry, type RecordedAnswer, type ReverifyEntry } from '../experiments/index.ts';
 import { detectionLimit, failureBound, rate } from '../stats/index.ts';
 import type { TapeReadResult } from '../tape/index.ts';
+import { decideProcedure, type ProbeFinding, type ReplayFindingEntry } from './procedure.ts';
 import type { DerivedState, Stage } from './state.ts';
-import type { Diagnosis, DiagnosisAction, DiagnosisRun, DiagnoseConfig, DiagnosisStep } from './types.ts';
+import type { Diagnosis, DiagnosisRun, DiagnoseConfig, DiagnosisStep, TapeAnswer } from './types.ts';
 
 /**
- * The Stage 0 decision and the Stage 1a, 1b and 2 readings, as a pure function
- * of persisted results (spec section J): everything here is unit-tested without
- * running anything. The Attribution is decided only where the stages that ran
- * can decide it — f = 0 is not-flaky; everything else stays null with the
- * reason in a caveat, and the per-Run verdicts are ticket 12's.
+ * Stage 0's reading (spec section J) and the placing of the procedure's
+ * decision into the Diagnosis (contracts section 18), as pure functions of
+ * persisted results. The decision itself — verdicts, Attribution, Deciding
+ * steps, caveats, Detection limit — is `procedure.ts`'s; what runs is only the
+ * reading of Tapes into the shapes it decides over.
  */
-
-/** What Stage 1a found, or null when it did not run. */
-export interface ReverifyFinding {
-  /** Whether any Run's verdict failed to reproduce. */
-  readonly flakyVerifier: boolean;
-  /** The sample ids of the unstable Runs, in collection order. */
-  readonly unstableRuns: readonly string[];
-  /** How many Runs were actually re-checked, five re-checks each. */
-  readonly rechecked: number;
-}
-
-/** What Stage 1b found, or null when it did not run. */
-export interface ReplaysFinding {
-  /** How many replays each failing Run got. */
-  readonly count: number;
-  /** One entry per failing Run, in collection order. */
-  readonly entries: readonly {
-    readonly parentSampleId: string;
-    readonly passes: number;
-    readonly anyPass: boolean;
-  }[];
-}
-
-/** What Stage 2 found, or null when it did not run. */
-export interface ProbeFinding {
-  /** The record's entries, in first-seen order (contracts section 17). */
-  readonly entries: readonly ProbeEntry[];
-  /** The keys whose pre-state could not be reconstructed, and why. */
-  readonly problems: readonly ProbeProblem[];
-}
 
 /** What assembling a Diagnosis needs, all of it already measured. */
 export interface AssembleInput {
@@ -49,7 +20,7 @@ export interface AssembleInput {
   readonly task: { readonly id: string; readonly title: string; readonly hash: string };
   readonly config: DiagnoseConfig;
   readonly state: DerivedState;
-  /** The valid Runs' Step summaries, in the state's collection order. */
+  /** The valid Runs' Step summaries, covering exactly the state's valid Samples, in collection order. */
   readonly runs: DiagnosisRun[];
   /** Whether the stage the command asked for was reached. */
   readonly complete: boolean;
@@ -57,16 +28,15 @@ export interface AssembleInput {
   readonly stoppedReason: string | null;
   /** The last stage the procedure actually reached. */
   readonly reachedStage: Stage;
-  /** Stage 1a's finding, or null when Stage 1a did not run. */
-  readonly reverify: ReverifyFinding | null;
+  /** Stage 1a's record, or null when Stage 1a did not run. */
+  readonly reverify: readonly ReverifyEntry[] | null;
   /** Stage 1b's finding, or null when Stage 1b did not run. */
-  readonly replays: ReplaysFinding | null;
+  readonly replays: readonly ReplayFindingEntry[] | null;
   /** Stage 2's finding, or null when Stage 2 did not run. */
   readonly probe: ProbeFinding | null;
+  /** The Task's declared volatile fields, for comparing answers (contracts section 15). */
+  readonly volatileFields: readonly string[];
 }
-
-/** The Agent caveat every report carries (ADR-0002). */
-const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a1), not any other agent.";
 
 /** Assembles the Diagnosis (contracts section 18) from what the Tapes said. */
 export function assembleDiagnosis(input: AssembleInput): Diagnosis {
@@ -79,88 +49,28 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
   const voids = state.samples.filter((sample) => sample.void !== null && sample.void !== 'budget').length;
   const n = valid.length;
   const measured = n > 0;
+  if (input.runs.length !== n) {
+    // The procedure decides over the Runs it is given; Stage 0 counts the
+    // Samples. A Diagnosis where the two disagreed would contradict itself.
+    throw new ApparatusError(
+      `the Run summaries cover ${input.runs.length} of the ${n} valid Runs; the procedure cannot decide over fewer`,
+    );
+  }
 
-  const caveats: string[] = [];
-  if (!measured) {
-    caveats.push('No valid Run completed, so no pass rate or bound is computed.');
-  } else if (fails === 0) {
-    // not-flaky: the one Attribution Stage 0 decides on its own.
-  } else if (input.reverify === null) {
-    // Stage 1a did not run: the reading defers to it, naming that it was the
-    // ask, not this version, that stopped here (stage 1a exists as of ticket 09).
-    caveats.push(
-      fails === n
-        ? `All ${n} Runs failed. A systematic failure is only pronounced after stages 1a and above, which this Diagnosis was not asked to run.`
-        : `Flaky: ${fails} of ${n} Runs failed. Attribution is decided by stages 1a and above, which this Diagnosis was not asked to run.`,
-    );
-  } else if (input.probe !== null) {
-    // Stage 2 ran: every experiment stage this version has exists and ran.
-    // What is still missing is the verdict table itself, ticket 12's.
-    caveats.push(
-      fails === n
-        ? `All ${n} Runs failed. The verdict is decided by the procedure after stage 2, which this version does not implement.`
-        : `Flaky: ${fails} of ${n} Runs failed. The verdict is decided by the procedure after stage 2, which this version does not implement.`,
-    );
-  } else if (!input.complete && input.reachedStage === '2') {
-    // Stage 2 began but did not complete: nothing it gathered is a finding.
-    caveats.push(
-      fails === n
-        ? `All ${n} Runs failed. A systematic failure is only pronounced after stage 2, which began but did not complete.`
-        : `Flaky: ${fails} of ${n} Runs failed.`,
-    );
-  } else if (input.replays !== null) {
-    // Stage 1b ran and the ask stopped there (stage 2 exists as of ticket 11):
-    // the reading defers to 2 the way it deferred to 1b before it existed.
-    caveats.push(
-      fails === n
-        ? `All ${n} Runs failed. A systematic failure is only pronounced after stage 2 and above, which this Diagnosis was not asked to run.`
-        : `Flaky: ${fails} of ${n} Runs failed.`,
-    );
-  } else if (!input.complete && input.reachedStage === '1b') {
-    // Stage 1b began but did not complete: nothing it gathered is a finding.
-    caveats.push(
-      fails === n
-        ? `All ${n} Runs failed. A systematic failure is only pronounced after stages 1b and above, which began but did not complete.`
-        : `Flaky: ${fails} of ${n} Runs failed.`,
-    );
-  } else {
-    // Stage 1a ran and the ask stopped there (stage 1b exists as of ticket 10):
-    // the reading defers to 1b the way it deferred to 1a before it existed.
-    caveats.push(
-      fails === n
-        ? `All ${n} Runs failed. A systematic failure is only pronounced after stages 1b and above, which this Diagnosis was not asked to run.`
-        : `Flaky: ${fails} of ${n} Runs failed.`,
-    );
-  }
-  if (input.reverify !== null) {
-    const skipped = n - input.reverify.rechecked;
-    if (skipped > 0) {
-      caveats.push(
-        `${skipped} of ${n} Runs could not be re-checked: their final workspace could not be restored ` +
-          'from what the Verifier left behind.',
-      );
-    }
-  }
-  if (input.probe !== null) {
-    const unprobed = input.probe.entries.filter((entry) => entry.classification === 'unprobed').length;
-    if (unprobed > 0) {
-      caveats.push(
-        `${unprobed} of ${input.probe.entries.length} Request keys were not probed: at most ` +
-          `${input.config.probeOtherKeys} keys off the failing paths are taken, and a key whose pre-state ` +
-          'survives nowhere is skipped. An unprobed key is never reported as stable.',
-      );
-    }
-    for (const problem of input.probe.problems) {
-      const tool = input.probe.entries.find((entry) => entry.requestKey === problem.requestKey)?.tool ?? 'a tool';
-      caveats.push(
-        `The recorded question to "${tool}" could not be probed: ${problem.reason}.`,
-      );
-    }
-  }
-  if (!input.complete) {
-    caveats.push(stoppedCaveat(input.stoppedReason));
-  }
-  caveats.push(AGENT_CAVEAT);
+  const procedure = decideProcedure({
+    runs: input.runs,
+    reverify: input.reverify,
+    replays: input.replays,
+    probe: input.probe,
+    config: input.config,
+    completeness: {
+      complete: input.complete,
+      reachedStage: input.reachedStage,
+      reason: input.complete ? null : (input.stoppedReason ?? 'stopped'),
+    },
+    volatileFields: input.volatileFields,
+  });
+  const verdictOf = new Map(procedure.attribution?.perRun.map((one) => [one.sampleId, one.verdict] as const));
 
   return {
     schemaVersion: 1,
@@ -184,33 +94,26 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
       input.reverify === null
         ? { flakyVerifier: false, unstableRuns: [] }
         : {
-            flakyVerifier: input.reverify.flakyVerifier,
-            unstableRuns: [...input.reverify.unstableRuns],
+            flakyVerifier: input.reverify.some((entry) => entry.unstable),
+            unstableRuns: input.reverify.filter((entry) => entry.unstable).map((entry) => entry.sampleId),
           },
     replays:
       input.replays === null
         ? null
         : {
-            count: input.replays.count,
-            entries: input.replays.entries.map((entry) => ({
+            count: input.config.scriptedReplays,
+            entries: input.replays.map((entry) => ({
               parentSampleId: entry.parentSampleId,
-              passes: entry.passes,
+              passes: entry.samples.filter((sample) => sample.outcome === 'pass').length,
               anyPass: entry.anyPass,
             })),
           },
     probe: probeSummary(input),
-    runs: input.runs,
-    attribution:
-      measured && fails === 0
-        ? {
-            value: 'not-flaky',
-            perRun: [],
-            counts: { 'environment-direct': 0, 'environment-indirect': 0, model: 0 },
-          }
-        : null,
-    decidingSteps: [],
-    caveats,
-    detectionLimit: measured ? { trials: n, ...detectionLimit(n) } : null,
+    runs: input.runs.map((run) => ({ ...run, verdict: verdictOf.get(run.sampleId) ?? null })),
+    attribution: procedure.attribution,
+    decidingSteps: [...procedure.decidingSteps],
+    caveats: [...procedure.caveats],
+    detectionLimit: procedure.detectionLimit,
     cost: {
       requests: state.spent.requests,
       tokens: state.spent.tokens,
@@ -218,19 +121,6 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
     },
     tapes: state.samples.map((sample) => sample.sampleId),
   };
-}
-
-function stoppedCaveat(reason: string | null): string {
-  if (reason === 'budget') {
-    return 'Incomplete: the request budget ran out before Stage 0 could finish.';
-  }
-  if (reason === 'daily-limit') {
-    return 'Incomplete: the provider daily allowance ran out before Stage 0 could finish.';
-  }
-  if (reason === 'three consecutive Voids') {
-    return 'Incomplete: three consecutive Voids aborted the collection.';
-  }
-  return `Incomplete: ${reason ?? 'stopped'}.`;
 }
 
 /**
@@ -300,21 +190,8 @@ function distinctAnswers(
 export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> {
   const started = read.events[0]?.data as { sampleId?: unknown } | undefined;
   const finished = read.events[read.events.length - 1]?.data as { outcome?: unknown } | undefined;
-  const occurrences = new Map<string, number>();
-  const steps: DiagnosisStep[] = [];
+  const steps = new Map<number, DiagnosisStep>();
   for (const derived of read.steps) {
-    const actions: DiagnosisAction[] = [];
-    for (const action of derived.actions) {
-      const data = action.data as { name?: unknown; args?: unknown };
-      const name = typeof data.name === 'string' ? data.name : '?';
-      const occurrence = (occurrences.get(name) ?? 0) + 1;
-      occurrences.set(name, occurrence);
-      actions.push({
-        name,
-        args: (await resolveBlobRefs(data.args, (hash) => read.readBlob(hash))) as DiagnosisAction['args'],
-        occurrence,
-      });
-    }
     const observations: string[] = [];
     let isError = false;
     for (const observation of derived.observations) {
@@ -322,12 +199,73 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
       observations.push(String(await resolveBlobRefs(data.content, (hash) => read.readBlob(hash))));
       if (data.isError === true) isError = true;
     }
-    steps.push({ step: derived.step, actions, observations, isError });
+    steps.set(derived.step, { step: derived.step, actions: [], observations, isError });
+  }
+  const occurrences = new Map<string, number>();
+  for (const { step, answer } of await answeredActions(read)) {
+    const occurrence = (occurrences.get(answer.name) ?? 0) + 1;
+    occurrences.set(answer.name, occurrence);
+    const summary = step === null ? undefined : steps.get(step);
+    summary?.actions.push({ ...answer, occurrence });
   }
   return {
     sampleId: typeof started?.sampleId === 'string' ? started.sampleId : '?',
     outcome: finished?.outcome === 'fail' ? 'fail' : 'pass',
     verdict: null,
-    steps,
+    steps: [...steps.values()],
   };
+}
+
+/**
+ * Every Action a Tape holds with the answer it got, in tape order, each with
+ * the Step it sat in: the Observation that answered it, and for an opaque
+ * call the workspace digests of the snapshots taken around it (contracts
+ * section 14). A workspace tool takes no snapshots, so its digests are null.
+ * An error Observation on no Action — a malformed decision's — belongs to no
+ * answer here. A replay's Tape is read the same way; its Step is null.
+ */
+export async function answeredActions(
+  read: TapeReadResult,
+): Promise<{ readonly step: number | null; readonly answer: TapeAnswer }[]> {
+  const out: { step: number | null; answer: TapeAnswer }[] = [];
+  let pending: { toolCallId: string; name: string; args: unknown; step: number | null; digests: string[] } | null =
+    null;
+  for (const event of read.events) {
+    if (event.kind === 'action') {
+      const data = event.data as { toolCallId?: unknown; name?: unknown; args?: unknown };
+      if (typeof data.toolCallId !== 'string' || typeof data.name !== 'string') {
+        throw new ApparatusError(`event ${event.seq} of the Tape records an Action without a tool call id or a name`);
+      }
+      pending = { toolCallId: data.toolCallId, name: data.name, args: data.args, step: event.step, digests: [] };
+      continue;
+    }
+    if (pending === null) continue;
+    if (event.kind === 'snapshot') {
+      const digest = (event.data as { digest?: unknown }).digest;
+      if (typeof digest === 'string') pending.digests.push(digest);
+      continue;
+    }
+    if (event.kind !== 'observation') continue;
+    const data = event.data as { toolCallId?: unknown; content?: unknown; isError?: unknown };
+    if (data.toolCallId !== pending.toolCallId) {
+      throw new ApparatusError(
+        `the Tape answers tool call ${String(data.toolCallId)} while tool call ${pending.toolCallId} is still open`,
+      );
+    }
+    const args = await resolveBlobRefs(pending.args, read.readBlob);
+    const text = await resolveBlobRefs(data.content, read.readBlob);
+    out.push({
+      step: pending.step,
+      answer: {
+        name: pending.name,
+        args: args as JsonValue,
+        text: String(text),
+        isError: data.isError === true,
+        preStateDigest: pending.digests[0] ?? null,
+        postStateDigest: pending.digests[1] ?? null,
+      },
+    });
+    pending = null;
+  }
+  return out;
 }
