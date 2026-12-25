@@ -13,9 +13,9 @@ function response(decision: Decision, raw: unknown = null): ModelResponse {
   return { decision, raw, usage: { inputTokens: 10, outputTokens: 5 }, stopReason: 'tool_calls' };
 }
 
-test('the Agent profile a1 is a versioned constant with a pinned system prompt and sampling', () => {
-  assert.equal(AGENT_PROFILE_VERSION, 'a1');
-  assert.equal(AGENT_PROFILE.version, 'a1');
+test('the Agent profile a2 is a versioned constant with a pinned system prompt and sampling', () => {
+  assert.equal(AGENT_PROFILE_VERSION, 'a2');
+  assert.equal(AGENT_PROFILE.version, 'a2');
   assert.equal(
     AGENT_PROFILE.systemPrompt,
     'You are completing a task in a workspace. Use the tools provided. ' +
