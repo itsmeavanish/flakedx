@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { rate } from '../stats/index.ts';
 import type { JsonValue } from '../core/index.ts';
 import type {
@@ -1230,4 +1231,47 @@ test('whatever a Model or a tool printed, the page is still only the page: every
   for (const { pattern, why } of deliberatelyNotVerbatim) {
     assert.ok(strings.some((made) => pattern.test(made.split('</details>')[0]!)), `${pattern} matched a string: ${why}`);
   }
+});
+
+// ---- the committed live evidence ---------------------------------------------
+
+test('the committed live Diagnosis renders: its headline, every verdict beside its basis, and it says its Steps kept no Model message', () => {
+  // A real Model's Diagnosis (gpt-oss-20b on Groq, 2026-12-25), committed as
+  // recorded. It was written before each Step kept the Model's message.
+  const directory = new URL('../../docs/evidence/live-2026-12-25-flaky-verifier-a/', import.meta.url);
+  const diagnosis = JSON.parse(readFileSync(new URL('diagnosis.json', directory), 'utf8')) as Diagnosis;
+  const html = diagnosisToHtml(diagnosis);
+  const text = textOf(html);
+  const markdown = readFileSync(new URL('report.md', directory), 'utf8');
+
+  // The headline, the very sentence the Markdown report committed beside it says.
+  const headline = 'Flaky: 3 of 8 Runs failed. The Verifier is flaky: 6 of 8 verdicts did not reproduce. Attribution: Environment (direct) — 3 of 3 failing Runs.';
+  assert.ok(text.includes(headline), 'the headline is on the page');
+  assert.ok(markdown.includes(headline), 'and it is what the committed Markdown says');
+
+  // Every verdict beside its basis: in the Verdicts, and on the Run's own timeline.
+  assert.ok(diagnosis.attribution !== null);
+  assert.deepEqual(
+    rowsOf(sectionOf(html, 'verdicts')).map((row) => row.split('\n').slice(0, 2).join(' — ')),
+    diagnosis.attribution.perRun.map((one) => `${one.sampleId} — ${one.verdict}`),
+  );
+  for (const one of diagnosis.attribution.perRun) {
+    for (const basis of one.basis) assert.ok(text.includes(basis), basis);
+    const run = diagnosis.runs.find((entry) => entry.sampleId === one.sampleId);
+    assert.ok(run !== undefined);
+    assert.ok(
+      sectionOf(html, 'runs').includes(`— <span class="${run.outcome}">${run.outcome}</span>, verdict: ${one.verdict}</h3>`),
+      `Run ${one.sampleId}'s timeline header names its verdict`,
+    );
+  }
+
+  // The Verifier was the difference, for every failing Run, and the Runs agree.
+  assert.equal(text.split('verifier: no Step. The workspace was not the difference; the Verifier was: its verdict did not reproduce.').length - 1, 3);
+  assert.match(text, /The failing Runs agree: none has a Deciding step\./);
+
+  // The cost as the Markdown recorded it, and the page is still only the page.
+  assert.match(text, /requests\n16\ntokens\n4501\nduration\n91\.3 s across all Samples/);
+  const steps = diagnosis.runs.reduce((sum, run) => sum + run.steps.length, 0);
+  assert.equal(html.split('This Diagnosis was written before each Step kept the Model').length - 1, steps, 'each Step says its message was not kept');
+  tagsOf(html);
 });
