@@ -6,6 +6,8 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createRng, createVirtualTime, type JsonValue, type Services } from '../core/index.ts';
+import { requestKey } from '../experiments/index.ts';
+import { readTape } from '../tape/index.ts';
 import { decidingStepsSummary, runDiagnose, type Diagnosis } from './index.ts';
 
 type T = import('node:test').TestContext;
@@ -803,4 +805,427 @@ test('model-stochastic-a on the other draws a fixed seed can give: every Run fai
   const passedReport = fs.readFileSync(path.join(allPass.diagnosisDir, 'report.md'), 'utf8');
   assertReportPresents(passed, passedReport);
   assert.match(passedReport, /Not flaky: 0 of 6 Runs failed\. The unseen failure rate is at most 0\.\d{4} \(95%, one-sided\)\./);
+});
+
+// ---- the Volatile steering Task: a steered path, proven end to end ------------
+
+/** What the registry of volatile-steering-a answers when its primary answers. */
+const CURRENT = '{"registry":"packages.internal","package":"acme-runtime","recommended":"4.21.0"}';
+
+/** What a stale replica answers: the previous release, and nothing that says so. */
+const STALE = '{"registry":"packages.internal","package":"acme-runtime","recommended":"4.19.2"}';
+
+/** One entry of the Stage 2 experiment record (contracts section 17), as the tests read it. */
+interface ProbeRecord {
+  readonly requestKey: string;
+  readonly tool: string;
+  readonly args: JsonValue;
+  readonly onFailingPaths: boolean;
+  readonly recorded: readonly { readonly sampleId: string; readonly step: number | null; readonly text: string; readonly stateDigest: string; readonly isError: boolean }[];
+  readonly live: readonly { readonly text: string; readonly stateDigest: string; readonly isError: boolean }[];
+  readonly classification: string;
+}
+
+/** The Request key of the registry's question as every Run asks it: no arguments, asked in the state `preState`. */
+function registryKey(preState: string): string {
+  return requestKey('lookup_runtime', {}, preState);
+}
+
+test('volatile-steering-a, a fixed seed: Environment (indirect), with the registry’s call as the steered Deciding step and both splits beside it', async (t) => {
+  forbidSockets(t);
+  const taskDir = seededTaskDir('volatile-steering-a');
+  const services = realTimeServices(1);
+  const outDir = makeOutDir(t);
+  // Services seeded 1, k = 6: the pinned draw is pass, pass, pass, fail, pass,
+  // fail. The registry's own draw decides each Run: three draw seeds in ten
+  // reach a stale replica. The replay and Probe counts are shrunk the way the
+  // spec lets a test do; the defaults themselves run through the CLI.
+  const outcome = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 6,
+    scriptedReplays: 3,
+    probeFailingReps: 3,
+    services,
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const diagnosis = outcome.diagnosis;
+  const dir = outcome.diagnosisDir;
+  assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '2', reason: null });
+  assert.deepEqual(
+    [diagnosis.stage0.k, diagnosis.stage0.passes, diagnosis.stage0.fails, diagnosis.stage0.voids],
+    [6, 4, 2, 0],
+  );
+
+  // What each Run did: asked the registry first, before anything touched the
+  // workspace; pinned the version it was told; answered. The Model is the same
+  // in every Run and faithful every time: what it wrote is exactly what it was
+  // told. Nothing errored anywhere.
+  const runs = diagnosis.runs;
+  assert.deepEqual(
+    runs.map((run) => run.outcome),
+    ['pass', 'pass', 'pass', 'fail', 'pass', 'fail'],
+  );
+  const failing = runs.filter((run) => run.outcome === 'fail');
+  const passing = runs.filter((run) => run.outcome === 'pass');
+  const told = (run: (typeof runs)[number]): string | undefined => run.steps[0]?.actions[0]?.text;
+  const pinned = (run: (typeof runs)[number]): string | undefined =>
+    stringArg(run.steps[1]?.actions[0]?.args ?? null, 'content');
+  for (const run of runs) {
+    assert.deepEqual(
+      run.steps.map((step) => step.actions.map((action) => action.name)),
+      [['lookup_runtime'], ['write_file'], []],
+      `Run ${run.sampleId}: ask, pin, answer`,
+    );
+    assert.equal(run.steps[0]?.actions[0]?.occurrence, 1);
+    assert.equal(run.steps[0]?.actions[0]?.isError, false);
+    assert.equal(pinned(run), (JSON.parse(told(run) ?? 'null') as { recommended: string }).recommended);
+  }
+  assert.deepEqual(failing.map(told), [STALE, STALE]);
+  assert.deepEqual(failing.map(pinned), ['4.19.2', '4.19.2']);
+  assert.deepEqual(passing.map(told), [CURRENT, CURRENT, CURRENT, CURRENT]);
+  assert.deepEqual(passing.map(pinned), ['4.21.0', '4.21.0', '4.21.0', '4.21.0']);
+  assert.equal(runs.some((run) => run.steps.some((step) => step.isError)), false);
+
+  // The volatile call happened before any Action changed the workspace, so all
+  // six Runs asked it in the same state: one Request key for every Run,
+  // passing and failing alike. The call reads; it left the state as it found it.
+  const lookups = runs.map((run) => run.steps[0]!.actions[0]!);
+  const preState = lookups[0]!.preStateDigest;
+  assert.ok(preState !== null && preState !== undefined, 'an opaque call carries its pre-state');
+  assert.deepEqual(new Set(lookups.map((action) => action.preStateDigest)), new Set([preState]));
+  assert.deepEqual(new Set(lookups.map((action) => action.postStateDigest)), new Set([preState]));
+  const key = registryKey(preState);
+
+  // Stage 1a: the Verifier is deterministic. No verdict moved in five re-checks
+  // on any of the six final workspaces.
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  const reverify = readJsonFile(path.join(dir, 'experiments', 'reverify.json')) as {
+    originalOutcome: string;
+    repeats: string[];
+  }[];
+  assert.equal(reverify.length, 6);
+  for (const entry of reverify) {
+    assert.deepEqual(entry.repeats, Array.from({ length: 5 }, () => entry.originalOutcome));
+  }
+
+  // Stage 1b: a failing Run's Actions fail on their own, every time. This is
+  // what tells the Volatile class from the Intermittent one, whose failing
+  // Actions do pass when re-issued. Each replay re-issued the Run's two
+  // Actions, and the second carries the stale pin the Model had already
+  // written: no Model is consulted in a replay, so an answer arriving late
+  // cannot undo it.
+  assert.ok(diagnosis.replays !== null);
+  assert.equal(diagnosis.replays.count, 3);
+  assert.deepEqual(
+    diagnosis.replays.entries.map((entry) => [entry.parentSampleId, entry.passes, entry.anyPass]),
+    failing.map((run) => [run.sampleId, 0, false]),
+  );
+  for (const run of failing) {
+    for (const replay of [1, 2, 3]) {
+      const read = await readTape(path.join(dir, 'experiments', 'replays', run.sampleId, String(replay)), services);
+      assert.equal(read.ok, true, `the Tape of replay ${replay} of Run ${run.sampleId} verifies`);
+      const actions = read.events
+        .filter((event) => event.kind === 'action')
+        .map((event) => event.data as { name: string; args: JsonValue });
+      assert.deepEqual(
+        actions.map((action) => action.name),
+        ['lookup_runtime', 'write_file'],
+        `replay ${replay} of Run ${run.sampleId}: the Run's two Actions, in order`,
+      );
+      assert.deepEqual(actions[0]?.args, {});
+      assert.deepEqual(actions[1]?.args, { content: '4.19.2', path: 'runtime.txt' });
+    }
+  }
+
+  // Stage 2: one Request key, and it is semantic. The pool is every Run's
+  // answer, the six replays' and three live ones, and each is one of the two:
+  // the replica answers, it does not fail, and no answer touches the state.
+  const [entry] = readJsonFile(path.join(dir, 'experiments', 'probe.json')) as ProbeRecord[];
+  assert.equal(entry.tool, 'lookup_runtime');
+  assert.deepEqual(entry.args, {});
+  assert.equal(entry.requestKey, key);
+  assert.equal(entry.onFailingPaths, true);
+  assert.equal(entry.classification, 'semantic');
+  assert.equal(entry.recorded.length, 12);
+  assert.equal(entry.recorded.filter((one) => one.step === 1).length, 6);
+  assert.equal(entry.recorded.filter((one) => one.step === null).length, 6);
+  assert.equal(entry.live.length, 3);
+  const pooled = [...entry.recorded, ...entry.live];
+  assert.deepEqual(new Set(pooled.map((one) => one.text)), new Set([CURRENT, STALE]));
+  assert.equal(pooled.every((one) => !one.isError && one.stateDigest === preState), true);
+  // In walk order: the six Runs, then the three replays of each failing Run.
+  // The registry answered half the replays from its primary, and every one of
+  // them failed all the same.
+  const side = (text: string): string => (text === CURRENT ? 'current' : 'stale');
+  assert.deepEqual(entry.recorded.map((one) => side(one.text)), [
+    'current', 'current', 'current', 'stale', 'current', 'stale',
+    'stale', 'current', 'stale',
+    'current', 'current', 'current',
+  ]);
+  assert.ok(diagnosis.probe !== null);
+  assert.deepEqual(diagnosis.probe.keys, 1);
+  assert.deepEqual(diagnosis.probe.byClass, { stable: 0, cosmetic: 0, semantic: 1, intermittent: 0, unprobed: 0 });
+  assert.deepEqual(diagnosis.probe.materialOnFailingPaths, [key]);
+  assert.deepEqual(diagnosis.probe.material, [
+    {
+      requestKey: key,
+      tool: 'lookup_runtime',
+      classification: 'semantic',
+      // The pooled answers that differ, each once: the current one first,
+      // because the first Run reached the primary.
+      answers: [
+        { text: CURRENT, stateDigest: preState, isError: false, origin: 'recorded' },
+        { text: STALE, stateDigest: preState, isError: false, origin: 'recorded' },
+      ],
+    },
+  ]);
+  assertLimit(diagnosis.probe.detectionLimit, 3, 'the Probe');
+
+  // The verdict table for each failing Run, row by row: the Verifier's verdict
+  // reproduced and no replay passed, so not Environment (direct); a material
+  // key on the path steered, so Environment (indirect).
+  assert.equal(diagnosis.attribution?.value, 'environment-indirect');
+  assert.deepEqual(diagnosis.attribution?.counts, { 'environment-direct': 0, 'environment-indirect': 2, model: 0 });
+  assert.deepEqual(
+    diagnosis.attribution?.perRun.map((one) => one.sampleId),
+    failing.map((run) => run.sampleId),
+  );
+  for (const one of diagnosis.attribution?.perRun ?? []) {
+    assert.equal(one.verdict, 'environment-indirect');
+    assert.deepEqual(one.basis, [
+      'verifier verdict reproduced (0 of 5 repeats differed)',
+      '0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)',
+      'material key lookup_runtime (call 1) at Step 1 steered: answer split and reaction split',
+    ]);
+    // Only a Model verdict carries a Detection limit and caveats; this is none.
+    assert.equal(one.detectionLimit, null);
+    assert.equal(one.trials, null);
+    assert.deepEqual(one.caveats, []);
+  }
+  for (const run of runs) {
+    assert.equal(run.verdict, run.outcome === 'fail' ? 'environment-indirect' : null, `Run ${run.sampleId}`);
+  }
+
+  // The Deciding step of each failing Run is the earliest steered Step: the
+  // registry's call, by tool name and occurrence. Its evidence is the Answer
+  // split (the failing Run's answer, and every passing Run's materially
+  // different answer to the same Request key) and the Reaction split (what the
+  // failing Run did next, and what each of those passing Runs did next).
+  const stalePin = { tool: 'write_file', args: { path: 'runtime.txt', content: '4.19.2' } };
+  const currentPin = { tool: 'write_file', args: { path: 'runtime.txt', content: '4.21.0' } };
+  const view = (text: string) => ({ text, isError: false, stateDigest: preState });
+  assert.deepEqual(
+    diagnosis.decidingSteps,
+    failing.map((run) => ({
+      sampleId: run.sampleId,
+      kind: 'steered',
+      actions: [{ tool: 'lookup_runtime', occurrence: 1 }],
+      evidence: {
+        kind: 'steered',
+        step: 1,
+        requestKey: key,
+        classification: 'semantic',
+        tool: 'lookup_runtime',
+        occurrence: 1,
+        failingAnswer: view(STALE),
+        answerSplit: passing.map((pass) => ({ sampleId: pass.sampleId, answer: view(CURRENT) })),
+        failingNextAction: stalePin,
+        passingNextActions: passing.map((pass) => ({ sampleId: pass.sampleId, nextAction: currentPin })),
+      },
+    })),
+  );
+
+  // The method's limits are said beside Model verdicts, and there is none. The
+  // Agent caveat every report carries is the only one, and the Diagnosis's
+  // Detection limit is Stage 0's own.
+  assert.deepEqual(diagnosis.caveats, [AGENT_CAVEAT]);
+  assertLimit(diagnosis.detectionLimit, 6, 'the Diagnosis');
+  // The whole cost is Stage 0's: six Runs of three Model calls each, and not
+  // one request more for the re-checks, the replays or the Probe.
+  assert.deepEqual([diagnosis.cost.requests, diagnosis.cost.tokens], [18, 270]);
+
+  // Which is what the manifest declares. The Diagnosis on disk has the shape
+  // of contracts section 18.
+  assertMatchesManifest(diagnosis, taskDir);
+  assertSection18Shape(dir);
+
+  // The report makes the path visible end to end.
+  const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assertReportPresents(diagnosis, markdown);
+  assert.match(markdown, /Flaky: 2 of 6 Runs failed\. Attribution: Environment \(indirect\) — 2 of 2 failing Runs\./);
+  assert.match(markdown, /## Verdicts\n\nAttribution: Environment \(indirect\) — 2 of 2 failing Runs\.\n/);
+  assert.equal(markdown.includes('A Model verdict names what varies'), false, 'no verdict here is a Model one');
+  for (const one of diagnosis.attribution?.perRun ?? []) {
+    assert.ok(markdown.includes(`- Run ${one.sampleId} — environment-indirect\n`));
+    assert.ok(markdown.includes('  - basis: material key lookup_runtime (call 1) at Step 1 steered: answer split and reaction split\n'));
+  }
+  for (const run of failing) {
+    assert.ok(
+      markdown.includes(
+        `- Run ${run.sampleId}: 0 of 3 replays passed — the Actions fail on their own; ` +
+          'the replay pass rate is at most 0.6316 (95%, one-sided).\n',
+      ),
+    );
+  }
+  assert.match(markdown, /Of 1 Request key\(s\): 0 stable, 0 cosmetic, 1 semantic, 0 intermittent, 0 unprobed\./);
+  assert.ok(
+    markdown.includes(
+      `- \`lookup_runtime\` — semantic. The pooled answers that differ:\n` +
+        `  - a recorded answer (state ${preState.slice(0, 8)}):\n\`\`\`text\n${CURRENT}\n\`\`\`\n` +
+        `  - a recorded answer (state ${preState.slice(0, 8)}):\n\`\`\`text\n${STALE}\n\`\`\`\n`,
+    ),
+    'Stage 2 shows the two answers to the one question',
+  );
+
+  // Both splits sit beside the steered Step, each named, the failing Run's
+  // side first: the Answer split is the stale answer against the current one,
+  // and the Reaction split is the stale pin against the current one.
+  const fencedAnswer = (text: string): string => `\`\`\`text\n${text}\n\`\`\``;
+  const fencedPin = (version: string): string =>
+    `\`\`\`json\n{\n  "content": "${version}",\n  "path": "runtime.txt"\n}\n\`\`\``;
+  for (const run of failing) {
+    // Both halves list the failing Run's side first, then every passing Run's.
+    const expected = [
+      `- Run ${run.sampleId} — steered: Step 1 — lookup_runtime (call 1). An Answer split and a Reaction split both sit here.`,
+      "  Answer split — the failing Run's answer:",
+      fencedAnswer(STALE),
+      ...passing.flatMap((pass) => [
+        `  Answer split — a passing Run's answer to the same Request key (${pass.sampleId}):`,
+        fencedAnswer(CURRENT),
+      ]),
+      '  Reaction split — what the failing Run did next: `write_file`, args:',
+      fencedPin('4.19.2'),
+      ...passing.flatMap((pass) => [
+        `  Reaction split — what passing Run ${pass.sampleId} did next: \`write_file\`, args:`,
+        fencedPin('4.21.0'),
+      ]),
+    ].join('\n');
+    assert.ok(markdown.includes(`${expected}\n`), `Run ${run.sampleId}: both splits beside its steered Step`);
+  }
+  // Every passing Run stands as the comparison, in each split; the stale
+  // answer is only ever the failing Run's.
+  const failingSides = markdown.split("  Answer split — the failing Run's answer:\n").slice(1);
+  assert.equal(failingSides.length, failing.length);
+  for (const rest of failingSides) assert.ok(rest.startsWith(`${fencedAnswer(STALE)}\n`));
+  const passingSides = markdown.split("  Answer split — a passing Run's answer to the same Request key (").slice(1);
+  assert.equal(passingSides.length, failing.length * passing.length);
+  for (const rest of passingSides) assert.match(rest, /^s-[0-9a-f]{12}\):\n```text\n\{"registry":"packages\.internal","package":"acme-runtime","recommended":"4\.21\.0"\}\n```\n/);
+  assert.equal(
+    [...markdown.matchAll(/  Reaction split — what the failing Run did next: `write_file`, args:\n```json\n\{\n  "content": "4\.19\.2"/g)].length,
+    failing.length,
+  );
+  assert.equal(
+    [...markdown.matchAll(/  Reaction split — what passing Run s-[0-9a-f]{12} did next: `write_file`, args:\n```json\n\{\n  "content": "4\.21\.0"/g)].length,
+    failing.length * passing.length,
+  );
+  assert.match(markdown, /The failing Runs agree on the Deciding step: lookup_runtime \(call 1\)\./);
+  assert.ok(markdown.includes(`## Caveats\n\n- ${AGENT_CAVEAT}\n`));
+});
+
+test('volatile-steering-a on the other draws a fixed seed can give: every Run passing is not flaky, and every Run answered by the stale replica is systematic, since steering is a comparison against a passing Run', async (t) => {
+  // The Task's registry is volatile on every draw. What a Diagnosis can show
+  // depends on whether a passing Run exists to compare a failing one with.
+  forbidSockets(t);
+  const taskDir = seededTaskDir('volatile-steering-a');
+
+  // Services seeded 4, k = 6: all six Runs reached the registry's primary. Not
+  // flaky at k: Stage 0 alone decides it, and the stages after it do not run.
+  const allPass = await runDiagnose({ taskDir, outDir: makeOutDir(t), k: 6, services: realTimeServices(4) });
+  assert.equal(allPass.exitCode, 0);
+  const passed = allPass.diagnosis;
+  assert.deepEqual([passed.stage0.passes, passed.stage0.fails], [6, 0]);
+  assert.deepEqual(passed.completeness, { complete: true, reachedStage: '0', reason: null });
+  assert.equal(passed.attribution?.value, 'not-flaky');
+  assert.deepEqual(passed.attribution?.perRun, []);
+  assert.deepEqual(passed.attribution?.counts, { 'environment-direct': 0, 'environment-indirect': 0, model: 0 });
+  assert.deepEqual(passed.decidingSteps, []);
+  assert.deepEqual(passed.caveats, [AGENT_CAVEAT]);
+  assertSection18Shape(allPass.diagnosisDir);
+  const passedReport = fs.readFileSync(path.join(allPass.diagnosisDir, 'report.md'), 'utf8');
+  assertReportPresents(passed, passedReport);
+  assert.match(passedReport, /Not flaky: 0 of 6 Runs failed\. The unseen failure rate is at most 0\.\d{4} \(95%, one-sided\)\./);
+
+  // Services seeded 2, k = 2: both Runs were answered by the stale replica, so
+  // both pinned the stale release and failed.
+  const services = realTimeServices(2);
+  const allFail = await runDiagnose({
+    taskDir,
+    outDir: makeOutDir(t),
+    k: 2,
+    scriptedReplays: 3,
+    probeFailingReps: 3,
+    services,
+  });
+  assert.equal(allFail.exitCode, 0);
+  const failed = allFail.diagnosis;
+  assert.deepEqual(failed.completeness, { complete: true, reachedStage: '2', reason: null });
+  const failing = failed.runs;
+  assert.deepEqual(failing.map((run) => run.outcome), ['fail', 'fail']);
+  for (const run of failing) {
+    assert.equal(run.steps[0]?.actions[0]?.text, STALE);
+    assert.equal(stringArg(run.steps[1]?.actions[0]?.args ?? null, 'content'), '4.19.2');
+  }
+  // The Environment did misbehave and FlakeDx saw that much: the one Request
+  // key is semantic, its pool holds both answers, and two of the six replays
+  // were answered by the primary.
+  const [entry] = readJsonFile(path.join(allFail.diagnosisDir, 'experiments', 'probe.json')) as ProbeRecord[];
+  assert.equal(entry.classification, 'semantic');
+  assert.deepEqual(new Set([...entry.recorded, ...entry.live].map((one) => one.text)), new Set([CURRENT, STALE]));
+  assert.equal(entry.recorded.filter((one) => one.step === null && one.text === CURRENT).length, 2);
+  assert.ok(failed.probe !== null);
+  assert.deepEqual(failed.probe.byClass, { stable: 0, cosmetic: 0, semantic: 1, intermittent: 0, unprobed: 0 });
+
+  // But no Run can be shown to be steered. An Answer split and a Reaction split
+  // are each a comparison against a passing Run that asked the same Request
+  // key, and there is none. So each verdict is Model, and a Task where every
+  // Run failed with no Environment verdict is systematic.
+  assert.equal(failed.attribution?.value, 'systematic');
+  assert.deepEqual(failed.attribution?.counts, { 'environment-direct': 0, 'environment-indirect': 0, model: 2 });
+  const volatileKey = 'Step 1: volatile key lookup_runtime (call 1) is semantic, but was not shown to steer: ' +
+    'no comparison (no passing Run asked the same Request key).';
+  for (const one of failed.attribution?.perRun ?? []) {
+    assert.equal(one.verdict, 'model');
+    assert.deepEqual(one.basis, [
+      'verifier verdict reproduced (0 of 5 repeats differed)',
+      '0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)',
+      'no material key on the path steered the Model',
+    ]);
+    // What a Model verdict carries: the volatile key, not shown to steer, and
+    // why; and the Detection limit over the replays, the live probes and the
+    // recorded answers at the key (two Runs' and six replays').
+    assert.deepEqual(one.caveats, [volatileKey]);
+    assert.deepEqual(one.trials, { replays: 3, liveProbes: 3, recordedAnswers: 8 });
+    assertLimit(one.detectionLimit, 14, `Run ${one.sampleId}`);
+  }
+  assert.deepEqual(
+    failed.decidingSteps.map((entry) => [entry.kind, entry.actions]),
+    [
+      ['none', []],
+      ['none', []],
+    ],
+  );
+  assert.deepEqual(failed.caveats, [
+    ...failing.map((run) => `Run ${run.sampleId}: ${volatileKey}`),
+    ...METHOD_LIMITS,
+    AGENT_CAVEAT,
+  ]);
+  assertLimit(failed.detectionLimit, 14, 'the Diagnosis');
+  assertSection18Shape(allFail.diagnosisDir);
+  const failedReport = fs.readFileSync(path.join(allFail.diagnosisDir, 'report.md'), 'utf8');
+  assertReportPresents(failed, failedReport);
+  assert.match(
+    failedReport,
+    /All 2 Runs failed\. Systematic: no failing Run has an Environment verdict, and the unseen pass rate is at most 0\.\d{4} \(95%, one-sided\)\./,
+  );
+  assert.match(failedReport, /## Verdicts\n\nAttribution: systematic\.\n/);
+  for (const one of failed.attribution?.perRun ?? []) {
+    assert.ok(failedReport.includes(`- Run ${one.sampleId} — model\n`));
+    assert.ok(failedReport.includes(`  - caveat: ${volatileKey}\n`), 'the report names the volatile key and why it was not blamed');
+  }
+  // The same Stage 2 finding as the flaky draw, beside a verdict that could not use it.
+  assert.match(failedReport, /Of 1 Request key\(s\): 0 stable, 0 cosmetic, 1 semantic, 0 intermittent, 0 unprobed\./);
+  assert.match(failedReport, /Material key\(s\) on failing paths: 1\./);
+  assert.equal(failedReport.includes('steered:'), false, 'no Step is shown to be steered');
 });
