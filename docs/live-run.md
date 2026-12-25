@@ -91,6 +91,26 @@ run at the day's limit.
 
    Then record the numbers in `docs/honest-numbers.md`.
 
+### Both Tasks in one command
+
+`bench live` is steps 1 to 3 for several Tasks at once. It runs the Tasks it
+names one after another, each one Diagnosis at k = 8 and every stage, and the
+same command again finishes what the budget or the day's allowance stopped:
+
+```
+node --env-file=.env bin/flakedx.ts bench live live-tasks/control-live-a tasks/flaky-verifier-a --provider groq --k 8 --max-requests 60 --out runs/bench/live-<date>
+```
+
+It ends with the exact `bench report` command for the files it wrote; run that
+as printed (its last line names every result file, so no glob is needed on
+Windows).
+
+`--max-requests` is each Diagnosis's own cap, so two Tasks may ask for up to
+120; the day's allowance is what stops the second, and the next day's run
+resumes it. Every Task named must carry an `expected` Diagnosis in its
+manifest. `bench report` scores live files together and refuses to pool them
+with offline ones; the first lines of its table say which kind it is.
+
 ### The control's difficulty knob
 
 Each setting of `live-tasks/control-live-a` adds rules, and each was measured
