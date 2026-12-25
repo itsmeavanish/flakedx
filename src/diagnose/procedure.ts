@@ -356,30 +356,8 @@ function sameActions(a: readonly DecidingAction[], b: readonly DecidingAction[])
 function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   const reverify = input.reverify?.find((entry) => entry.sampleId === run.sampleId) ?? null;
   const replays = input.replays?.find((entry) => entry.parentSampleId === run.sampleId) ?? null;
-  const basis: string[] = [];
-  if (reverify !== null) {
-    const differed = reverify.repeats.filter((outcome) => outcome !== reverify.originalOutcome).length;
-    basis.push(
-      reverify.repeats.length === 0
-        ? 'the Verifier could not be re-checked on this workspace'
-        : reverify.unstable
-          ? `verifier verdict did not reproduce (${differed} of ${reverify.repeats.length} repeats differed)`
-          : `verifier verdict reproduced (${differed} of ${reverify.repeats.length} repeats differed)`,
-    );
-  }
-  if (replays !== null) {
-    const passes = replays.samples.filter((sample) => sample.outcome === 'pass').length;
-    basis.push(
-      passes > 0
-        ? `${passes} of ${replays.samples.length} scripted replays passed`
-        : `0 of ${replays.samples.length} scripted replays passed; the replay pass rate is at most ` +
-          `${failureBound(0, replays.samples.length).toFixed(4)} (95%, one-sided)`,
-    );
-  }
-
-  const unstable = reverify?.unstable === true;
-  const anyPass = replays?.anyPass === true;
-  if (unstable || anyPass) {
+  const basis = [...verdictBasis(reverify, replays)];
+  if (reverify?.unstable === true || replays?.anyPass === true) {
     return {
       run,
       verdict: 'environment-direct',
@@ -387,17 +365,8 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       carries: null,
       // A Run reached by both routes reports both (spec section J: one row per route).
       decidingSteps: [
-        ...(unstable
-          ? [
-              {
-                sampleId: run.sampleId,
-                kind: 'verifier' as const,
-                actions: [],
-                evidence: { kind: 'verifier' as const, repeats: [...reverify!.repeats] },
-              },
-            ]
-          : []),
-        ...(anyPass ? [replayDecidingStep(run, replays!, input)] : []),
+        ...(reverify?.unstable === true ? [verifierStep(run, reverify)] : []),
+        ...(replays?.anyPass === true ? [replayDecidingStep(run, replays, input)] : []),
       ],
     };
   }
@@ -429,7 +398,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
     run,
     verdict: 'model',
     basis,
-    carries: modelCarries(replays, keys, modelCaveats(keys)),
+    carries: modelCarries(replays, keys, modelCaveats(keys, reverify)),
     decidingSteps: [
       { sampleId: run.sampleId, kind: 'none', actions: [], evidence: { kind: 'none', route: 'model', note: 'None found in this tier.' } },
     ],
@@ -437,15 +406,58 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
 }
 
 /**
+ * The basis of a verdict in words: what each experiment that ran found for
+ * this Run. A stage that did not run says nothing here.
+ */
+function verdictBasis(reverify: ReverifyEntry | null, replays: ReplayFindingEntry | null): string[] {
+  const basis: string[] = [];
+  if (reverify !== null) {
+    const differed = reverify.repeats.filter((outcome) => outcome !== reverify.originalOutcome).length;
+    basis.push(
+      reverify.repeats.length === 0
+        ? 'the Verifier could not be re-checked on this workspace'
+        : reverify.unstable
+          ? `verifier verdict did not reproduce (${differed} of ${reverify.repeats.length} repeats differed)`
+          : `verifier verdict reproduced (${differed} of ${reverify.repeats.length} repeats differed)`,
+    );
+  }
+  if (replays !== null) {
+    const passes = replays.samples.filter((sample) => sample.outcome === 'pass').length;
+    basis.push(
+      passes > 0
+        ? `${passes} of ${replays.samples.length} scripted replays passed`
+        : `0 of ${replays.samples.length} scripted replays passed; the replay pass rate is at most ` +
+          `${failureBound(0, replays.samples.length).toFixed(4)} (95%, one-sided)`,
+    );
+  }
+  return basis;
+}
+
+/** The Deciding step of a verifier-unstable Run: no Step. The workspace was not the difference; the Verifier was. */
+function verifierStep(run: DiagnosisRun, reverify: ReverifyEntry): DiagnosisDecidingStep {
+  return {
+    sampleId: run.sampleId,
+    kind: 'verifier',
+    actions: [],
+    evidence: { kind: 'verifier', repeats: [...reverify.repeats] },
+  };
+}
+
+/**
  * What a Model verdict does not rule out, key by key on the Run's path
  * (spec section J): every volatile key that was not shown to steer, and why;
- * every cosmetic key; every key that was not probed.
+ * every cosmetic key; every key that was not probed; and a Verifier that
+ * could not be re-checked, since a Verifier verdict that did not reproduce
+ * is then an open route to Environment (direct).
  */
-function modelCaveats(keys: readonly PathKey[]): string[] {
+function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string[] {
   const ofClass = (classification: KeyClassification): PathKey[] =>
     keys.filter((one) => one.entry.classification === classification);
   const at = (one: PathKey): string => `Step ${one.step}: `;
   return [
+    ...(reverify.repeats.length === 0
+      ? ['the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.']
+      : []),
     ...[...ofClass('intermittent'), ...ofClass('semantic')].map(
       (one) =>
         `${at(one)}volatile key ${one.action.name} (call ${one.action.occurrence}) is ${one.entry.classification}, ` +
@@ -500,7 +512,6 @@ function replayDecidingStep(run: DiagnosisRun, replays: ReplayFindingEntry, inpu
     run.steps[stepIndex]!.actions.some((action, actionIndex) =>
       answersDiffer(action, one.steps[stepIndex]![actionIndex]!, input.volatileFields),
     );
-  // A Step of a Run that no passing replay could fail to differ from, because of position: none — every replay answers every Action.
   const inEveryPassing = run.steps.flatMap((_one, stepIndex) =>
     passing.every((one) => differs(stepIndex, one)) ? [stepIndex] : [],
   );
@@ -619,7 +630,7 @@ function pathKeys(run: DiagnosisRun, input: ProcedureInput): PathKey[] {
       if (entry === undefined) return;
       const next = nextAction(run, stepIndex, actionIndex);
       const comparators = passing.flatMap((pass) =>
-        askedKey(pass, entry.requestKey).map((at) => ({
+        asksOf(pass, entry.requestKey).map((at) => ({
           run: pass,
           action: at.action,
           next: nextAction(pass, at.stepIndex, at.actionIndex),
@@ -648,7 +659,7 @@ function keyOf(action: TapeAnswer, preStateDigest: string): string {
 }
 
 /** Every place a Run asked a Request key. */
-function askedKey(run: DiagnosisRun, key: string): { action: DiagnosisAction; stepIndex: number; actionIndex: number }[] {
+function asksOf(run: DiagnosisRun, key: string): { action: DiagnosisAction; stepIndex: number; actionIndex: number }[] {
   const out: { action: DiagnosisAction; stepIndex: number; actionIndex: number }[] = [];
   run.steps.forEach((oneStep, stepIndex) => {
     oneStep.actions.forEach((action, actionIndex) => {

@@ -388,6 +388,69 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
   ]);
 });
 
+test('the verdict table, as data: the first row whose condition holds wins', () => {
+  const passing = consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE);
+  const steeredFailing = consultingRun('s-f', 'fail', FETCHED, WROTE_SEVEN);
+  const plainFailing = writingRun('s-f', 'fail');
+  const steeredProbe = { entries: [key({ tool: 'fetch', classification: 'semantic' })], problems: [] };
+  // One passing replay, whose fetch Step differs from the Run's: the Deciding step of its route.
+  const onePassingReplay = {
+    's-f': [{ outcome: 'pass' as const, answers: [{ text: FETCHED_OTHERWISE }] }],
+  };
+  const over = (runs: readonly DiagnosisRun[], overrides: Partial<ProcedureInput> = {}): ProcedureInput =>
+    inputOf({ runs, probe: steeredProbe, ...overrides });
+  const unstable = (runs: readonly DiagnosisRun[]): ReverifyEntry[] => reverifyOf(runs, ['s-f']);
+  const cases: readonly {
+    name: string;
+    input: ProcedureInput;
+    expected: { verdict: Verdict; kinds: readonly string[] };
+  }[] = [
+    {
+      name: 'row 1, by the Verifier: the Run is verifier-unstable',
+      input: over([writingRun('s-p', 'pass'), plainFailing], { reverify: unstable([writingRun('s-p', 'pass'), plainFailing]), probe: { entries: [], problems: [] } }),
+      expected: { verdict: 'environment-direct', kinds: ['verifier'] },
+    },
+    {
+      name: 'row 1, by the replays: any of its replays passed',
+      input: over([passing, steeredFailing], { replays: replaysOf([passing, steeredFailing], onePassingReplay) }),
+      expected: { verdict: 'environment-direct', kinds: ['replay'] },
+    },
+    {
+      name: 'row 1 by both routes: both are reported',
+      input: over([passing, steeredFailing], { reverify: unstable([passing, steeredFailing]), replays: replaysOf([passing, steeredFailing], onePassingReplay) }),
+      expected: { verdict: 'environment-direct', kinds: ['verifier', 'replay'] },
+    },
+    {
+      name: 'row 2: a material key on its path is steered',
+      input: over([passing, steeredFailing]),
+      expected: { verdict: 'environment-indirect', kinds: ['steered'] },
+    },
+    {
+      name: 'row 3: otherwise',
+      input: over([consultingRun('s-p', 'pass', FETCHED, WROTE_SEVEN), steeredFailing]),
+      expected: { verdict: 'model', kinds: ['none'] },
+    },
+    {
+      name: 'first match wins: a steered key does not make a verifier-unstable Run Environment (indirect)',
+      input: over([passing, steeredFailing], { reverify: unstable([passing, steeredFailing]) }),
+      expected: { verdict: 'environment-direct', kinds: ['verifier'] },
+    },
+    {
+      name: 'first match wins: a steered key does not outrank a passing replay',
+      input: over([passing, steeredFailing], { replays: replaysOf([passing, steeredFailing], { 's-f': [{ outcome: 'pass', answers: [{ text: FETCHED_OTHERWISE }] }] }) }),
+      expected: { verdict: 'environment-direct', kinds: ['replay'] },
+    },
+  ];
+  for (const one of cases) {
+    const result = decideProcedure(one.input);
+    assert.deepEqual(
+      { verdict: result.attribution?.perRun[0]?.verdict, kinds: result.decidingSteps.map((entry) => entry.kind) },
+      one.expected,
+      one.name,
+    );
+  }
+});
+
 // ---- what every Model verdict carries ---------------------------------------
 
 /** The Detection limit over `trials` trials, by the contract's own definition (section 16): 1 - q^(1/trials). */
@@ -458,6 +521,27 @@ test('a Model verdict carries the caveats the spec lists, each with its reason, 
     'State outside the sandbox and the time of day are never tested.',
     "Results describe FlakeDx's reference Agent (profile a1), not any other agent.",
   ]);
+});
+
+test('a Model verdict beside a Verifier that could not be re-checked says what that leaves open', () => {
+  const runs = [consultingRun('s-p', 'pass', FETCHED, WROTE_SEVEN), consultingRun('s-f', 'fail', FETCHED, WROTE_SEVEN)];
+  // Stage 1a ran, but the failing Run's final workspace could not be restored: no repeats.
+  const reverify = reverifyOf(runs).map((one) =>
+    one.sampleId === 's-f' ? { ...one, repeats: [], unstable: false } : one,
+  );
+  const result = decideProcedure(inputOf({ runs, reverify, probe: { entries: [key({ tool: 'fetch', classification: 'semantic' })], problems: [] } }));
+
+  // The verdict stands: the key was not steered, and an untested route is a
+  // caveat, as an unprobed key is — not an undecided Run.
+  assert.equal(result.attribution?.value, 'model');
+  assert.equal(result.attribution?.perRun[0]?.basis[0], 'the Verifier could not be re-checked on this workspace');
+  assert.deepEqual(
+    result.attribution?.perRun[0]?.caveats,
+    [
+      'the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.',
+      "Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no Answer split (no passing Run recorded a materially different answer); no Reaction split (the failing Run's next Action matched a passing Run's).",
+    ],
+  );
 });
 
 test('the Detection limit counts a key asked at two Steps once, and the Diagnosis carries the weakest Model verdict\u2019s', () => {
@@ -930,6 +1014,7 @@ test('incomplete Diagnoses: the Attribution is given only where the evidence is 
         '1 of 2 Runs could not be re-checked: their final workspace could not be restored from what the Verifier left behind.',
         '1 of 1 Request keys were not probed: at most 30 keys off the failing paths are taken, and a key whose pre-state survives nowhere is skipped. An unprobed key is never reported as stable.',
         'The recorded question to "oracle" could not be probed: the pre-state of tool "oracle" could not be reconstructed.',
+        'Run s-f1: the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.',
         "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
         'State outside the sandbox and the time of day are never tested.',
         AGENT_CAVEAT,
