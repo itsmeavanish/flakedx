@@ -7,7 +7,7 @@ import {
   type ProbeProblem,
   type ReverifyEntry,
 } from '../experiments/index.ts';
-import { failureBound } from '../stats/index.ts';
+import { detectionLimit, failureBound } from '../stats/index.ts';
 import type { Outcome } from '../tape/index.ts';
 import type {
   AnswerView,
@@ -16,6 +16,7 @@ import type {
   DiagnosisAttribution,
   DiagnosisDecidingStep,
   DiagnosisRun,
+  DetectionLimitTrials,
   NextActionView,
   RunVerdict,
   TapeAnswer,
@@ -81,18 +82,18 @@ export interface ProcedureResult {
   readonly attribution: DiagnosisAttribution;
   readonly decidingSteps: readonly DiagnosisDecidingStep[];
   readonly caveats: readonly string[];
-  readonly detectionLimit: null;
+  readonly detectionLimit: DetectionLimitTrials | null;
 }
 
 interface RunDecision {
   readonly verdict: Verdict | null;
   readonly basis: string[];
-  readonly detectionLimit: null;
+  readonly detectionLimit: DetectionLimitTrials | null;
   readonly caveats: readonly string[];
   readonly decidingSteps: readonly DiagnosisDecidingStep[];
 }
 
-/** Decides the verdicts, the Attribution and the Deciding steps, as a pure function of persisted results. */
+/** Decides the verdicts, the Attribution, the Deciding steps, the caveats and the Detection limit, as a pure function of persisted results. */
 export function decideProcedure(input: ProcedureInput): ProcedureResult {
   const failing = input.runs.filter((run) => run.outcome === 'fail');
   const decided = failing.map((run) => decideRun(run, input));
@@ -112,9 +113,41 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
       counts: tally(verdicts),
     },
     decidingSteps: decided.flatMap((one) => one.decidingSteps),
-    caveats: decided.flatMap((one, index) => one.caveats.map((caveat) => `Run ${failing[index]!.sampleId}: ${caveat}`)),
-    detectionLimit: null,
+    caveats: [...decided.flatMap((one, index) => one.caveats.map((caveat) => `Run ${failing[index]!.sampleId}: ${caveat}`)), ...methodLimits(decided, input)],
+    detectionLimit: weakestLimit(decided) ?? (input.runs.length > 0 ? { trials: input.runs.length, ...detectionLimit(input.runs.length) } : null),
   };
+}
+
+/**
+ * The weakest Detection limit among the Model verdicts: the one over the
+ * fewest trials. With no Model verdict there is none of theirs to carry.
+ */
+function weakestLimit(decided: readonly RunDecision[]): DetectionLimitTrials | null {
+  const limits = decided.map((one) => one.detectionLimit).filter((one): one is DetectionLimitTrials => one !== null);
+  return limits.reduce<DetectionLimitTrials | null>(
+    (weakest, one) => (weakest === null || one.trials < weakest.trials ? one : weakest),
+    null,
+  );
+}
+
+/**
+ * What the method itself does not rule out, said once beside the Model
+ * verdicts: the material keys no failing Run ever asked, and the two limits
+ * every Model verdict carries (spec section J).
+ */
+function methodLimits(decided: readonly RunDecision[], input: ProcedureInput): string[] {
+  if (!decided.some((one) => one.verdict === 'model') || input.probe === null) return [];
+  const unasked = input.probe.entries.filter((one) => isMaterial(one.classification) && !one.onFailingPaths);
+  return [
+    ...(unasked.length > 0
+      ? [
+          `Material keys seen only on passing paths, so no failing Run was compared against them: ` +
+            `${unasked.map((one) => one.tool).join(', ')}.`,
+        ]
+      : []),
+    "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
+    'State outside the sandbox and the time of day are never tested.',
+  ];
 }
 
 function tally(verdicts: readonly (Verdict | null)[]): DiagnosisAttribution['counts'] {
@@ -177,9 +210,9 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   const keys = pathKeys(run, input);
   const steered = keys.filter((one) => isMaterial(one.entry.classification) && one.steering.steered);
   if (steered.length > 0) {
-    const first_ = steered[0]!;
+    const earliest = steered[0]!;
     basis.push(
-      `material key ${first_.action.name} (call ${first_.action.occurrence}) at Step ${first_.step} steered: ` +
+      `material key ${earliest.action.name} (call ${earliest.action.occurrence}) at Step ${earliest.step} steered: ` +
         'answer split and reaction split',
     );
     return {
@@ -187,25 +220,53 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       basis,
       detectionLimit: null,
       caveats: [],
-      decidingSteps: [steeredStep(run, first_)],
+      decidingSteps: [steeredStep(run, earliest)],
     };
   }
   basis.push('no material key on the path steered the Model');
   return {
     verdict: 'model',
     basis,
-    detectionLimit: null,
-    caveats: keys
-      .filter((one) => isMaterial(one.entry.classification))
-      .map(
-        (one) =>
-          `Step ${one.step}: volatile key ${one.action.name} (call ${one.action.occurrence}) is ` +
-          `${one.entry.classification}, but was not shown to steer: ${one.steering.missing.join('; ')}.`,
-      ),
+    detectionLimit: modelLimit(replays, keys),
+    caveats: [
+      ...keys
+        .filter((one) => isMaterial(one.entry.classification))
+        .map(
+          (one) =>
+            `Step ${one.step}: volatile key ${one.action.name} (call ${one.action.occurrence}) is ` +
+            `${one.entry.classification}, but was not shown to steer: ${one.steering.missing.join('; ')}.`,
+        ),
+      ...keys
+        .filter((one) => one.entry.classification === 'cosmetic')
+        .map(
+          (one) =>
+            `Step ${one.step}: cosmetic key ${one.action.name} (call ${one.action.occurrence}): its answers differ ` +
+            'only in volatile parts, but a language model may still react to variation that carries no information.',
+        ),
+      ...keys
+        .filter((one) => one.entry.classification === 'unprobed')
+        .map(
+          (one) =>
+            `Step ${one.step}: key ${one.action.name} (call ${one.action.occurrence}) was not probed: its pre-state ` +
+            'could not be reconstructed, so its volatility is unknown.',
+        ),
+    ],
     decidingSteps: [
       { sampleId: run.sampleId, kind: 'none', actions: [], evidence: { kind: 'none', note: 'None found in this tier.' } },
     ],
   };
+}
+
+/**
+ * The Detection limit beside a Model verdict: the Run's replays, plus every
+ * answer pooled at each Request key on its path, live and recorded. A key
+ * asked at two Steps is one key.
+ */
+function modelLimit(replays: ReplayFindingEntry, keys: readonly PathKey[]): DetectionLimitTrials {
+  const byKey = new Map(keys.map((one) => [one.entry.requestKey, one.entry] as const));
+  let trials = replays.samples.length;
+  for (const entry of byKey.values()) trials += entry.live.length + entry.recorded.length;
+  return { trials, ...detectionLimit(trials) };
 }
 
 // ---- steering evidence: from the Tapes alone --------------------------------

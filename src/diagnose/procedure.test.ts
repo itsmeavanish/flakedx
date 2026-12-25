@@ -385,3 +385,97 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
     },
   ]);
 });
+
+// ---- what every Model verdict carries ---------------------------------------
+
+/** The Detection limit over `trials` trials, by the contract's own definition (section 16): 1 - q^(1/trials). */
+function limitOver(trials: number): { trials: number; at50: number; at95: number } {
+  return { trials, at50: 1 - 0.5 ** (1 / trials), at95: 1 - 0.05 ** (1 / trials) };
+}
+
+test('a Model verdict carries the caveats the spec lists, each with its reason, and its Detection limit', () => {
+  const PING_PRE = '5'.repeat(64);
+  const LOOKUP_PRE = '6'.repeat(64);
+  const ORACLE_PRE = '7'.repeat(64);
+  const failing = run(
+    's-f',
+    'fail',
+    step(1, action('fetch', {}, { text: FETCHED })),
+    step(2, action('ping', {}, { text: 'pong at 2026-12-25T10:00:01Z', pre: PING_PRE })),
+    step(3, action('lookup', {}, { text: 'nothing found', pre: LOOKUP_PRE })),
+  );
+  const passing = run('s-p', 'pass', step(1, action('oracle', {}, { text: 'the answer is 42', pre: ORACLE_PRE })));
+  const result = decideProcedure(
+    inputOf({
+      runs: [passing, failing],
+      probe: {
+        entries: [
+          key({ tool: 'fetch', classification: 'semantic', recorded: 12, live: 20 }),
+          key({ tool: 'ping', classification: 'cosmetic', pre: PING_PRE, recorded: 3, live: 5 }),
+          key({ tool: 'lookup', classification: 'unprobed', pre: LOOKUP_PRE, recorded: 2 }),
+          key({
+            tool: 'oracle',
+            classification: 'intermittent',
+            pre: ORACLE_PRE,
+            onFailingPaths: false,
+            recorded: 4,
+            live: 20,
+          }),
+        ],
+        problems: [],
+      },
+    }),
+  );
+
+  assert.equal(result.attribution.perRun[0]?.verdict, 'model');
+  // 12 replays, plus every answer at the keys on this Run's path: fetch
+  // (20 live + 12 recorded), ping (5 + 3), lookup (0 + 2). The oracle key is
+  // not on this path.
+  const limit = result.attribution.perRun[0]?.detectionLimit;
+  assert.equal(limit?.trials, 54);
+  assert.ok(limit !== undefined && limit !== null);
+  assert.ok(Math.abs(limit.at50 - limitOver(54).at50) < 1e-12, `at50 ${limit.at50}`);
+  assert.ok(Math.abs(limit.at95 - limitOver(54).at95) < 1e-12, `at95 ${limit.at95}`);
+  assert.deepEqual(result.detectionLimit, limit, "the one Model verdict's limit is the Diagnosis's");
+  assert.deepEqual(
+    result.attribution.perRun[0]?.caveats.map((caveat) => result.caveats.includes(`Run s-f: ${caveat}`)),
+    [true, true, true],
+    "the Run's caveats are its own, and reach the Diagnosis's list beside its name",
+  );
+  assert.deepEqual(result.caveats, [
+    "Run s-f: Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no comparison (no passing Run asked the same Request key).",
+    'Run s-f: Step 2: cosmetic key ping (call 1): its answers differ only in volatile parts, but a language model may still react to variation that carries no information.',
+    'Run s-f: Step 3: key lookup (call 1) was not probed: its pre-state could not be reconstructed, so its volatility is unknown.',
+    'Material keys seen only on passing paths, so no failing Run was compared against them: oracle.',
+    "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
+    'State outside the sandbox and the time of day are never tested.',
+  ]);
+});
+
+test('the Detection limit counts a key asked at two Steps once, and the Diagnosis carries the weakest Model verdict\u2019s', () => {
+  const twice = run(
+    's-f1',
+    'fail',
+    step(1, action('fetch', {}, { text: FETCHED })),
+    step(2, action('fetch', {}, { text: FETCHED })),
+  );
+  const noKeys = writingRun('s-f2', 'fail');
+  const result = decideProcedure(
+    inputOf({
+      runs: [twice, noKeys],
+      probe: { entries: [key({ tool: 'fetch', classification: 'semantic', recorded: 12, live: 20 })], problems: [] },
+    }),
+  );
+
+  // Two material occurrences, one per Step, each without a comparison.
+  assert.deepEqual(
+    result.attribution.perRun[0]?.caveats.map((caveat) => caveat.slice(0, 8)),
+    ['Step 1: ', 'Step 2: '],
+  );
+  assert.deepEqual(
+    result.attribution.perRun.map((one) => one.detectionLimit?.trials),
+    [44, 12], // 12 replays + 32 answers at the one key; then 12 replays and no key
+  );
+  assert.equal(result.detectionLimit?.trials, 12);
+  assert.ok(Math.abs((result.detectionLimit?.at95 ?? 0) - limitOver(12).at95) < 1e-12);
+});
