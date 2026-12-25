@@ -93,18 +93,38 @@ export interface ProcedureResult {
   readonly detectionLimit: DetectionLimitTrials | null;
 }
 
-/** What a Model verdict carries (spec section J): its Detection limit, what it counts, and what the verdict does not rule out. */
+/** What a Model verdict carries (spec section J): its Detection limit, and what it counts. */
 interface ModelCarries {
   readonly detectionLimit: DetectionLimitTrials;
   readonly trials: ModelTrials;
-  readonly caveats: readonly string[];
 }
+
+/**
+ * The caveat beside every Environment (indirect) verdict (contracts section
+ * 18, amended 2026-12-25). The verdict's central claim is a Step where an
+ * Answer split and a Reaction split fall together, and both are read off the
+ * Tapes: nothing made the Model decide again on the same answers. The
+ * experiment that would is a Frozen world, a later tier. A Model verdict's
+ * caveats are its own, key by key; this one is the same beside every steered
+ * Run, because what it leaves open is the verdict's own kind.
+ */
+const STEERED_CAVEAT =
+  'The steered Step is observed on the Tape, not tested: the Answer split and the Reaction split show a different answer ' +
+  'and a different next Action together, not that the answer is what changed the Action. A Frozen world, where the Model ' +
+  'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
+  'exist in this version.';
 
 /** A failing Run with everything the procedure decided about it. */
 interface RunDecision {
   readonly run: DiagnosisRun;
   readonly verdict: Verdict | null;
   readonly basis: string[];
+  /**
+   * What the verdict does not rule out: a Model verdict's caveats, the one
+   * caveat an Environment (indirect) verdict carries, and nothing beside
+   * Environment (direct) or no verdict.
+   */
+  readonly caveats: readonly string[];
   /** Beside a Model verdict only. */
   readonly carries: ModelCarries | null;
   readonly decidingSteps: readonly DiagnosisDecidingStep[];
@@ -129,7 +149,7 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
               basis: [...one.basis],
               detectionLimit: one.carries?.detectionLimit ?? null,
               trials: one.carries?.trials ?? null,
-              caveats: [...(one.carries?.caveats ?? [])],
+              caveats: [...one.caveats],
             })),
             counts: tally(verdicts),
           },
@@ -143,7 +163,7 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
 /** The Agent caveat every report carries (ADR-0002). */
 const AGENT_CAVEAT = `Results describe FlakeDx's reference Agent (profile ${AGENT_PROFILE_VERSION}), not any other agent.`;
 
-/** Every caveat of the Diagnosis, in reading order: what is not known, what each Model verdict does not rule out, and the experiments' own gaps. */
+/** Every caveat of the Diagnosis, in reading order: what is not known, what each verdict does not rule out beside its Run, and the experiments' own gaps. */
 function caveatsOf(
   input: ProcedureInput,
   decided: readonly RunDecision[],
@@ -191,7 +211,7 @@ function caveatsOf(
     }
   }
   out.push(
-    ...decided.flatMap((one) => (one.carries?.caveats ?? []).map((caveat) => `Run ${one.run.sampleId}: ${caveat}`)),
+    ...decided.flatMap((one) => one.caveats.map((caveat) => `Run ${one.run.sampleId}: ${caveat}`)),
     ...methodLimits(decided, input),
   );
   if (!input.completeness.complete) out.push(stoppedCaveat(input.completeness.reason));
@@ -366,6 +386,9 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-direct',
       basis,
+      // Nothing is left open that this verdict claims: the Verifier's verdict
+      // did not reproduce, or the Actions passed when re-issued, both measured.
+      caveats: [],
       carries: null,
       // A Run reached by both routes reports both (spec section J: one row per route).
       decidingSteps: [
@@ -378,7 +401,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   // experiment's answer, so a stage that did not run leaves the Run undecided.
   if (reverify === null || replays === null || input.probe === null) {
     basis.push(`no verdict: ${namedStages(missingStages(input))} did not run`);
-    return { run, verdict: null, basis, carries: null, decidingSteps: [] };
+    return { run, verdict: null, basis, caveats: [], carries: null, decidingSteps: [] };
   }
 
   const keys = pathKeys(run, input);
@@ -389,10 +412,12 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       `material key ${earliest.action.name} (call ${earliest.action.occurrence}) at Step ${earliest.step} steered: ` +
         'answer split and reaction split',
     );
+    // The Step is observed on the Tape, not tested: the verdict says so.
     return {
       run,
       verdict: 'environment-indirect',
       basis,
+      caveats: [STEERED_CAVEAT],
       carries: null,
       decidingSteps: [steeredStep(run, earliest)],
     };
@@ -408,7 +433,8 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
     run,
     verdict: 'model',
     basis,
-    carries: modelCarries(replays, keys, modelCaveats(keys, reverify)),
+    caveats: modelCaveats(keys, reverify),
+    carries: modelCarries(replays, keys),
     decidingSteps: [
       { sampleId: run.sampleId, kind: 'none', actions: [], evidence: { kind: 'none', route: 'model', note: 'None found in this tier.' } },
     ],
@@ -460,8 +486,7 @@ function verifierStep(run: DiagnosisRun, reverify: ReverifyEntry): DiagnosisDeci
  * could not be re-checked, since a Verifier verdict that did not reproduce
  * is then an open route to Environment (direct).
  */
-function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string[] {
-  const ofClass = (classification: KeyClassification): PathKey[] =>
+function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string[] {  const ofClass = (classification: KeyClassification): PathKey[] =>
     keys.filter((one) => one.entry.classification === classification);
   const at = (one: PathKey): string => `Step ${one.step}: `;
   return [
@@ -491,11 +516,7 @@ function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string
  * replays, plus every answer pooled at each Request key on its path, live and
  * recorded. A key asked at two Steps is one key.
  */
-function modelCarries(
-  replays: ReplayFindingEntry,
-  keys: readonly PathKey[],
-  caveats: readonly string[],
-): ModelCarries {
+function modelCarries(replays: ReplayFindingEntry, keys: readonly PathKey[]): ModelCarries {
   const byKey = new Map(keys.map((one) => [one.entry.requestKey, one.entry] as const));
   const trials = {
     replays: replays.samples.length,
@@ -503,7 +524,7 @@ function modelCarries(
     recordedAnswers: [...byKey.values()].reduce((total, entry) => total + entry.recorded.length, 0),
   };
   const count = trials.replays + trials.liveProbes + trials.recordedAnswers;
-  return { detectionLimit: { trials: count, ...detectionLimit(count) }, trials, caveats };
+  return { detectionLimit: { trials: count, ...detectionLimit(count) }, trials };
 }
 
 /**

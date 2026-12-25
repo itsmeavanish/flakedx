@@ -466,7 +466,14 @@ test('the headline states the Attribution, by the procedure’s table', () => {
 
 // ---- the verdicts ------------------------------------------------------------
 
-test('every verdict sits beside its basis; a Model verdict beside its Detection limit and caveats too', () => {
+/** The one caveat beside an Environment (indirect) verdict (contracts section 18, amended 2026-12-25): the steered Step is observed, not tested. */
+const STEERED_CAVEAT =
+  'The steered Step is observed on the Tape, not tested: the Answer split and the Reaction split show a different answer ' +
+  'and a different next Action together, not that the answer is what changed the Action. A Frozen world, where the Model ' +
+  'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
+  'exist in this version.';
+
+test('every verdict sits beside its basis; a Model verdict beside its Detection limit and caveats too, a steered one beside its caveat', () => {
   const diagnosis = decided('mixed', [
     {
       sampleId: 's-f1',
@@ -476,7 +483,14 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
       trials: null,
       caveats: [],
     },
-    { sampleId: 's-f2', verdict: 'environment-indirect', basis: [], detectionLimit: null, trials: null, caveats: [] },
+    {
+      sampleId: 's-f2',
+      verdict: 'environment-indirect',
+      basis: [],
+      detectionLimit: null,
+      trials: null,
+      caveats: [STEERED_CAVEAT],
+    },
     {
       sampleId: 's-f3',
       verdict: 'model',
@@ -496,8 +510,10 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
   assert.match(markdown, /## Verdicts\n\nAttribution: mixed — 1 Environment \(direct\), 1 Environment \(indirect\), 1 Model\.\n\nA Model verdict names what varies; it does not assign blame\.\n/);
   assert.match(
     markdown,
-    /- Run s-f1 — environment-direct\n {2}- basis: verifier verdict did not reproduce \(2 of 5 repeats differed\)\n {2}- basis: 2 of 12 scripted replays passed\n- Run s-f2 — environment-indirect\n- Run s-f3 — model\n {2}- basis: verifier verdict reproduced \(0 of 5 repeats differed\)\n {2}- basis: 0 of 12 scripted replays passed; the replay pass rate is at most 0\.2209 \(95%, one-sided\)\n {2}- basis: no material key on the path steered the Model\n/,
+    /- Run s-f1 — environment-direct\n {2}- basis: verifier verdict did not reproduce \(2 of 5 repeats differed\)\n {2}- basis: 2 of 12 scripted replays passed\n- Run s-f2 — environment-indirect\n {2}- caveat: The steered Step is observed on the Tape, not tested: [^\n]*\n- Run s-f3 — model\n {2}- basis: verifier verdict reproduced \(0 of 5 repeats differed\)\n {2}- basis: 0 of 12 scripted replays passed; the replay pass rate is at most 0\.2209 \(95%, one-sided\)\n {2}- basis: no material key on the path steered the Model\n/,
   );
+  // The steered verdict's caveat is the Diagnosis's own wording, whole.
+  assert.ok(markdown.includes(`- Run s-f2 — environment-indirect\n  - caveat: ${STEERED_CAVEAT}\n`));
   // The limit's own line, with what it counts: 1 - q^(1/44), the contract's definition.
   assert.ok(
     markdown.includes(
@@ -507,9 +523,11 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
         '  - caveat: Step 1: volatile key build_report (call 1) is intermittent, but was not shown to steer: no Reaction split.\n',
     ),
   );
-  // Only the Model verdict carries a limit or a caveat.
-  assert.equal(markdown.includes('caveat:'), true);
-  assert.equal(/- Run s-f[12] —[^\n]*\n {2}- (Detection limit|caveat)/.test(markdown), false);
+  // Only the Model verdict carries a Detection limit. A caveat sits beside the
+  // Model verdict and beside the steered one, and beside neither other verdict.
+  assert.equal(/- Run s-f[12] —[^\n]*\n {2}- Detection limit/.test(markdown), false);
+  assert.equal(/- Run s-f1 —[^\n]*\n {2}- (Detection limit|caveat)/.test(markdown), false);
+  assert.equal((markdown.match(/ {2}- caveat: /g) ?? []).length, 2);
   // With a Model verdict present, Stage 0's own Detection limit yields to it.
   assert.doesNotMatch(sectionOf(markdown, '## Stage 0 — Runs'), /Detection limit/);
 });

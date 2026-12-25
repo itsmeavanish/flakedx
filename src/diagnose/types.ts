@@ -178,7 +178,13 @@ export interface RunVerdict {
   readonly detectionLimit: DetectionLimitTrials | null;
   /** What that Detection limit counts; null beside every other verdict. */
   readonly trials: ModelTrials | null;
-  /** What this verdict does not rule out; empty unless the verdict is Model. */
+  /**
+   * What this verdict does not rule out. A Model verdict's are its own, key
+   * by key; an Environment (indirect) verdict carries one, that its steered
+   * Step is observed on the Tape and not tested (contracts section 18,
+   * amended 2026-12-25); beside Environment (direct), and beside no verdict,
+   * it is empty.
+   */
   readonly caveats: string[];
 }
 

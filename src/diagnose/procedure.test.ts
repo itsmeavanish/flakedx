@@ -84,6 +84,13 @@ function run(sampleId: string, outcome: Outcome, ...steps: DiagnosisStep[]): Dia
 
 const other = (outcome: Outcome): Outcome => (outcome === 'pass' ? 'fail' : 'pass');
 
+/** The caveat beside every Environment (indirect) verdict (contracts section 18, amended 2026-12-25): the steered Step is observed, not tested. */
+const STEERED_CAVEAT =
+  'The steered Step is observed on the Tape, not tested: the Answer split and the Reaction split show a different answer ' +
+  'and a different next Action together, not that the answer is what changed the Action. A Frozen world, where the Model ' +
+  'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
+  'exist in this version.';
+
 /** What the fixture's five re-checks of a Run took; a Run that could not be re-checked took nothing. */
 const RECHECK_MS = 50;
 
@@ -345,7 +352,12 @@ test('steering evidence: the table, as data', () => {
   for (const one of cases) {
     const result = decideProcedure(one.input);
     assert.equal(result.attribution?.perRun[0]?.verdict, one.verdict, one.name);
-    if (one.why === 'steered') continue;
+    // The steered verdict carries its one caveat, and no other verdict carries it.
+    assert.equal(result.attribution?.perRun[0]?.caveats.includes(STEERED_CAVEAT), one.why === 'steered', one.name);
+    if (one.why === 'steered') {
+      assert.deepEqual(result.attribution?.perRun[0]?.caveats, [STEERED_CAVEAT], one.name);
+      continue;
+    }
     assert.equal(
       result.caveats.some((caveat) => caveat.includes(one.why)),
       true,
@@ -374,6 +386,14 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
       'material key fetch (call 1) at Step 1 steered: answer split and reaction split',
     ],
   );
+  // What the steered verdict carries: its one caveat, and no Detection limit,
+  // which is a Model verdict's. The caveat reaches the Diagnosis's own list
+  // beside its Run, before the method's limits.
+  assert.deepEqual(
+    [result.attribution?.perRun[0]?.caveats, result.attribution?.perRun[0]?.detectionLimit, result.attribution?.perRun[0]?.trials],
+    [[STEERED_CAVEAT], null, null],
+  );
+  assert.deepEqual(result.caveats, [`Run s-f: ${STEERED_CAVEAT}`, AGENT_CAVEAT]);
   const view = (text: string) => ({ text, isError: false, stateDigest: POST_OK });
   assert.deepEqual(result.decidingSteps, [
     {
@@ -396,6 +416,52 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
         ],
       },
     },
+  ]);
+});
+
+test('what each verdict carries: only Model a Detection limit, Model and Environment (indirect) a caveat, Environment (direct) neither', () => {
+  const WROTE_SIX: NextActionView = { tool: 'write_file', args: { path: 'out.txt', content: 'six' } };
+  // Three failing Runs beside two passing ones. s-f1 is verifier-unstable.
+  // s-f2 was told "7", and wrote what no passing Run wrote: steered. s-f3 was
+  // told "7" and wrote "seven", which the second passing Run also wrote after
+  // the same answer: no Reaction split, so Model, and its caveat says why.
+  const runs = [
+    consultingRun('s-p1', 'pass', FETCHED_OTHERWISE, WROTE_NINE),
+    writingRun('s-f1', 'fail'),
+    consultingRun('s-p2', 'pass', FETCHED, WROTE_SEVEN),
+    consultingRun('s-f2', 'fail', FETCHED, WROTE_SIX),
+    consultingRun('s-f3', 'fail', FETCHED, WROTE_SEVEN),
+  ];
+  const result = decideProcedure(
+    inputOf({
+      runs,
+      reverify: reverifyOf(runs, ['s-f1']),
+      probe: { entries: [key({ tool: 'fetch', classification: 'semantic' })], problems: [] },
+    }),
+  );
+  assert.equal(result.attribution?.value, 'mixed');
+  const noReactionSplit =
+    "Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: " +
+    "no Reaction split (the failing Run's next Action matched a passing Run's).";
+  // Verdict by verdict, in collection order of the failing Runs.
+  assert.deepEqual(
+    result.attribution?.perRun.map((one) => [one.sampleId, one.verdict, one.caveats, one.detectionLimit === null, one.trials === null]),
+    [
+      ['s-f1', 'environment-direct', [], true, true],
+      ['s-f2', 'environment-indirect', [STEERED_CAVEAT], true, true],
+      ['s-f3', 'model', [noReactionSplit], false, false],
+    ],
+  );
+  // The Diagnosis's caveats carry each Run's beside its name, a steered
+  // verdict's and a Model verdict's alike, in the Runs' order; then the
+  // method's limits, which are said because a Model verdict is present; then
+  // the Agent every report names.
+  assert.deepEqual(result.caveats, [
+    `Run s-f2: ${STEERED_CAVEAT}`,
+    `Run s-f3: ${noReactionSplit}`,
+    "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
+    'State outside the sandbox and the time of day are never tested.',
+    AGENT_CAVEAT,
   ]);
 });
 

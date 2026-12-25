@@ -385,7 +385,9 @@ function stage2(diagnosis: Diagnosis): string[] {
 
 /**
  * Each verdict beside its basis; a Model verdict beside its Detection limit
- * and its caveats too (spec section J: "What every Model verdict carries").
+ * and its caveats too (spec section J: "What every Model verdict carries"),
+ * and an Environment (indirect) verdict beside the one caveat it carries,
+ * that its steered Step is observed on the Tape and not tested.
  */
 function verdicts(diagnosis: Diagnosis): string[] {
   const attribution = diagnosis.attribution;

@@ -678,6 +678,13 @@ const METHOD_LIMITS = [
 /** The caveat every report carries, whatever its verdicts (ADR-0002). */
 const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a2), not any other agent.";
 
+/** The one caveat beside an Environment (indirect) verdict (contracts section 18, amended 2026-12-25): the steered Step is observed, not tested. */
+const STEERED_CAVEAT =
+  'The steered Step is observed on the Tape, not tested: the Answer split and the Reaction split show a different answer ' +
+  'and a different next Action together, not that the answer is what changed the Action. A Frozen world, where the Model ' +
+  'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
+  'exist in this version.';
+
 test('model-stochastic-a, a fixed seed: Model and never Environment, with no Deciding step, its Detection limit and every caveat the spec requires', async (t) => {
   forbidSockets(t);
   const taskDir = controlTaskDir();
@@ -1132,10 +1139,12 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
       '0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)',
       'material key lookup_runtime (call 1) at Step 1 steered: answer split and reaction split',
     ]);
-    // Only a Model verdict carries a Detection limit and caveats; this is none.
+    // Only a Model verdict carries a Detection limit, and this is none. What
+    // an Environment (indirect) verdict carries is its one caveat: the Step
+    // is observed on the Tape, and nothing here tested it.
     assert.equal(one.detectionLimit, null);
     assert.equal(one.trials, null);
-    assert.deepEqual(one.caveats, []);
+    assert.deepEqual(one.caveats, [STEERED_CAVEAT]);
   }
   for (const run of runs) {
     assert.equal(run.verdict, run.outcome === 'fail' ? 'environment-indirect' : null, `Run ${run.sampleId}`);
@@ -1170,10 +1179,14 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
     })),
   );
 
-  // The method's limits are said beside Model verdicts, and there is none. The
-  // Agent caveat every report carries is the only one, and the Diagnosis's
-  // Detection limit is Stage 0's own.
-  assert.deepEqual(diagnosis.caveats, [AGENT_CAVEAT]);
+  // The method's limits are said beside Model verdicts, and there is none. So
+  // the Diagnosis's caveats are each steered verdict's one caveat, beside its
+  // Run, and the Agent caveat every report carries. The Diagnosis's Detection
+  // limit is Stage 0's own.
+  assert.deepEqual(diagnosis.caveats, [
+    ...failing.map((run) => `Run ${run.sampleId}: ${STEERED_CAVEAT}`),
+    AGENT_CAVEAT,
+  ]);
   assertLimit(diagnosis.detectionLimit, 6, 'the Diagnosis');
   // The requests and the tokens are Stage 0's: six Runs of three Model calls
   // each, and not one request more for the re-checks, the replays or the
@@ -1209,7 +1222,10 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
   for (const one of diagnosis.attribution?.perRun ?? []) {
     assert.ok(markdown.includes(`- Run ${one.sampleId} — environment-indirect\n`));
     assert.ok(markdown.includes('  - basis: material key lookup_runtime (call 1) at Step 1 steered: answer split and reaction split\n'));
+    // Beside the verdict itself: the caveat, and no Detection limit, which is a Model verdict's.
+    assert.ok(markdown.includes(`  - caveat: ${STEERED_CAVEAT}\n`), `Run ${one.sampleId}: its caveat beside its verdict`);
   }
+  assert.equal(markdown.includes('  - Detection limit'), false, 'no verdict here carries a Detection limit');
   for (const run of failing) {
     assert.ok(
       markdown.includes(
@@ -1272,7 +1288,12 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
     failing.length * passing.length,
   );
   assert.match(markdown, /The failing Runs agree on the Deciding step: lookup_runtime \(call 1\)\./);
-  assert.ok(markdown.includes(`## Caveats\n\n- ${AGENT_CAVEAT}\n`));
+  // Every caveat in the Diagnosis's list is on the page: each steered verdict's, then the Agent's.
+  assert.ok(
+    markdown.includes(
+      `## Caveats\n\n${[...failing.map((run) => `Run ${run.sampleId}: ${STEERED_CAVEAT}`), AGENT_CAVEAT].map((caveat) => `- ${caveat}`).join('\n')}\n`,
+    ),
+  );
 });
 
 test('volatile-steering-a on the other draws a fixed seed can give: every Run passing is not flaky, and every Run answered by the stale replica is systematic, since steering is a comparison against a passing Run', async (t) => {
