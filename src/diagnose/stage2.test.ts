@@ -79,13 +79,14 @@ test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 2 and the fail
   const diagnosis = readJson(path.join(dir, 'diagnosis.json'));
   assert.deepEqual(diagnosis['completeness'], { complete: true, reachedStage: '2', reason: null });
 
-  // The experiment record: exactly the eight section-17 fields, one key.
+  // The experiment record: exactly the nine section-17 fields, one key.
   const record = readProbe(dir);
   assert.equal(record.length, 1);
   const entry = record[0] as Record<string, unknown>;
   assert.deepEqual(Object.keys(entry).sort(), [
     'args',
     'classification',
+    'durationMs',
     'live',
     'onFailingPaths',
     'questionKey',
@@ -99,6 +100,8 @@ test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 2 and the fail
   assert.equal(entry['classification'], 'intermittent');
   assert.match(String(entry['requestKey']), /^[0-9a-f]{64}$/);
   assert.notEqual(entry['requestKey'], entry['questionKey']);
+  // The key says how long its live repetitions took, so the Diagnosis's cost can count them.
+  assert.ok(Number.isInteger(entry['durationMs']) && (entry['durationMs'] as number) > 0);
 
   // The pool: six Run answers plus the two failing Runs' three replays each,
   // runs carrying Steps and replays carrying none.
@@ -138,6 +141,14 @@ test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 2 and the fail
 
   // The stage added zero requests: its whole cost is executions.
   assert.equal((diagnosis['cost'] as Record<string, unknown>)['requests'], 12);
+  // Every Sample of every stage is in the duration: six Runs, thirty re-checks,
+  // six replays and three live probes.
+  const cost = diagnosis['cost'] as { durationByStage: { stage: string; samples: number }[]; uncounted: string[] };
+  assert.deepEqual(
+    cost.durationByStage.map((one) => [one.stage, one.samples]),
+    [['0', 6], ['1a', 30], ['1b', 6], ['2', 3]],
+  );
+  assert.deepEqual(cost.uncounted, []);
 
   // The report shows the counts, the evidence and the detection limit.
   const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
@@ -280,6 +291,44 @@ test('a stage 2 record is reused on resume, and a lost one re-runs the stage wit
   assert.ok(
     reused.some((line) => line.includes('stage 2: the experiment record on disk already covers these keys')),
   );
+  // The same Tapes and the same records, read again: the resumed Diagnosis
+  // reports the cost it reported before, to the millisecond.
+  assert.deepEqual(second.diagnosis.cost, first.diagnosis.cost);
+  assert.deepEqual(second.diagnosis.tapes, first.diagnosis.tapes);
+
+  // A record an earlier FlakeDx wrote carries no duration: its repetitions
+  // cannot be counted, so it is not the result. The stage runs again, and
+  // its record then says how long the repetitions took.
+  const recordFile = path.join(dir, 'experiments', 'probe.json');
+  const UNTIMED_FIELDS = [
+    'args',
+    'classification',
+    'live',
+    'onFailingPaths',
+    'questionKey',
+    'recorded',
+    'requestKey',
+    'tool',
+  ];
+  const untimed = (JSON.parse(fs.readFileSync(recordFile, 'utf8')) as Record<string, unknown>[]).map((entry) =>
+    Object.fromEntries(UNTIMED_FIELDS.map((field) => [field, entry[field]])),
+  );
+  assert.deepEqual(Object.keys(untimed[0] ?? {}).length, UNTIMED_FIELDS.length);
+  fs.writeFileSync(recordFile, JSON.stringify(untimed));
+  const retimed: string[] = [];
+  const rerunTimed = await runDiagnose({
+    taskDir,
+    resumeDir: dir,
+    services: realTimeServices(6),
+    onProgress: (line) => retimed.push(line),
+  });
+  assert.equal(rerunTimed.exitCode, 0);
+  assert.ok(retimed.some((line) => line.startsWith('stage 2: probing every recorded question')));
+  assert.equal(retimed.some((line) => line.includes('already covers these keys')), false);
+  const timed = readProbe(dir);
+  assert.equal(timed.length, 1);
+  assert.equal(timed[0]?.['durationMs'] !== undefined, true, 'the repetitions are timed');
+  assert.equal(fs.readdirSync(path.join(dir, 'samples')).length, samplesBefore);
 
   // A crash inside the stage gets the same discard-an-unfinished-experiment
   // rule stage 1b applies: the record and the sandboxes go, the stage re-runs,
@@ -307,4 +356,66 @@ test('a stage 2 record is reused on resume, and a lost one re-runs the stage wit
   const fourth = await runDiagnose({ taskDir, resumeDir: dir, services: realTimeServices(9) });
   assert.equal(fourth.exitCode, 0);
   assert.equal(readProbe(dir).length, 1);
+});
+
+test('a stage that began and did not complete leaves executions no record counts: the cost says so, in words', async (t) => {
+  // The Probe's record is written once, at the end of the stage. A stage that
+  // dies before that leaves its live repetitions on no record at all, so the
+  // cost cannot count them, and must not print a duration that reads as every
+  // Sample's.
+  const taskDir = intermittentTaskDir();
+  const outDir = makeOutDir(t);
+  const first = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 6,
+    maxStage: '2',
+    scriptedReplays: 3,
+    probeFailingReps: 3,
+    services: realTimeServices(1),
+  });
+  assert.equal(first.exitCode, 0);
+  const dir = first.diagnosisDir;
+  const completeCost = first.diagnosis.cost;
+
+  // A crash's leftover: the Probe's record and sandboxes are gone, and with
+  // them the kept sandbox of every replay, so the re-run of stage 2 dies on
+  // its first key, whose pre-state can no longer be read.
+  fs.rmSync(path.join(dir, 'experiments', 'probe.json'));
+  fs.rmSync(path.join(dir, 'experiments', 'probe'), { recursive: true, force: true });
+  const replaysRoot = path.join(dir, 'experiments', 'replays');
+  for (const parent of fs.readdirSync(replaysRoot)) {
+    for (const replay of fs.readdirSync(path.join(replaysRoot, parent))) {
+      fs.rmSync(path.join(replaysRoot, parent, replay, 'fdx'), { recursive: true, force: true });
+    }
+  }
+  await assert.rejects(
+    runDiagnose({ taskDir, resumeDir: dir, services: realTimeServices(10) }),
+    /cannot be read/,
+    'the stage died, and the Diagnosis says so rather than inventing a record',
+  );
+
+  // The honest incomplete record is on disk: the three stages that finished
+  // are counted as they were, and the one that died is named.
+  const diagnosis = readJson(path.join(dir, 'diagnosis.json'));
+  assert.deepEqual(diagnosis['completeness'], { complete: false, reachedStage: '2', reason: 'stopped by a failure' });
+  assert.equal(diagnosis['probe'], null);
+  const cost = diagnosis['cost'] as { durationByStage: { stage: string }[]; uncounted: string[] };
+  assert.deepEqual(cost.durationByStage, completeCost.durationByStage.slice(0, 3));
+  assert.deepEqual(cost.uncounted, [
+    'Stage 2 (Probe) began but did not complete; the live repetitions it made before it stopped are not counted.',
+  ]);
+  assert.deepEqual(diagnosis['tapes'], first.diagnosis.tapes);
+  assert.equal((readJson(path.join(dir, 'state.json'))['stages'] as Record<string, Record<string, unknown>>)['2']?.['status'], 'stopped');
+
+  // The report says it beside the cost, and its duration line does not claim
+  // every Sample.
+  const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.ok(
+    markdown.includes(
+      '- not in that duration: Stage 2 (Probe) began but did not complete; the live repetitions it made before it stopped are not counted.\n',
+    ),
+  );
+  assert.equal(markdown.includes('across all Samples'), false);
+  assert.match(markdown, /- duration: \d+ ms across the Samples that are recorded: /);
 });

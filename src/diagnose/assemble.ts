@@ -2,16 +2,25 @@ import { ApparatusError, resolveBlobRefs, type JsonValue } from '../core/index.t
 import { isMaterial, type ProbeEntry, type RecordedAnswer, type ReverifyEntry } from '../experiments/index.ts';
 import { detectionLimit, failureBound, rate } from '../stats/index.ts';
 import type { TapeReadResult } from '../tape/index.ts';
-import { decideProcedure, type ProbeFinding, type ReplayFindingEntry } from './procedure.ts';
+import { decideProcedure, STAGE_NAMES, type ProbeFinding, type ReplayFindingEntry } from './procedure.ts';
 import type { DerivedState, Stage } from './state.ts';
-import type { Diagnosis, DiagnosisRun, DiagnoseConfig, DiagnosisStep, TapeAnswer } from './types.ts';
+import type {
+  Diagnosis,
+  DiagnosisCost,
+  DiagnosisRun,
+  DiagnoseConfig,
+  DiagnosisStep,
+  StageDuration,
+  TapeAnswer,
+} from './types.ts';
 
 /**
- * Stage 0's reading (spec section J) and the placing of the procedure's
- * decision into the Diagnosis (contracts section 18), as pure functions of
- * persisted results. The decision itself — verdicts, Attribution, Deciding
- * steps, caveats, Detection limit — is `procedure.ts`'s; what runs is only the
- * reading of Tapes into the shapes it decides over.
+ * Stage 0's reading (spec section J), the Diagnosis's cost over every Sample
+ * of it, and the placing of the procedure's decision into the Diagnosis
+ * (contracts section 18), as pure functions of persisted results. The
+ * decision itself — verdicts, Attribution, Deciding steps, caveats, Detection
+ * limit — is `procedure.ts`'s; what runs is only the reading of Tapes into
+ * the shapes it decides over.
  */
 
 /** What assembling a Diagnosis needs, all of it already measured. */
@@ -111,13 +120,99 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
     decidingSteps: [...procedure.decidingSteps],
     caveats: [...procedure.caveats],
     detectionLimit: procedure.detectionLimit,
-    cost: {
-      requests: state.spent.requests,
-      tokens: state.spent.tokens,
-      durationMs: state.samples.reduce((total, sample) => total + sample.durationMs, 0),
-    },
-    tapes: state.samples.map((sample) => sample.sampleId),
+    cost: costOf(state, input),
+    tapes: [
+      ...state.samples.map((sample) => sample.sampleId),
+      ...(input.replays ?? []).flatMap((entry) => entry.samples.map((sample) => sample.sampleId)),
+    ],
   };
+}
+
+/** What a stage's executions are called, for the sentence that says they are not counted. */
+const EXECUTIONS = { '1a': 're-checks', '1b': 'replays', '2': 'live repetitions' } as const;
+
+/** What the Diagnosis spent and how long it took, over every Sample of it, with what could not be counted said in words. */
+function costOf(state: DerivedState, input: AssembleInput): DiagnosisCost {
+  const sum = (values: readonly number[]): number => values.reduce((total, one) => total + one, 0);
+  // What each stage's own record says, null for a stage that left none. The
+  // re-checks and the live repetitions have no Tape: their time is in their
+  // experiment records. The replays have Tapes, read like a Run's.
+  const replays =
+    input.replays === null
+      ? null
+      : {
+          samples: input.replays.reduce((total, entry) => total + entry.samples.length, 0),
+          requests: sum(input.replays.flatMap((entry) => entry.samples.map((sample) => sample.cost.requests))),
+          tokens: sum(input.replays.flatMap((entry) => entry.samples.map((sample) => sample.cost.tokens))),
+          durationMs: sum(input.replays.flatMap((entry) => entry.samples.map((sample) => sample.cost.durationMs))),
+        };
+  const byStage: readonly [Stage, { readonly samples: number; readonly durationMs: number } | null][] = [
+    ['0', { samples: state.samples.length, durationMs: sum(state.samples.map((sample) => sample.durationMs)) }],
+    [
+      '1a',
+      input.reverify === null
+        ? null
+        : {
+            samples: sum(input.reverify.map((entry) => entry.repeats.length)),
+            durationMs: sum(input.reverify.map((entry) => entry.durationMs)),
+          },
+    ],
+    ['1b', replays],
+    [
+      '2',
+      input.probe === null
+        ? null
+        : {
+            samples: sum(input.probe.entries.map((entry) => entry.live.length)),
+            durationMs: sum(input.probe.entries.map((entry) => entry.durationMs)),
+          },
+    ],
+  ];
+  const durationByStage: StageDuration[] = byStage.flatMap(([stage, one]) =>
+    one === null ? [] : [{ stage, samples: one.samples, durationMs: one.durationMs }],
+  );
+  return {
+    // A Model call spent is spent: a discarded Sample's requests are in what
+    // the state says was spent. A replay consults no Model, so adds none.
+    requests: state.spent.requests + (replays?.requests ?? 0),
+    tokens: state.spent.tokens + (replays?.tokens ?? 0),
+    durationMs: sum(durationByStage.map((one) => one.durationMs)),
+    durationByStage,
+    uncounted: uncountedOf(state, input),
+  };
+}
+
+/**
+ * What ran and is not in the cost's duration, in words. A Sample of Stage 0
+ * that never finished its Tape has no recorded time, though its requests are
+ * charged. A stage after 0 writes its record once, at its end: one that began
+ * and did not complete left executions on no record at all, and the stages
+ * after it never began. A stage that did not run made nothing, so it is not
+ * here.
+ */
+function uncountedOf(state: DerivedState, input: AssembleInput): string[] {
+  const out: string[] = [];
+  const discarded = state.discarded.length;
+  if (discarded > 0) {
+    const one = discarded === 1;
+    out.push(
+      `${discarded} Sample${one ? '' : 's'} of Stage 0 ${one ? 'was' : 'were'} discarded unfinished: ` +
+        `the Model requests ${one ? 'it' : 'they'} had made are counted, the time ${one ? 'it' : 'they'} ran for ` +
+        `${one ? 'is' : 'are'} not.`,
+    );
+  }
+  if (!input.complete) {
+    for (const stage of ['1a', '1b', '2'] as const) {
+      if (stage !== input.reachedStage) continue;
+      const recorded = stage === '1a' ? input.reverify : stage === '1b' ? input.replays : input.probe;
+      if (recorded !== null) continue;
+      out.push(
+        `Stage ${STAGE_NAMES[stage]} began but did not complete; the ${EXECUTIONS[stage]} it made before it stopped ` +
+          'are not counted.',
+      );
+    }
+  }
+  return out;
 }
 
 /**

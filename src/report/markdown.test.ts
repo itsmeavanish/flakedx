@@ -51,6 +51,8 @@ function diagnosisOf(spec: {
   readonly replays?: readonly ReplayFindingEntry[];
   readonly probe?: Parameters<typeof assembleDiagnosis>[0]['probe'];
   readonly scriptedReplays?: number;
+  /** Samples a crash left unfinished; none unless given. */
+  readonly discarded?: readonly string[];
 }): Diagnosis {
   const { samples } = spec;
   const complete = spec.complete ?? true;
@@ -68,7 +70,7 @@ function diagnosisOf(spec: {
       probeOtherReps: 2,
       probeOtherKeys: 30,
     },
-    state: { samples: [...samples], discarded: [], spent: { requests: 9, tokens: 135 } },
+    state: { samples: [...samples], discarded: [...(spec.discarded ?? [])], spent: { requests: 9, tokens: 135 } },
     runs: samples
       .filter((sample) => sample.outcome !== null)
       .map((sample) => bareRun(sample.sampleId, sample.outcome ?? 'pass')),
@@ -81,6 +83,12 @@ function diagnosisOf(spec: {
     volatileFields: [],
   });
 }
+
+/** What the fixture's five re-checks of a Run took. */
+const RECHECK_MS = 100;
+
+/** What one fixture Scripted replay took. */
+const REPLAY_MS = 100;
 
 /** Stage 1a's record over the Samples: every verdict reproduces, except the unstable Runs' (one repeat differs). */
 function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string[] = []) {
@@ -96,6 +104,7 @@ function reverifyOf(samples: readonly SampleSummary[], unstable: readonly string
           isUnstable && index === 0 ? (outcome === 'pass' ? ('fail' as const) : ('pass' as const)) : outcome,
         ),
         unstable: isUnstable,
+        durationMs: RECHECK_MS,
       };
     });
 }
@@ -112,7 +121,12 @@ function replaysOf(
       return {
         parentSampleId: sample.sampleId,
         mode: 'flat' as const,
-        samples: outcomes.map((outcome, index) => ({ sampleId: `r-${sample.sampleId}-${index + 1}`, outcome, answers: [] })),
+        samples: outcomes.map((outcome, index) => ({
+          sampleId: `r-${sample.sampleId}-${index + 1}`,
+          outcome,
+          answers: [],
+          cost: { requests: 0, tokens: 0, durationMs: REPLAY_MS },
+        })),
         anyPass: outcomes.includes('pass'),
       };
     });
@@ -257,6 +271,89 @@ test('an incomplete report says so and invents no rate', () => {
   assert.doesNotMatch(markdown, /Wilson interval/);
 });
 
+// ---- the Cost section --------------------------------------------------------
+
+test('the cost says what it counts: the whole, and the same time stage by stage with how many Samples of each', () => {
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'fail', null)];
+  const markdown = diagnosisToMarkdown(
+    diagnosisOf({
+      samples,
+      maxStage: '2',
+      reverify: reverifyOf(samples),
+      replays: replaysOf(samples),
+      probe: probeFinding(),
+    }),
+  );
+  // Stage 0's three Samples at 100 ms; stage 1a's fifteen re-checks (five of
+  // each Run); stage 1b's twenty-four replays at 100 ms; stage 2's three live
+  // repetitions, two of one key and one of another, at 100 ms. The whole is
+  // their sum, the line shows it, and in whole milliseconds the parts add up
+  // to the whole on the page as well as in the JSON.
+  assert.ok(
+    markdown.includes(
+      '## Cost\n\n- requests: 9\n- tokens: 135\n' +
+        "- duration: 3400 ms across all Samples: stage 0's 3 Runs (300 ms), stage 1a's 15 Verifier re-checks (300 ms), " +
+        "stage 1b's 24 Scripted replays (2400 ms), stage 2's 3 live probes (400 ms)\n",
+    ),
+    'the duration line',
+  );
+});
+
+test('Stage 0 alone counts its Runs and its Voids, each by its number', () => {
+  // A Void's time is spent like a Run's: the count says both are in it, each by its own number.
+  const withVoid = diagnosisToMarkdown(
+    diagnosisOf({ samples: [summary('s-a', 'pass', null), summary('s-v', null, 'length')] }),
+  );
+  assert.ok(withVoid.includes("- duration: 200 ms across all Samples: stage 0's 1 Run and 1 Void (200 ms)\n"));
+  const onlyVoids = diagnosisToMarkdown(
+    diagnosisOf({ samples: [summary('s-v', null, 'length'), summary('s-w', null, 'transport')] }),
+  );
+  assert.ok(onlyVoids.includes("- duration: 200 ms across all Samples: stage 0's 2 Voids (200 ms)\n"));
+  const alone = diagnosisToMarkdown(diagnosisOf({ samples: [summary('s-a', 'pass', null)] }));
+  assert.ok(alone.includes("- duration: 100 ms across all Samples: stage 0's 1 Run (100 ms)\n"));
+  // The stage that ran a single Scripted replay of a single failing Run.
+  const failing = summary('s-b', 'fail', null);
+  const replayed = diagnosisToMarkdown(
+    diagnosisOf({
+      samples: [failing],
+      maxStage: '1b',
+      reverify: reverifyOf([failing]),
+      replays: replaysOf([failing], { 's-b': ['fail'] }),
+      scriptedReplays: 1,
+    }),
+  );
+  assert.ok(
+    replayed.includes(
+      "- duration: 300 ms across all Samples: stage 0's 1 Run (100 ms), stage 1a's 5 Verifier re-checks (100 ms), " +
+        "stage 1b's 1 Scripted replay (100 ms)\n",
+    ),
+  );
+});
+
+test('where Samples cannot be counted the duration does not read as the whole, and the report says what is missing', () => {
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'fail', null)];
+  // Stage 1b began and died: its replays are on no record, so the duration is
+  // over what is recorded, and the line says so rather than "all Samples".
+  const died = diagnosisToMarkdown(diagnosisOf({ samples, maxStage: '1b', complete: false, reverify: reverifyOf(samples) }));
+  assert.equal(
+    sectionOf(died, '## Cost'),
+    '## Cost\n\n- requests: 9\n- tokens: 135\n' +
+      "- duration: 600 ms across the Samples that are recorded: stage 0's 3 Runs (300 ms), stage 1a's 15 Verifier re-checks (300 ms)\n" +
+      '- not in that duration: Stage 1b (Scripted replay) began but did not complete; the replays it made before it stopped are not counted.\n',
+  );
+  // A Sample a crash left unfinished: its requests are counted, its time is not, and both are said.
+  const torn = diagnosisToMarkdown(diagnosisOf({ samples: [summary('s-a', 'pass', null)], discarded: ['s-torn'] }));
+  assert.equal(
+    sectionOf(torn, '## Cost'),
+    '## Cost\n\n- requests: 9\n- tokens: 135\n' +
+      "- duration: 100 ms across the Samples that are recorded: stage 0's 1 Run (100 ms)\n" +
+      '- not in that duration: 1 Sample of Stage 0 was discarded unfinished: the Model requests it had made are counted, the time it ran for is not.\n',
+  );
+  for (const markdown of [died, torn]) {
+    assert.equal(markdown.includes('across all Samples'), false, 'no line claims every Sample');
+  }
+});
+
 // ---- the headline, by Attribution -------------------------------------------
 
 /** A complete Diagnosis at stage 2 with one passing and two failing bare Runs, to override the decision of. */
@@ -371,7 +468,14 @@ test('the headline states the Attribution, by the procedure’s table', () => {
 
 // ---- the verdicts ------------------------------------------------------------
 
-test('every verdict sits beside its basis; a Model verdict beside its Detection limit and caveats too', () => {
+/** The one caveat beside an Environment (indirect) verdict (contracts section 18, amended 2026-12-25): the steered Step is observed, not tested. */
+const STEERED_CAVEAT =
+  'The steered Step is observed on the Tape, not tested: the Answer split and the Reaction split show a different answer ' +
+  'and a different next Action together, not that the answer is what changed the Action. A Frozen world, where the Model ' +
+  'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
+  'exist in this version.';
+
+test('every verdict sits beside its basis; a Model verdict beside its Detection limit and caveats too, a steered one beside its caveat', () => {
   const diagnosis = decided('mixed', [
     {
       sampleId: 's-f1',
@@ -381,7 +485,14 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
       trials: null,
       caveats: [],
     },
-    { sampleId: 's-f2', verdict: 'environment-indirect', basis: [], detectionLimit: null, trials: null, caveats: [] },
+    {
+      sampleId: 's-f2',
+      verdict: 'environment-indirect',
+      basis: [],
+      detectionLimit: null,
+      trials: null,
+      caveats: [STEERED_CAVEAT],
+    },
     {
       sampleId: 's-f3',
       verdict: 'model',
@@ -401,8 +512,10 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
   assert.match(markdown, /## Verdicts\n\nAttribution: mixed — 1 Environment \(direct\), 1 Environment \(indirect\), 1 Model\.\n\nA Model verdict names what varies; it does not assign blame\.\n/);
   assert.match(
     markdown,
-    /- Run s-f1 — environment-direct\n {2}- basis: verifier verdict did not reproduce \(2 of 5 repeats differed\)\n {2}- basis: 2 of 12 scripted replays passed\n- Run s-f2 — environment-indirect\n- Run s-f3 — model\n {2}- basis: verifier verdict reproduced \(0 of 5 repeats differed\)\n {2}- basis: 0 of 12 scripted replays passed; the replay pass rate is at most 0\.2209 \(95%, one-sided\)\n {2}- basis: no material key on the path steered the Model\n/,
+    /- Run s-f1 — environment-direct\n {2}- basis: verifier verdict did not reproduce \(2 of 5 repeats differed\)\n {2}- basis: 2 of 12 scripted replays passed\n- Run s-f2 — environment-indirect\n {2}- caveat: The steered Step is observed on the Tape, not tested: [^\n]*\n- Run s-f3 — model\n {2}- basis: verifier verdict reproduced \(0 of 5 repeats differed\)\n {2}- basis: 0 of 12 scripted replays passed; the replay pass rate is at most 0\.2209 \(95%, one-sided\)\n {2}- basis: no material key on the path steered the Model\n/,
   );
+  // The steered verdict's caveat is the Diagnosis's own wording, whole.
+  assert.ok(markdown.includes(`- Run s-f2 — environment-indirect\n  - caveat: ${STEERED_CAVEAT}\n`));
   // The limit's own line, with what it counts: 1 - q^(1/44), the contract's definition.
   assert.ok(
     markdown.includes(
@@ -412,9 +525,11 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
         '  - caveat: Step 1: volatile key build_report (call 1) is intermittent, but was not shown to steer: no Reaction split.\n',
     ),
   );
-  // Only the Model verdict carries a limit or a caveat.
-  assert.equal(markdown.includes('caveat:'), true);
-  assert.equal(/- Run s-f[12] —[^\n]*\n {2}- (Detection limit|caveat)/.test(markdown), false);
+  // Only the Model verdict carries a Detection limit. A caveat sits beside the
+  // Model verdict and beside the steered one, and beside neither other verdict.
+  assert.equal(/- Run s-f[12] —[^\n]*\n {2}- Detection limit/.test(markdown), false);
+  assert.equal(/- Run s-f1 —[^\n]*\n {2}- (Detection limit|caveat)/.test(markdown), false);
+  assert.equal((markdown.match(/ {2}- caveat: /g) ?? []).length, 2);
   // With a Model verdict present, Stage 0's own Detection limit yields to it.
   assert.doesNotMatch(sectionOf(markdown, '## Stage 0 — Runs'), /Detection limit/);
 });
@@ -724,6 +839,7 @@ function probeFinding(): NonNullable<Parameters<typeof assembleDiagnosis>[0]['pr
           },
         ],
         classification: 'intermittent',
+        durationMs: 300,
       },
       {
         requestKey: 'd'.repeat(64),
@@ -736,6 +852,7 @@ function probeFinding(): NonNullable<Parameters<typeof assembleDiagnosis>[0]['pr
         ],
         live: [{ text: 'the index has 7 entries', stateDigest: 'e'.repeat(64), isError: false }],
         classification: 'stable',
+        durationMs: 100,
       },
     ],
     problems: [],

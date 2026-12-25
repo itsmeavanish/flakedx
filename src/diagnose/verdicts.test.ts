@@ -212,8 +212,125 @@ function assertSection18Shape(diagnosisDir: string): void {
 
   assert.ok(Array.isArray(diagnosis['caveats']));
   assert.deepEqual(keysOf(diagnosis['detectionLimit'], 'detectionLimit'), ['at50', 'at95', 'trials']);
-  assert.deepEqual(keysOf(diagnosis['cost'], 'cost'), ['durationMs', 'requests', 'tokens']);
+  // The cost covers every Sample of every stage (ticket 27): the three totals,
+  // the same duration stage by stage, and what could not be counted, in words.
+  const cost = diagnosis['cost'] as Record<string, unknown>;
+  assert.deepEqual(keysOf(cost, 'cost'), ['durationByStage', 'durationMs', 'requests', 'tokens', 'uncounted']);
+  const stagesSeen: string[] = [];
+  for (const one of cost['durationByStage'] as Record<string, unknown>[]) {
+    assert.deepEqual(keysOf(one, 'a stage of the cost'), ['durationMs', 'samples', 'stage']);
+    assert.ok(['0', '1a', '1b', '2'].includes(String(one['stage'])), 'a stage of the procedure');
+    assert.ok(Number.isInteger(one['samples']) && Number.isInteger(one['durationMs']));
+    stagesSeen.push(String(one['stage']));
+  }
+  assert.deepEqual(
+    ['0', '1a', '1b', '2'].filter((stage) => stagesSeen.includes(stage)),
+    stagesSeen,
+    'the stages that ran, in the procedure\u2019s order',
+  );
+  assert.ok(Array.isArray(cost['uncounted']) && (cost['uncounted'] as unknown[]).every((one) => typeof one === 'string'));
   assert.ok(Array.isArray(diagnosis['tapes']));
+}
+
+/** One Tape's `sample_finished`, read from its last line with nothing but the file system; null when the Tape has none. */
+function finishedOf(sampleDir: string): { outcome: string | null; requests: number; tokens: number; durationMs: number } | null {
+  const file = path.join(sampleDir, 'events.jsonl');
+  if (!fs.existsSync(file)) return null;
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line !== '');
+  const last = JSON.parse(lines[lines.length - 1] ?? 'null') as { kind?: string; data?: { outcome: string | null; requests: number; tokens: number; durationMs: number } } | null;
+  return last !== null && last.kind === 'sample_finished' ? last.data ?? null : null;
+}
+
+/** The `sample_started` of a Tape: its first line. */
+function startedOf(sampleDir: string): { sampleId: string; kind: string } {
+  const first = fs.readFileSync(path.join(sampleDir, 'events.jsonl'), 'utf8').split('\n')[0] ?? 'null';
+  return (JSON.parse(first) as { data: { sampleId: string; kind: string } }).data;
+}
+
+/** An experiment record as the tests read it, or null when the stage left none. */
+function recordOf(dir: string, name: string): Record<string, unknown>[] | null {
+  const file = path.join(dir, 'experiments', `${name}.json`);
+  return fs.existsSync(file) ? (readJsonFile(file) as Record<string, unknown>[]) : null;
+}
+
+/**
+ * The Diagnosis's cost covers every Sample of the Diagnosis, and its numbers
+ * are exactly what they say. Recomputed here from what each Sample left on
+ * disk, with none of the product's reading code: the last line of every Tape
+ * under `samples/` and under `experiments/replays/`, and the two experiment
+ * records. A stage that left a record is in the cost; the `tapes` list names
+ * every finished Tape and nothing else.
+ */
+function assertCostIsEverySample(dir: string, diagnosis: Diagnosis): void {
+  const samplesRoot = path.join(dir, 'samples');
+  const runIds = fs.readdirSync(samplesRoot).sort();
+  const runTapes = runIds.map((id) => finishedOf(path.join(samplesRoot, id)));
+  for (const [index, tape] of runTapes.entries()) {
+    assert.ok(tape !== null, `the Stage 0 Sample ${runIds[index]} finished its Tape`);
+  }
+  const sum = (values: readonly number[]): number => values.reduce((total, one) => total + one, 0);
+  const stage0 = {
+    samples: runTapes.length,
+    requests: sum(runTapes.map((one) => one?.requests ?? 0)),
+    tokens: sum(runTapes.map((one) => one?.tokens ?? 0)),
+    durationMs: sum(runTapes.map((one) => one?.durationMs ?? 0)),
+  };
+
+  const reverify = recordOf(dir, 'reverify');
+  const stage1a = reverify === null ? null : {
+    samples: sum(reverify.map((one) => (one['repeats'] as unknown[]).length)),
+    durationMs: sum(reverify.map((one) => one['durationMs'] as number)),
+  };
+
+  const replaysRecord = recordOf(dir, 'replays');
+  const replayDirs = (replaysRecord ?? []).flatMap((entry) =>
+    (entry['samples'] as { sampleId: string }[]).map((sample, index) => ({
+      sampleId: sample.sampleId,
+      dir: path.join(dir, 'experiments', 'replays', String(entry['parentSampleId']), String(index + 1)),
+    })),
+  );
+  const replayTapes = replayDirs.map((one) => {
+    // The Tape in the directory the record names is the Sample the record names.
+    assert.equal(startedOf(one.dir).sampleId, one.sampleId, `the Tape of replay ${one.sampleId} is where the record says`);
+    assert.equal(startedOf(one.dir).kind, 'scripted-replay');
+    const finished = finishedOf(one.dir);
+    assert.ok(finished !== null, `replay ${one.sampleId} finished its Tape`);
+    return finished;
+  });
+  const stage1b = replaysRecord === null ? null : {
+    samples: replayTapes.length,
+    requests: sum(replayTapes.map((one) => one?.requests ?? 0)),
+    tokens: sum(replayTapes.map((one) => one?.tokens ?? 0)),
+    durationMs: sum(replayTapes.map((one) => one?.durationMs ?? 0)),
+  };
+
+  const probe = recordOf(dir, 'probe');
+  const stage2 = probe === null ? null : {
+    samples: sum(probe.map((one) => (one['live'] as unknown[]).length)),
+    durationMs: sum(probe.map((one) => one['durationMs'] as number)),
+  };
+
+  // The duration, stage by stage, is what each stage's own records say; a
+  // stage that left none has no entry; the whole is their sum.
+  const stages: { stage: string; samples: number; durationMs: number }[] = [];
+  const add = (stage: string, one: { samples: number; durationMs: number } | null): void => {
+    if (one !== null) stages.push({ stage, samples: one.samples, durationMs: one.durationMs });
+  };
+  add('0', stage0);
+  add('1a', stage1a);
+  add('1b', stage1b);
+  add('2', stage2);
+  assert.deepEqual(diagnosis.cost.durationByStage, stages);
+  assert.equal(diagnosis.cost.durationMs, sum(stages.map((one) => one.durationMs)), 'the duration is the sum of its stages');
+  // Requests and tokens are every Tape's, the replays' included (they consult no Model, so they add none).
+  assert.equal(diagnosis.cost.requests, stage0.requests + (stage1b?.requests ?? 0));
+  assert.equal(diagnosis.cost.tokens, stage0.tokens + (stage1b?.tokens ?? 0));
+  // Nothing ran that a record does not count.
+  assert.deepEqual(diagnosis.cost.uncounted, []);
+  // The tapes list: every Stage 0 Sample, then every replay in record order.
+  assert.equal(diagnosis.tapes.length, stage0.samples + (stage1b?.samples ?? 0), 'one entry per finished Tape');
+  assert.deepEqual([...diagnosis.tapes.slice(0, stage0.samples)].sort(), runIds, 'every Stage 0 Sample is a Tape of the Diagnosis');
+  assert.deepEqual(diagnosis.tapes.slice(stage0.samples), replayDirs.map((one) => one.sampleId), 'every replay Tape, in record order');
 }
 
 /** The order the report's sections come in (contracts section 21). */
@@ -305,6 +422,7 @@ test('flaky-verifier-a at the default ask: Environment (direct) by the Verifier,
   // Diagnosis on disk and the report have the shapes the contracts give them.
   assertMatchesManifest(diagnosis, taskDir);
   assertSection18Shape(outcome.diagnosisDir);
+  assertCostIsEverySample(outcome.diagnosisDir, diagnosis);
   assertReportPresents(diagnosis, fs.readFileSync(path.join(outcome.diagnosisDir, 'report.md'), 'utf8'));
 });
 
@@ -352,6 +470,7 @@ test('intermittent-tool-a at the default ask: Environment (direct) by the replay
   // the report have the shapes the contracts give them.
   assertMatchesManifest(diagnosis, taskDir);
   assertSection18Shape(outcome.diagnosisDir);
+  assertCostIsEverySample(outcome.diagnosisDir, diagnosis);
   assertReportPresents(diagnosis, fs.readFileSync(path.join(outcome.diagnosisDir, 'report.md'), 'utf8'));
 });
 
@@ -370,6 +489,13 @@ test('the shorter asks apply the procedure to whatever ran, and say what did not
     });
     assert.equal(outcome.exitCode, 0, `--max-stage ${maxStage} reaches the stage it asked for`);
     results[maxStage] = outcome.diagnosis;
+    // Every ask: the cost covers the Samples of the stages that ran, and only those.
+    assertCostIsEverySample(outcome.diagnosisDir, outcome.diagnosis);
+    assert.deepEqual(
+      outcome.diagnosis.cost.durationByStage.map((one) => one.stage),
+      ['0', '1a', '1b'].slice(0, ['0', '1a', '1b'].indexOf(maxStage) + 1),
+      `--max-stage ${maxStage}: the stages that ran are in the cost`,
+    );
   }
 
   // Stage 0 alone decides nothing; the Verifier is stable, so stage 1a adds
@@ -567,6 +693,13 @@ const METHOD_LIMITS = [
 /** The caveat every report carries, whatever its verdicts (ADR-0002). */
 const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a2), not any other agent.";
 
+/** The one caveat beside an Environment (indirect) verdict (contracts section 18, amended 2026-12-25): the steered Step is observed, not tested. */
+const STEERED_CAVEAT =
+  'The steered Step is observed on the Tape, not tested: the Answer split and the Reaction split show a different answer ' +
+  'and a different next Action together, not that the answer is what changed the Action. A Frozen world, where the Model ' +
+  'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
+  'exist in this version.';
+
 test('model-stochastic-a, a fixed seed: Model and never Environment, with no Deciding step, its Detection limit and every caveat the spec requires', async (t) => {
   forbidSockets(t);
   const taskDir = controlTaskDir();
@@ -703,10 +836,15 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
   // Diagnosis on disk has the shape of contracts section 18.
   assertMatchesManifest(diagnosis, taskDir);
   assertSection18Shape(outcome.diagnosisDir);
+  assertCostIsEverySample(outcome.diagnosisDir, diagnosis);
 
-  // The whole cost is Stage 0's: six Runs of three Model calls each, and not
-  // one request more for the re-checks, the replays or the Probe.
+  // The requests and the tokens are Stage 0's: six Runs of three Model calls
+  // each, and not one request more for the re-checks, the replays or the
+  // Probe. Those still took time, and the duration counts every Sample.
   assert.deepEqual([diagnosis.cost.requests, diagnosis.cost.tokens], [18, 270]);
+  assert.deepEqual(diagnosis.cost.durationByStage.map((one) => one.stage), ['0', '1a', '1b', '2']);
+  // A Task with no opaque tool: the Probe was asked nothing, so it executed nothing.
+  assert.deepEqual(diagnosis.cost.durationByStage.at(-1), { stage: '2', samples: 0, durationMs: 0 });
 
   // The report makes the verdict's honesty visible: the verdict, its basis and
   // its Detection limit together, and each caveat with its reason.
@@ -783,6 +921,7 @@ test('model-stochastic-a on the other draws a fixed seed can give: every Run fai
   ]);
   assert.deepEqual(failed.caveats, [...METHOD_LIMITS, AGENT_CAVEAT]);
   assertSection18Shape(allFail.diagnosisDir);
+  assertCostIsEverySample(allFail.diagnosisDir, failed);
   const failedReport = fs.readFileSync(path.join(allFail.diagnosisDir, 'report.md'), 'utf8');
   assertReportPresents(failed, failedReport);
   assert.match(
@@ -817,6 +956,7 @@ test('model-stochastic-a on the other draws a fixed seed can give: every Run fai
   assert.deepEqual(passed.decidingSteps, []);
   assert.deepEqual(passed.caveats, [AGENT_CAVEAT]);
   assertSection18Shape(allPass.diagnosisDir);
+  assertCostIsEverySample(allPass.diagnosisDir, passed);
   const passedReport = fs.readFileSync(path.join(allPass.diagnosisDir, 'report.md'), 'utf8');
   assertReportPresents(passed, passedReport);
   assert.match(passedReport, /Not flaky: 0 of 6 Runs failed\. The unseen failure rate is at most 0\.\d{4} \(95%, one-sided\)\./);
@@ -1014,10 +1154,12 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
       '0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)',
       'material key lookup_runtime (call 1) at Step 1 steered: answer split and reaction split',
     ]);
-    // Only a Model verdict carries a Detection limit and caveats; this is none.
+    // Only a Model verdict carries a Detection limit, and this is none. What
+    // an Environment (indirect) verdict carries is its one caveat: the Step
+    // is observed on the Tape, and nothing here tested it.
     assert.equal(one.detectionLimit, null);
     assert.equal(one.trials, null);
-    assert.deepEqual(one.caveats, []);
+    assert.deepEqual(one.caveats, [STEERED_CAVEAT]);
   }
   for (const run of runs) {
     assert.equal(run.verdict, run.outcome === 'fail' ? 'environment-indirect' : null, `Run ${run.sampleId}`);
@@ -1052,14 +1194,29 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
     })),
   );
 
-  // The method's limits are said beside Model verdicts, and there is none. The
-  // Agent caveat every report carries is the only one, and the Diagnosis's
-  // Detection limit is Stage 0's own.
-  assert.deepEqual(diagnosis.caveats, [AGENT_CAVEAT]);
+  // The method's limits are said beside Model verdicts, and there is none. So
+  // the Diagnosis's caveats are each steered verdict's one caveat, beside its
+  // Run, and the Agent caveat every report carries. The Diagnosis's Detection
+  // limit is Stage 0's own.
+  assert.deepEqual(diagnosis.caveats, [
+    ...failing.map((run) => `Run ${run.sampleId}: ${STEERED_CAVEAT}`),
+    AGENT_CAVEAT,
+  ]);
   assertLimit(diagnosis.detectionLimit, 6, 'the Diagnosis');
-  // The whole cost is Stage 0's: six Runs of three Model calls each, and not
-  // one request more for the re-checks, the replays or the Probe.
+  // The requests and the tokens are Stage 0's: six Runs of three Model calls
+  // each, and not one request more for the re-checks, the replays or the
+  // Probe. The duration counts every Sample: six Runs, thirty re-checks, six
+  // replays and three live probes, and is what their Tapes and records say
+  // when each is read back from the disk.
   assert.deepEqual([diagnosis.cost.requests, diagnosis.cost.tokens], [18, 270]);
+  assertCostIsEverySample(dir, diagnosis);
+  assert.deepEqual(
+    diagnosis.cost.durationByStage.map((one) => [one.stage, one.samples]),
+    [['0', 6], ['1a', 30], ['1b', 6], ['2', 3]],
+  );
+  // Twelve Tapes, the Diagnosis's whole: the six Runs and the six replays. The
+  // re-checks and the live probes leave none, and are timed by their records.
+  assert.equal(diagnosis.tapes.length, 12);
 
   // Which is what the manifest declares. The Diagnosis on disk has the shape
   // of contracts section 18.
@@ -1069,13 +1226,23 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
   // The report makes the path visible end to end.
   const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
   assertReportPresents(diagnosis, markdown);
+  // The cost line says what it counts: every Sample, by stage and by number,
+  // in whole milliseconds that add up to the whole on the page.
+  const costLine = /- duration: (\d+) ms across all Samples: stage 0's 6 Runs \((\d+) ms\), stage 1a's 30 Verifier re-checks \((\d+) ms\), stage 1b's 6 Scripted replays \((\d+) ms\), stage 2's 3 live probes \((\d+) ms\)\n/.exec(markdown);
+  assert.ok(costLine !== null, 'the cost line');
+  const [whole, ...parts] = costLine!.slice(1).map(Number);
+  assert.equal(parts.reduce((total, one) => total + one, 0), whole, 'the parts add up to the whole');
+  assert.equal(whole, diagnosis.cost.durationMs);
   assert.match(markdown, /Flaky: 2 of 6 Runs failed\. Attribution: Environment \(indirect\) — 2 of 2 failing Runs\./);
   assert.match(markdown, /## Verdicts\n\nAttribution: Environment \(indirect\) — 2 of 2 failing Runs\.\n/);
   assert.equal(markdown.includes('A Model verdict names what varies'), false, 'no verdict here is a Model one');
   for (const one of diagnosis.attribution?.perRun ?? []) {
     assert.ok(markdown.includes(`- Run ${one.sampleId} — environment-indirect\n`));
     assert.ok(markdown.includes('  - basis: material key lookup_runtime (call 1) at Step 1 steered: answer split and reaction split\n'));
+    // Beside the verdict itself: the caveat, and no Detection limit, which is a Model verdict's.
+    assert.ok(markdown.includes(`  - caveat: ${STEERED_CAVEAT}\n`), `Run ${one.sampleId}: its caveat beside its verdict`);
   }
+  assert.equal(markdown.includes('  - Detection limit'), false, 'no verdict here carries a Detection limit');
   for (const run of failing) {
     assert.ok(
       markdown.includes(
@@ -1138,7 +1305,12 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
     failing.length * passing.length,
   );
   assert.match(markdown, /The failing Runs agree on the Deciding step: lookup_runtime \(call 1\)\./);
-  assert.ok(markdown.includes(`## Caveats\n\n- ${AGENT_CAVEAT}\n`));
+  // Every caveat in the Diagnosis's list is on the page: each steered verdict's, then the Agent's.
+  assert.ok(
+    markdown.includes(
+      `## Caveats\n\n${[...failing.map((run) => `Run ${run.sampleId}: ${STEERED_CAVEAT}`), AGENT_CAVEAT].map((caveat) => `- ${caveat}`).join('\n')}\n`,
+    ),
+  );
 });
 
 test('volatile-steering-a on the other draws a fixed seed can give: every Run passing is not flaky, and every Run answered by the stale replica is systematic, since steering is a comparison against a passing Run', async (t) => {
@@ -1160,6 +1332,7 @@ test('volatile-steering-a on the other draws a fixed seed can give: every Run pa
   assert.deepEqual(passed.decidingSteps, []);
   assert.deepEqual(passed.caveats, [AGENT_CAVEAT]);
   assertSection18Shape(allPass.diagnosisDir);
+  assertCostIsEverySample(allPass.diagnosisDir, passed);
   const passedReport = fs.readFileSync(path.join(allPass.diagnosisDir, 'report.md'), 'utf8');
   assertReportPresents(passed, passedReport);
   assert.match(passedReport, /Not flaky: 0 of 6 Runs failed\. The unseen failure rate is at most 0\.\d{4} \(95%, one-sided\)\./);
@@ -1230,6 +1403,7 @@ test('volatile-steering-a on the other draws a fixed seed can give: every Run pa
   ]);
   assertLimit(failed.detectionLimit, 14, 'the Diagnosis');
   assertSection18Shape(allFail.diagnosisDir);
+  assertCostIsEverySample(allFail.diagnosisDir, failed);
   const failedReport = fs.readFileSync(path.join(allFail.diagnosisDir, 'report.md'), 'utf8');
   assertReportPresents(failed, failedReport);
   assert.match(

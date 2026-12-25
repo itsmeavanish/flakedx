@@ -34,6 +34,35 @@ function realTimeServices(seed: number): Services {
   };
 }
 
+/**
+ * Real time through the injected services, with the clock and every wait
+ * exposed to the test: the clock moves only when a wait is served, and each
+ * wait is recorded, so a duration the code reports can be checked against the
+ * clock it was measured on.
+ */
+function timedServices(seed: number): { services: Services; now: () => number; waits: number[] } {
+  const time = createVirtualTime();
+  const waits: number[] = [];
+  return {
+    now: () => time.clock.now(),
+    waits,
+    services: {
+      clock: time.clock,
+      rng: createRng(seed),
+      sleeper: {
+        sleep: (ms) =>
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              waits.push(ms);
+              time.clock.advance(ms);
+              resolve();
+            }, ms);
+          }),
+      },
+    },
+  };
+}
+
 /** The seeded flakiness, drawn only from the child contract's seed. */
 const FLAKY_VERIFIER = [
   'import { readFileSync } from "node:fs";',
@@ -177,9 +206,11 @@ test('every Run is restored and re-checked five times, each from a fresh seed', 
 
   const reverifyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-reverify-out-'));
   t.after(() => fs.rmSync(reverifyDir, { recursive: true, force: true }));
+  const timed = timedServices(1);
+  const begunAt = timed.now();
   const result = await reverifyRuns({
     task,
-    services: realTimeServices(1),
+    services: timed.services,
     runs,
     samplesDir: samplesRoot,
     reverifyDir,
@@ -194,7 +225,22 @@ test('every Run is restored and re-checked five times, each from a fresh seed', 
     assert.equal(entry.repeats.length, REVERIFY_REPEATS);
     assert.deepEqual(entry.repeats, expected[index]);
     assert.equal(entry.unstable, expected[index].some((outcome) => outcome !== run.outcome));
+    // Each entry says how long its re-checks took: whole milliseconds on the
+    // injected clock, and more than none, since five Verifiers really ran.
+    assert.ok(Number.isInteger(entry.durationMs), `Run ${run.sampleId}: an integer number of milliseconds`);
+    assert.ok(entry.durationMs > 0, `Run ${run.sampleId}: five re-checks took time on the clock`);
   }
+  // That time is the clock's own, all of it: across the stage the clock moved
+  // by what the entries add up to. A filesystem retry would also move it, and
+  // one outside a re-check (the sandbox-creating restore) is not any
+  // re-check's; none is expected, and the sum may fall short by no more than
+  // what the retries waited.
+  const total = result.entries.reduce((sum, one) => sum + one.durationMs, 0);
+  const advance = timed.now() - begunAt;
+  const poll = Math.min(...timed.waits);
+  const retried = timed.waits.filter((ms) => ms > poll).reduce((sum, ms) => sum + ms, 0);
+  assert.ok(total <= advance, `the re-checks took ${total} ms of the stage's ${advance} ms`);
+  assert.ok(total + retried >= advance, `the stage's ${advance} ms are the re-checks' ${total} ms and at most ${retried} ms of retries`);
   const expectedUnstable = runs
     .filter((run, index) => expected[index].some((outcome) => outcome !== run.outcome))
     .map((run) => run.sampleId);
@@ -259,6 +305,8 @@ test('a Verifier that leaves the kept sandbox unable to restore the Run is recor
   // an invented verdict and not a dead Diagnosis.
   assert.deepEqual(result.entries.map((entry) => entry.repeats), [[], []]);
   assert.deepEqual(result.entries.map((entry) => entry.unstable), [false, false]);
+  // No re-check ran, so none is timed: the honest duration is zero.
+  assert.deepEqual(result.entries.map((entry) => entry.durationMs), [0, 0]);
   assert.equal(result.flakyVerifier, false);
   assert.deepEqual(result.unstableRuns, []);
   assert.deepEqual(result.problems.map((problem) => problem.sampleId), runs.map((run) => run.sampleId));
