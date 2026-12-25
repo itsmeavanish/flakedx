@@ -406,3 +406,47 @@ timer in a test that races a local socket under load. It is written down
 because a project about flaky tests should not shrug at one of its own, and
 because "it passed when I ran it again" is exactly the evidence this project
 exists to refuse.
+
+## 2026-12-25 — ticket 15: eighty Diagnoses, and what they do not say
+
+`flakedx bench offline` walks `tasks/`, runs every seeded Task N times against
+its Policy Model on draw seeds of its own, and writes one result file per
+Task. `flakedx bench report` reads those files and nothing else. At the
+default ask — k = 10, 12 Scripted replays, 20 and 5 Probe repetitions — N = 20
+per Task is 80 Diagnoses in 17 minutes, with no network.
+
+| Task | Expected | Correct of 20 |
+| --- | --- | --- |
+| `flaky-verifier-a` | Environment (direct) | 18 |
+| `intermittent-tool-a` | Environment (direct) | 19 |
+| `model-stochastic-a` | Model | 19 |
+| `volatile-steering-a` | Environment (indirect) | 20 |
+| all | | 76 of 80 (95.00%; 95% Wilson 87.84% to 98.04%) |
+
+Where both the Task and the Diagnosis name a Deciding step, they agreed in 39
+of 39.
+
+Every replicate off the diagonal is the same reading. Ten Runs, ten passes,
+Stage 0 the last stage: the Diagnosis says not flaky, with the unseen failure
+rate at most 0.2589. The Task was seeded to fail about three Runs in ten; ten
+passes in a row is not a misattribution, it is a draw. At the 27.6% Stage 0
+failure rate the benchmark drew, it has probability 3.9%, so about three of
+eighty replicates were expected and four came. A Task that is flaky three
+times in ten looks healthy four times in a hundred at k = 10. No procedure can
+call a flake it never sees, and the score is a floor for that reason alone.
+
+No replicate was given the wrong cause: nothing expected of the Environment
+was called the Model's, or the reverse. With eighty replicates that leaves
+such a misreading's rate anywhere up to 3.7% (95%, one-sided). This is a
+regression test at scale, not an accuracy: each Policy Model was written by
+the project's author from the same understanding as the procedure, and a real
+Model is under no such obligation.
+
+The result files are committed under `docs/evidence/offline-2026-12-25-*`,
+with every off-diagonal replicate's Diagnosis beside them. The Diagnosis
+directories themselves were not kept. The cost lines in them were recorded
+before ticket 27 and count Stage 0's time only.
+
+The implementing agent built and tested all of this and was cut off by an
+account limit before writing this entry or closing the ticket. The numbers
+are from its runs, re-read from the result files.
