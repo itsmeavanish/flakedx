@@ -532,7 +532,8 @@ h3 { margin: 13pt 0 4pt; font-size: 11.5pt; }
 h4 { margin: 11pt 0 3pt; font-size: 10.5pt; }
 p { margin: 0 0 7pt; orphans: 2; widows: 2; }
 ul, ol { margin: 0 0 7pt; padding-left: 17pt; }
-li { margin: 0 0 2pt; }
+ol { break-inside: avoid; page-break-inside: avoid; }
+li { margin: 0 0 2pt; break-inside: avoid; page-break-inside: avoid; }
 table { width: 100%; margin: 7pt 0 10pt; border-collapse: collapse; font-size: 9pt; break-inside: avoid; page-break-inside: avoid; }
 th, td { border: 1px solid #bbb; padding: 3pt 5pt; vertical-align: top; text-align: left; }
 th { background: #f1f1f1; }
@@ -540,7 +541,7 @@ pre { margin: 6pt 0 9pt; padding: 5pt 6pt; border: 1px solid #ddd; background: #
 code { font-family: Consolas, "Courier New", monospace; font-size: 0.9em; }
 blockquote { margin: 7pt 0 8pt; padding: 1pt 0 1pt 9pt; border-left: 3px solid #bbb; color: #222; break-inside: avoid; page-break-inside: avoid; }
 blockquote p:last-child { margin-bottom: 0; }
-img { display: block; max-width: 100%; height: auto; margin: 6pt 0; break-inside: avoid; page-break-inside: avoid; }
+img { display: block; max-width: 100%; max-height: 205mm; width: auto; height: auto; margin: 6pt auto; break-inside: avoid; page-break-inside: avoid; }
 a { color: #0645ad; text-decoration: none; }
 hr { margin: 11pt 0; border: 0; border-top: 1px solid #ccc; }
 @media screen { body { max-width: 172mm; margin: 12mm auto; } }
