@@ -16,6 +16,7 @@ export type {
 } from './replays.ts';
 export {
   classifyKey,
+  probeRequests,
   PROBE_FAILING_REPS,
   PROBE_OTHER_KEYS,
   PROBE_OTHER_REPS,
@@ -23,4 +24,12 @@ export {
   questionKey,
   requestKey,
 } from './probe.ts';
-export type { KeyClassification, PooledAnswer } from './probe.ts';
+export type {
+  KeyClassification,
+  PooledAnswer,
+  ProbeEntry,
+  ProbeOptions,
+  ProbeProblem,
+  ProbeResult,
+  RecordedAnswer,
+} from './probe.ts';
