@@ -30,3 +30,4 @@ export type {
 } from './score.ts';
 export { loadResult, offlineResult, parseResult, saveResult, taskResultDir } from './results.ts';
 export type { OfflineResultParts } from './results.ts';
+export { scoreMarkdown, scoreTable } from './table.ts';
