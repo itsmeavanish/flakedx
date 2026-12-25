@@ -4,14 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRng, createVirtualTime, type Services } from '../core/index.ts';
+import { createRng, createVirtualTime, type JsonValue, type Services } from '../core/index.ts';
 import { decidingStepsSummary, runDiagnose, type Diagnosis } from './index.ts';
 
 type T = import('node:test').TestContext;
 
-// The procedure end to end (spec section J): every stage runs for real on the
-// committed seeded Tasks, the Tapes are read back, and the Diagnosis says what
-// the Task's manifest declares it should. No network; every draw is seeded.
+// The core tests (spec section "Testing Decisions", end to end): every stage
+// runs for real on the committed seeded Tasks, the Tapes are read back, and
+// the Diagnosis says what each Task's manifest declares it should — the
+// Attribution, and the Deciding step by tool name and occurrence. No network;
+// every draw is seeded, and the seeds each test relies on are named.
 
 /** Real time that flows through the injected services (children are real). */
 function realTimeServices(seed: number): Services {
@@ -322,4 +324,227 @@ test('a Task flaky purely because of the Model: Model, with its Detection limit 
   assert.equal(allFail.diagnosis.stage0.fails, 2);
   assert.equal(allFail.diagnosis.attribution?.value, 'systematic');
   assert.deepEqual(allFail.diagnosis.attribution?.perRun.map((one) => one.verdict), ['model', 'model']);
+});
+
+// ---- the control: a Task flaky purely because of the Model -------------------
+
+/** Reads one of a Diagnosis's JSON files. */
+function readJsonFile(file: string): unknown {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+/** The string value of `key` in an Action's JSON arguments, or undefined when the arguments hold no such string. */
+function stringArg(args: JsonValue, key: string): string | undefined {
+  const value: JsonValue | undefined =
+    typeof args === 'object' && args !== null && !Array.isArray(args) ? args[key] : undefined;
+  return typeof value === 'string' ? value : undefined;
+}
+
+/** The committed model-stochastic seeded Task's directory: the control of spec section K. */
+function controlTaskDir(): string {
+  return seededTaskDir('model-stochastic-a');
+}
+
+/** The Detection limit over `trials` trials, by the contract's own definition (section 16): 1 - q^(1/trials). */
+function limitOver(trials: number): { trials: number; at50: number; at95: number } {
+  return { trials, at50: 1 - 0.5 ** (1 / trials), at95: 1 - 0.05 ** (1 / trials) };
+}
+
+/** Asserts that `limit` is the contract's Detection limit over `trials` trials, within floating-point arithmetic. */
+function assertLimit(
+  limit: { readonly trials: number; readonly at50: number; readonly at95: number } | null | undefined,
+  trials: number,
+  what: string,
+): void {
+  const wanted = limitOver(trials);
+  assert.ok(limit !== null && limit !== undefined, `${what} carries a Detection limit`);
+  assert.equal(limit.trials, trials, `${what}: the trials the limit counts`);
+  assert.ok(Math.abs(limit.at50 - wanted.at50) < 1e-12, `${what}: at50 is ${limit.at50}`);
+  assert.ok(Math.abs(limit.at95 - wanted.at95) < 1e-12, `${what}: at95 is ${limit.at95}`);
+}
+
+/** The limits of the method a Model verdict is read with (spec section J), then the Agent every report names. */
+const METHOD_LIMITS = [
+  "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
+  'State outside the sandbox and the time of day are never tested.',
+  "Results describe FlakeDx's reference Agent (profile a1), not any other agent.",
+];
+
+test('model-stochastic-a, a fixed seed: Model and never Environment, with no Deciding step, its Detection limit and every caveat the spec requires', async (t) => {
+  const taskDir = controlTaskDir();
+  const outDir = makeOutDir(t);
+  // Services seeded 1, k = 6: the pinned draw is fail, pass, fail, pass, pass,
+  // pass. The replay and Probe counts are shrunk the way the spec lets a test
+  // do; the defaults themselves run through the CLI.
+  const outcome = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 6,
+    scriptedReplays: 3,
+    probeFailingReps: 3,
+    services: realTimeServices(1),
+  });
+
+  assert.equal(outcome.exitCode, 0);
+  const diagnosis = outcome.diagnosis;
+  assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '2', reason: null });
+  assert.deepEqual(
+    [diagnosis.stage0.k, diagnosis.stage0.passes, diagnosis.stage0.fails, diagnosis.stage0.voids],
+    [6, 4, 2, 0],
+  );
+
+  // Nothing in the Environment varies. Every Run asked the two reads in the
+  // same state and got the same answers, passing and failing alike; only what
+  // the Model then wrote differs: a wrong total (the order's 3 items at the
+  // first rate listed, 40) in a failing Run, the right one (3 x 70) in a passing.
+  const runs = diagnosis.runs;
+  assert.deepEqual(
+    runs.map((run) => run.outcome),
+    ['fail', 'pass', 'fail', 'pass', 'pass', 'pass'],
+  );
+  for (const run of runs) {
+    assert.equal(run.steps.length, 3, `Run ${run.sampleId}: read, write, answer`);
+    assert.deepEqual(
+      run.steps[0]?.actions.map((action) => [action.name, stringArg(action.args, 'path')]),
+      [
+        ['read_file', 'rates.txt'],
+        ['read_file', 'order.txt'],
+      ],
+    );
+    assert.equal(run.steps[1]?.actions[0]?.name, 'write_file');
+  }
+  assert.equal(new Set(runs.map((run) => JSON.stringify(run.steps[0]?.observations))).size, 1);
+  assert.equal(runs.some((run) => run.steps.some((step) => step.isError)), false);
+  const written = (run: (typeof runs)[number]): string | undefined =>
+    stringArg(run.steps[1]?.actions[0]?.args ?? null, 'content');
+  const failing = runs.filter((run) => run.outcome === 'fail');
+  assert.deepEqual(failing.map(written), ['120', '120']);
+  assert.deepEqual(runs.filter((run) => run.outcome === 'pass').map(written), ['210', '210', '210', '210']);
+
+  // Stage 1a: the Verifier is deterministic. No verdict moved in five re-checks
+  // on any of the six final workspaces.
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  const reverify = readJsonFile(path.join(outcome.diagnosisDir, 'experiments', 'reverify.json')) as {
+    sampleId: string;
+    originalOutcome: string;
+    repeats: string[];
+    unstable: boolean;
+  }[];
+  assert.equal(reverify.length, 6);
+  for (const entry of reverify) {
+    assert.deepEqual(entry.repeats, Array.from({ length: 5 }, () => entry.originalOutcome));
+    assert.equal(entry.unstable, false);
+  }
+
+  // Stage 1b: a failing Run's own Actions fail when re-issued, every time.
+  assert.ok(diagnosis.replays !== null);
+  assert.equal(diagnosis.replays.count, 3);
+  assert.deepEqual(
+    diagnosis.replays.entries.map((entry) => [entry.parentSampleId, entry.passes, entry.anyPass]),
+    failing.map((run) => [run.sampleId, 0, false]),
+  );
+
+  // Stage 2: the Task has no opaque tool, so it has no Request key and the
+  // Probe had nothing to ask. "Every key is stable" therefore holds with
+  // nothing behind it: no key is classified at all, and none is material.
+  assert.ok(diagnosis.probe !== null);
+  assert.equal(diagnosis.probe.keys, 0);
+  assert.deepEqual(diagnosis.probe.byClass, { stable: 0, cosmetic: 0, semantic: 0, intermittent: 0, unprobed: 0 });
+  assert.deepEqual(diagnosis.probe.materialOnFailingPaths, []);
+  assert.deepEqual(diagnosis.probe.material, []);
+  assert.deepEqual(readJsonFile(path.join(outcome.diagnosisDir, 'experiments', 'probe.json')), []);
+
+  // Never Environment: both failing Runs are Model, and no Run carries another
+  // verdict than that, or none. That is what the manifest declares.
+  const expected = expectedOf(taskDir);
+  assert.deepEqual([expected.attribution, expected.decidingStep], ['model', null]);
+  assert.equal(diagnosis.attribution?.value, 'model');
+  assert.deepEqual(diagnosis.attribution?.counts, { 'environment-direct': 0, 'environment-indirect': 0, model: 2 });
+  assert.deepEqual(
+    diagnosis.attribution?.perRun.map((one) => one.sampleId),
+    failing.map((run) => run.sampleId),
+  );
+  for (const run of runs) {
+    assert.equal(run.verdict, run.outcome === 'fail' ? 'model' : null, `Run ${run.sampleId}`);
+  }
+
+  // What every Model verdict carries (spec section J), bullet by bullet.
+  for (const one of diagnosis.attribution?.perRun ?? []) {
+    assert.equal(one.verdict, 'model');
+    assert.deepEqual(one.basis, [
+      'verifier verdict reproduced (0 of 5 repeats differed)',
+      '0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)',
+      'no Request key on the path: no opaque tool was asked, so no answer could steer the Model',
+    ]);
+    // The Detection limit, computed from the replays, the live probes and the
+    // recorded answers at the failing-path keys: here the replays alone, and
+    // the count is there to be checked beside the claim.
+    assert.deepEqual(one.trials, { replays: 3, liveProbes: 0, recordedAnswers: 0 });
+    assertLimit(one.detectionLimit, 3, `Run ${one.sampleId}`);
+    // Every volatile key not shown to steer, every cosmetic key, every unprobed
+    // key: the path holds no key, so each list is empty, and nothing else is
+    // left open for this Run.
+    assert.deepEqual(one.caveats, []);
+  }
+  // The limits of the method, said once beside the verdicts, and nothing else.
+  assert.deepEqual(diagnosis.caveats, [...METHOD_LIMITS]);
+  // The Diagnosis's Detection limit is the weakest Model verdict's.
+  assertLimit(diagnosis.detectionLimit, 3, 'the Diagnosis');
+
+  // No Deciding step: one entry per failing Run, naming no Action, which is
+  // exactly what the manifest expects.
+  assert.deepEqual(
+    diagnosis.decidingSteps,
+    failing.map((run) => ({
+      sampleId: run.sampleId,
+      kind: 'none',
+      actions: [],
+      evidence: { kind: 'none', route: 'model', note: 'None found in this tier.' },
+    })),
+  );
+  const summary = decidingStepsSummary(
+    diagnosis.decidingSteps,
+    failing.map((run) => run.sampleId),
+  );
+  assert.deepEqual(summary.perRun.map((one) => one.actions), [[], []]);
+  assert.equal(summary.agree, true);
+  assert.deepEqual(summary.perRun[0]?.actions, expected.decidingStep === null ? [] : [expected.decidingStep]);
+
+  // The whole cost is Stage 0's: six Runs of three Model calls each, and not
+  // one request more for the re-checks, the replays or the Probe.
+  assert.deepEqual([diagnosis.cost.requests, diagnosis.cost.tokens], [18, 270]);
+
+  // The report makes the verdict's honesty visible: the verdict, its basis and
+  // its Detection limit together, and each caveat with its reason.
+  const markdown = fs.readFileSync(path.join(outcome.diagnosisDir, 'report.md'), 'utf8');
+  assert.match(
+    markdown,
+    /Flaky: 2 of 6 Runs failed\. Attribution: Model — 2 of 2 failing Runs; nothing in the Environment was shown to differ between passing and failing\./,
+  );
+  assert.match(markdown, /The Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore\./);
+  assert.match(
+    markdown,
+    /## Stage 2 — Probe\n\nNo opaque tool was asked in any Run or replay, so there was no question to put to the Environment again\. Nothing was probed\./,
+  );
+  assert.equal(markdown.includes('live repetitions per failing-path key'), false, 'no live repetition ran');
+  assert.match(markdown, /A Model verdict names what varies; it does not assign blame\./);
+  for (const one of diagnosis.attribution?.perRun ?? []) {
+    assert.ok(
+      markdown.includes(
+        `- Run ${one.sampleId} — model\n` +
+          '  - basis: verifier verdict reproduced (0 of 5 repeats differed)\n' +
+          '  - basis: 0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)\n' +
+          '  - basis: no Request key on the path: no opaque tool was asked, so no answer could steer the Model\n' +
+          "  - Detection limit over 3 trials (3 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path): " +
+          'a misbehaviour rate of 0.2063 would still be missed half the time, 0.6316 in 19 of 20 diagnoses.\n',
+      ),
+      `Run ${one.sampleId}'s verdict, basis and Detection limit sit together in the report`,
+    );
+    assert.ok(markdown.includes(`- Run ${one.sampleId} — none. None found in this tier.\n`));
+  }
+  assert.match(markdown, /The failing Runs agree: none has a Deciding step\./);
+  assert.ok(
+    markdown.includes(`## Caveats\n\n${METHOD_LIMITS.map((caveat) => `- ${caveat}`).join('\n')}\n`),
+    'every caveat, each with its reason',
+  );
 });
