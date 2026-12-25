@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ConfigurationError, FlakeDxError, createRng, createVirtualTime, type Services } from '../core/index.ts';
-import { RESULT_FILE, offlineResult, readReport, saveResult, type BenchReplicate, type BenchResult } from './index.ts';
+import { RESULT_FILE, liveResult, offlineResult, readReport, saveResult, type BenchReplicate, type BenchResult } from './index.ts';
 
 // What `bench report` reads (contracts section 20): the result files it is
 // given, each parsed strictly, and nothing else. Two files it will not pool,
@@ -21,38 +21,40 @@ function virtualServices(): Services {
   return { clock: time.clock, sleeper: time.sleeper, rng: createRng(1) };
 }
 
-/** The result file of one Task: one replicate, scored and correct. */
+/** A replicate that was scored and was correct. */
+const REPLICATE: BenchReplicate = {
+  diagnosisId: 'd-000000000001',
+  attribution: 'environment-direct',
+  expected: 'environment-direct',
+  correct: true,
+  decidingExpected: STEP,
+  decidingActual: STEP,
+  decidingRank: 1,
+  cost: { requests: 8, tokens: 120, durationMs: 4000 },
+  complete: true,
+  stopped: null,
+  decidingNamed: true,
+  voids: 0,
+};
+
+/** The result file of one offline Task: one replicate, scored and correct. */
 function aResult(taskId: string): BenchResult {
-  const replicate: BenchReplicate = {
-    diagnosisId: 'd-000000000001',
-    attribution: 'environment-direct',
-    expected: 'environment-direct',
-    correct: true,
-    decidingExpected: STEP,
-    decidingActual: STEP,
-    decidingRank: 1,
-    cost: { requests: 8, tokens: 120, durationMs: 4000 },
-    complete: true,
-    stopped: null,
-    decidingNamed: true,
-    voids: 0,
-  };
-  return offlineResult({ taskId, taskHash: 'a'.repeat(64), config: CONFIG, replicates: [replicate] }, '0.1.0');
+  return offlineResult({ taskId, taskHash: 'a'.repeat(64), config: CONFIG, replicates: [REPLICATE] }, '0.1.0');
 }
 
-/** A result file on disk that a later `bench live` might write: the same shape, its own mode and label. */
-function writeLiveFile(dir: string): string {
-  const file = path.join(dir, 'control-live-a', RESULT_FILE);
-  const live = JSON.parse(JSON.stringify(aResult('control-live-a'))) as Record<string, unknown>;
-  live['mode'] = 'live';
-  live['label'] = 'live Model: groq/openai/gpt-oss-20b';
-  live['provider'] = 'groq';
-  live['model'] = 'openai/gpt-oss-20b';
-  (live['config'] as Record<string, unknown>)['provider'] = 'groq';
-  (live['config'] as Record<string, unknown>)['model'] = 'openai/gpt-oss-20b';
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(live)}\n`);
-  return file;
+/** The result file of one live Task, as `bench live` writes it: the same replicates under the live label, the Model named. */
+function aLiveResult(taskId: string): BenchResult {
+  return liveResult(
+    {
+      taskId,
+      taskHash: 'b'.repeat(64),
+      config: { ...CONFIG, provider: 'groq', model: 'openai/gpt-oss-20b', maxRequests: 60 },
+      provider: 'groq',
+      model: 'openai/gpt-oss-20b',
+      replicates: [{ ...REPLICATE, diagnosisId: 'd-000000000002' }],
+    },
+    '0.1.0',
+  );
 }
 
 test('readReport reads the result files it is given, in order, and nothing else', async (t) => {
@@ -77,19 +79,30 @@ test('readReport reads the result files it is given, in order, and nothing else'
   assert.deepEqual(await readReport([], services), { ok: true, results: [] });
 });
 
-test('a live result file is not pooled, and the reason names the file and says why', async (t) => {
+test('live result files pool with each other, and not with an offline one; the reason names each file as what it is', async (t) => {
   const resultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-bench-report-live-'));
   t.after(() => fs.rmSync(resultDir, { recursive: true, force: true }));
   const services = virtualServices();
   const offline = await saveResult(services, resultDir, aResult('flaky-verifier-a'));
-  const live = writeLiveFile(resultDir);
-  const reading = await readReport([offline, live], services);
-  assert.deepEqual(reading, {
+  const control = await saveResult(services, resultDir, aLiveResult('control-live-a'));
+  // Two live files are results of one kind: pooled, as two offline ones are.
+  const verifier = await saveResult(services, path.join(resultDir, 'again'), aLiveResult('flaky-verifier-a'));
+  const bothLive = await readReport([control, verifier], services);
+  assert.ok(bothLive.ok);
+  assert.deepEqual(
+    bothLive.results.map((one) => [one.taskId, one.mode]),
+    [['control-live-a', 'live'], ['flaky-verifier-a', 'live']],
+  );
+  // A live file and an offline one measure different things.
+  const NOT_POOLED = '; a live result and a simulation measure different things and are not pooled in one table';
+  assert.deepEqual(await readReport([offline, control], services), {
     ok: false,
-    reason: `${live} is a live result file; this version scores offline files only (ticket 16 builds bench live)`,
+    reason: `${control} is a live result file and ${offline} an offline one${NOT_POOLED}`,
   });
-  // Whichever way round they are given, it is the live file that is named.
-  assert.deepEqual(await readReport([live, offline], services), reading);
+  assert.deepEqual(await readReport([control, offline], services), {
+    ok: false,
+    reason: `${offline} is an offline result file and ${control} a live one${NOT_POOLED}`,
+  });
 });
 
 test('the same Task twice is not pooled, and the reason names both files and the Task', async (t) => {

@@ -22,6 +22,17 @@ export const SIMULATION_NOTE =
   "Measures the procedure against each Task's stated model of behaviour: the Policy Model its author wrote. " +
   'It is not an accuracy on real Models.';
 
+/**
+ * The label every live output carries, verbatim (ticket 16): each number
+ * comes from one Diagnosis per Task against a real Model, so n is what it is.
+ */
+export const LIVE_LABEL = 'live: each replicate is one Diagnosis against a real Model';
+
+/** The sentence beside the label: what a live result is, and how little of it there is. */
+export const LIVE_NOTE =
+  'Each number comes from the Diagnoses listed and from no others: read n beside every proportion. ' +
+  'A Diagnosis is itself a random draw.';
+
 /** The file name of a Task's result file, inside its directory under the result directory. */
 export const RESULT_FILE = 'result.json';
 
@@ -94,9 +105,9 @@ export interface BenchResult {
   readonly provider: string | null;
   readonly model: string | null;
   readonly flakedxVersion: string;
-  /** Exactly `SIMULATION_LABEL` for an offline file. */
+  /** `SIMULATION_LABEL` for an offline file, exactly; `LIVE_LABEL` for one `bench live` wrote. */
   readonly label: string;
-  /** The sentence saying what the result measures and that it is not an accuracy on real Models. */
+  /** The sentence beside the label: what the result measures and, offline, that it is not an accuracy on real Models. */
   readonly note: string;
   /** The ask every replicate of this file ran under. */
   readonly config: DiagnoseConfig;

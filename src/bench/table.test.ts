@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  LIVE_LABEL,
+  LIVE_NOTE,
   SIMULATION_LABEL,
   scoreMarkdown,
   scoreTable,
@@ -334,4 +336,60 @@ test('when a replicate’s time leaves out Samples that ran, each Cost line says
   assert.ok(scoreMarkdown(files).includes(note));
   // And with every replicate's time whole, nothing says otherwise.
   assert.equal(scoreTable(fourFiles()).includes('leaves out Samples that ran'), false);
+});
+
+/** A live result file of one Task, as `bench live` writes it: the same replicates under the live label, the Model named. */
+function aLiveFile(): BenchResult {
+  return {
+    ...aResult('control-live-a', 'model', null, [aReplicate({ diagnosisId: 'd-000000000001', attribution: 'model' })]),
+    mode: 'live',
+    provider: 'groq',
+    model: 'openai/gpt-oss-20b',
+    label: LIVE_LABEL,
+    note: LIVE_NOTE,
+    config: { ...CONFIG, k: 8, provider: 'groq', model: 'openai/gpt-oss-20b', maxRequests: 60 },
+  };
+}
+
+const LIVE_COST =
+  'Live, every request went to the provider each result file names: the requests and the tokens listed were spent on it.';
+
+test('a live result is tabled as live: its own title, label and sentence, the Model named, and the offline words nowhere', () => {
+  const live = aLiveFile();
+  const lines = squashed(scoreTable([live]));
+  assert.equal(lines[0], 'FlakeDx live benchmark: score table');
+  assert.equal(lines[1], `What this is: ${LIVE_LABEL}.`);
+  assert.equal(lines[2], LIVE_NOTE);
+  // What one replicate was, and against whom.
+  assert.ok(lines.includes(
+    'Each replicate is one Diagnosis against groq/openai/gpt-oss-20b at k = 8, max-stage 2 (12 scripted replays per failing Run; ' +
+      '20 and 5 Probe repetitions; 30 other keys at most), with a cap of 60 requests.',
+  ));
+  assert.ok(lines.includes(LIVE_COST));
+  assert.ok(lines.includes('control-live-a'));
+  // The offline words are not there to be read past.
+  assert.equal(lines.join('\n').includes(SIMULATION_LABEL), false);
+  assert.equal(lines.join('\n').includes('NOT an accuracy on real Models'), false);
+  assert.equal(lines.join('\n').includes('nothing was sent to a provider'), false);
+  // The same table as Markdown.
+  const markdown = scoreMarkdown([live]);
+  assert.ok(markdown.startsWith(`# FlakeDx live benchmark: score table\n\n**What this is: ${LIVE_LABEL}.**\n\n${LIVE_NOTE}\n`));
+  assert.ok(markdown.includes('against groq/openai/gpt-oss-20b at k = 8'));
+  assert.equal(markdown.includes(SIMULATION_LABEL), false);
+  // No model named: the provider's default is said to be that.
+  const unnamed: BenchResult = { ...live, model: null, config: { ...live.config, model: null } };
+  assert.ok(
+    squashed(scoreTable([unnamed])).some((line) => line.startsWith('Each replicate is one Diagnosis against groq (its default model) at k = 8')),
+  );
+});
+
+test('files of both kinds in one table are named as that, whichever way round they come', () => {
+  // `bench report` refuses to pool them; a caller of the function itself is told what it is looking at.
+  const offline = aResult('alpha', 'environment-direct', STEP, [aReplicate()]);
+  for (const results of [[offline, aLiveFile()], [aLiveFile(), offline]]) {
+    const lines = squashed(scoreTable(results));
+    assert.equal(lines[0], 'FlakeDx benchmark: score table');
+    assert.equal(lines[1], 'What this is: a mix of offline and live result files.');
+    assert.ok(lines[2]?.includes('Score them apart.'), lines.join('\n'));
+  }
 });

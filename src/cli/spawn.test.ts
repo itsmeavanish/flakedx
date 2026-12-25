@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { LIVE_LABEL, LIVE_NOTE, SIMULATION_LABEL } from '../bench/index.ts';
 import { diagnosisToHtml } from '../report/index.ts';
 import type { Diagnosis } from '../diagnose/index.ts';
 
@@ -51,7 +52,8 @@ function runCli(args: string[], env: NodeJS.ProcessEnv = {}): Promise<Spawned> {
   });
 }
 
-function makeTaskDir(t: T, voiding = false): string {
+/** A temp Task; `expected` is given for a Task a live benchmark may score (`bench live` reads the expectation and never the policy). */
+function makeTaskDir(t: T, voiding = false, expected?: { attribution: string; decidingStep: null }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-spawn-task-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, 'workspace'));
@@ -70,6 +72,7 @@ function makeTaskDir(t: T, voiding = false): string {
       verifier: { argv: [process.execPath, '-e', 'process.exit(0)'], timeoutMs: 20_000 },
       drawSeed: 20261222,
       policy: './policy.mts',
+      ...(expected === undefined ? {} : { expected }),
     }),
   );
   const policy = voiding
@@ -386,6 +389,63 @@ test('a budget stop on the provider path discards the Sample in flight and exits
   };
   assert.equal(diagnosis.completeness.reason, 'budget');
   assert.equal(diagnosis.stage0.passes, 1);
+});
+
+test('the live benchmark: bench live against a stubbed base URL, again, then bench report of what it wrote', async (t) => {
+  const taskDir = makeTaskDir(t, false, { attribution: 'not-flaky', decidingStep: null });
+  const outDir = makeOutDir(t);
+  const ledgerPath = path.join(outDir, 'ledger.json');
+  // Every Run is one request: a final answer with no tool calls, and the Verifier passes.
+  const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        JSON.stringify({
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Done at once.' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 30, completion_tokens: 5, total_tokens: 35 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+
+  const live = [
+    'bench', 'live', taskDir, '--model', 'stub/model', '--k', '2', '--max-requests', '6',
+    '--base-url', `http://127.0.0.1:${address.port}`,
+    '--ledger-path', ledgerPath,
+    '--out', path.join(outDir, 'bench'),
+  ];
+  const run = await runCli(live, { GROQ_API_KEY: 'stub-key-not-real' });
+  assert.equal(run.code, 0, `stderr: ${run.stderr}\nstdout: ${run.stdout}`);
+  // The label is the first line, before any number; the offline words are nowhere.
+  assert.ok(run.stdout.startsWith(`${LIVE_LABEL}. ${LIVE_NOTE}\n`), run.stdout);
+  assert.equal(run.stdout.includes(SIMULATION_LABEL), false);
+  const resultFile = path.join(outDir, 'bench', 'spawn-test', 'result.json');
+  assert.equal(run.stdout.split('\n').at(-2), `score with: flakedx bench report ${resultFile}`, run.stdout);
+  const result = JSON.parse(fs.readFileSync(resultFile, 'utf8')) as {
+    mode: string; provider: string; model: string; label: string;
+    replicates: { complete: boolean; correct: boolean; cost: { requests: number } }[];
+  };
+  assert.deepEqual([result.mode, result.provider, result.model, result.label], ['live', 'groq', 'stub/model', LIVE_LABEL]);
+  assert.deepEqual(result.replicates.map((one) => [one.complete, one.correct, one.cost.requests]), [[true, true, 2]]);
+
+  // The same command again: nothing left to run, and nothing spent.
+  const again = await runCli(live, { GROQ_API_KEY: 'stub-key-not-real' });
+  assert.equal(again.code, 0, `stderr: ${again.stderr}`);
+  assert.ok(again.stdout.includes('spawn-test: 1 of 1 replicates already there; none to run'), again.stdout);
+  const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) as { counts: Record<string, Record<string, number>> };
+  assert.equal(ledger.counts['groq']?.['stub/model'], 2, 'two charges, both from the first run');
+
+  // The table is scored from the file alone, and says it is live.
+  const table = await runCli(['bench', 'report', resultFile]);
+  assert.equal(table.code, 0, `stderr: ${table.stderr}`);
+  assert.ok(table.stdout.startsWith(`FlakeDx live benchmark: score table\nWhat this is: ${LIVE_LABEL}.\n`), table.stdout);
+  assert.ok(table.stdout.includes('against groq/stub/model at k = 2'), table.stdout);
+  assert.equal(table.stdout.includes(SIMULATION_LABEL), false);
 });
 
 /** A Task whose every Run fails deterministically: the Verifier always says
