@@ -1,6 +1,7 @@
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  ApparatusError,
   BudgetError,
   canonicalJson,
   ConfigurationError,
@@ -40,7 +41,8 @@ import { createBudget, createProviderModel, PRESETS, type Budget } from '../prov
 import { REPORT_FILE, diagnosisToMarkdown } from '../report/index.ts';
 import { loadTask, type LoadedTask } from '../task/index.ts';
 import { readTape, type Outcome } from '../tape/index.ts';
-import { assembleDiagnosis, summarizeRun, type ProbeFinding, type ReplaysFinding, type ReverifyFinding } from './assemble.ts';
+import { answeredActions, assembleDiagnosis, summarizeRun } from './assemble.ts';
+import type { ProbeFinding, ReplayFindingEntry } from './procedure.ts';
 import { acquireLock } from './lock.ts';
 import { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
 import {
@@ -296,13 +298,19 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
           stopReason = error instanceof DailyLimitError ? 'daily-limit' : 'budget';
           break;
         }
-        // A mid-collection abort still leaves an honest, incomplete record.
-        state = await deriveState(services, diagnosisDir);
-        await writeDiagnosisFiles({
-          services, diagnosisDir, task, config, state, runs: [], complete: false,
-          stoppedReason: 'stopped by a failure', reachedStage: '0', reverify: null, replays: null,
-          stage1a: 'pending', stage1b: 'pending', probe: null, stage2: 'pending',
-        });
+        // A mid-collection abort still leaves an honest, incomplete record,
+        // with whatever Runs finished so far. Writing it is best effort: the
+        // failure that stopped the collection is the error reported.
+        try {
+          state = await deriveState(services, diagnosisDir);
+          await writeDiagnosisFiles({
+            services, diagnosisDir, task, config, state, runs: await readRunSummaries(services, diagnosisDir, state),
+            complete: false, stoppedReason: 'stopped by a failure', reachedStage: '0', reverify: null, replays: null,
+            stage1a: 'pending', stage1b: 'pending', probe: null, stage2: 'pending',
+          });
+        } catch (recordError) {
+          progress(`the incomplete Diagnosis could not be written: ${String(recordError)}`);
+        }
         throw error;
       }
       // A Policy Model's calls are charged from its result (ticket 06): the
@@ -351,7 +359,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     const fails = failing.length;
 
     let reachedStage: Stage = '0';
-    let reverify: ReverifyFinding | null = null;
+    let reverify: readonly ReverifyEntry[] | null = null;
     let stage1aStatus: StageStatus = 'pending';
     if (stage0Complete && stageAtLeast(config.maxStage, '1a') && fails > 0) {
       reachedStage = '1a';
@@ -362,11 +370,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         for (const problem of result.problems) {
           progress(`stage 1a: Run ${problem.sampleId} could not be re-checked: ${problem.reason}`);
         }
-        reverify = {
-          flakyVerifier: result.flakyVerifier,
-          unstableRuns: [...result.unstableRuns],
-          rechecked: result.entries.filter((entry) => entry.repeats.length > 0).length,
-        };
+        reverify = result.entries;
         stage1aStatus = 'done';
         progress(
           `stage 1a: the Verifier is ${result.flakyVerifier ? 'flaky' : 'stable'}; ` +
@@ -391,7 +395,7 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     // re-verify outcome was — the spec's verdict table is what combines the
     // two findings (ticket 12), not the stage's gating. Costs no Model
     // requests, so the budget cannot stop it either.
-    let replays: ReplaysFinding | null = null;
+    let replays: readonly ReplayFindingEntry[] | null = null;
     let replaysResult: ReplaysResult | null = null;
     let stage1bStatus: StageStatus = 'pending';
     if (stage0Complete && stageAtLeast(config.maxStage, '1b') && fails > 0) {
@@ -404,14 +408,9 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       try {
         const result = await runStage1b(services, diagnosisDir, task, config, failing, secrets, progress);
         replaysResult = result;
-        replays = {
-          count: config.scriptedReplays,
-          entries: result.entries.map((entry) => ({
-            parentSampleId: entry.parentSampleId,
-            passes: entry.samples.filter((sample) => sample.outcome === 'pass').length,
-            anyPass: entry.anyPass,
-          })),
-        };
+        // The procedure compares each replay's answers with its Run's Step by
+        // Step, so every replay's Tape is read back once here.
+        replays = await readReplayFindings(services, diagnosisDir, result.entries);
         stage1bStatus = 'done';
         const canSucceed = result.entries.filter((entry) => entry.anyPass).length;
         progress(
@@ -493,6 +492,14 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       stage1b: stage1bStatus,
       stage2: stage2Status,
     });
+    if (diagnosis.attribution !== null) {
+      const { value, counts } = diagnosis.attribution;
+      progress(
+        `attribution: ${value} (${counts['environment-direct']} environment-direct, ` +
+          `${counts['environment-indirect']} environment-indirect, ${counts.model} model of ` +
+          `${diagnosis.stage0.fails} failing Run(s))`,
+      );
+    }
     if (!complete && (stopReason === 'budget' || stopReason === 'daily-limit')) {
       progress(
         `${stopReason === 'budget' ? 'request budget' : 'daily allowance'} exhausted at ` +
@@ -523,10 +530,10 @@ interface WriteDiagnosisInput {
   readonly stoppedReason: string | null;
   /** The last stage the procedure actually reached. */
   readonly reachedStage: Stage;
-  /** Stage 1a's finding, or null when Stage 1a did not run. */
-  readonly reverify: ReverifyFinding | null;
+  /** Stage 1a's record, or null when Stage 1a did not run. */
+  readonly reverify: readonly ReverifyEntry[] | null;
   /** Stage 1b's finding, or null when Stage 1b did not run. */
-  readonly replays: ReplaysFinding | null;
+  readonly replays: readonly ReplayFindingEntry[] | null;
   /** Stage 2's finding, or null when Stage 2 did not run. */
   readonly probe: ProbeFinding | null;
   /** Stage 1a's status in `state.json`; `pending` when it never started. */
@@ -552,6 +559,7 @@ async function writeDiagnosisFiles(input: WriteDiagnosisInput): Promise<Diagnosi
     reverify: input.reverify,
     replays: input.replays,
     probe: input.probe,
+    volatileFields: task.manifest.volatileFields,
   });
   await writeJsonAtomic(
     services,
@@ -628,6 +636,47 @@ async function readRunSummaries(
     runs.push(await summarizeRun(read));
   }
   return runs;
+}
+
+/**
+ * Stage 1b's finding as the procedure reads it: the record, with every
+ * replay's answers read back from its Tape under
+ * `experiments/replays/<parent>/<n>/`. A replay's Tape that does not verify
+ * cannot be compared with its Run, so it is an apparatus failure, like a
+ * Run's.
+ */
+async function readReplayFindings(
+  services: Services,
+  diagnosisDir: string,
+  entries: readonly ReplayEntry[],
+): Promise<ReplayFindingEntry[]> {
+  const out: ReplayFindingEntry[] = [];
+  for (const entry of entries) {
+    const samples = [];
+    for (const [index, sample] of entry.samples.entries()) {
+      const read = await readTape(
+        path.join(diagnosisDir, 'experiments', 'replays', entry.parentSampleId, String(index + 1)),
+        services,
+      );
+      if (!read.ok) {
+        throw new ApparatusError(
+          `the Tape of replay ${sample.sampleId} of Run ${entry.parentSampleId} does not verify; its answers cannot be compared`,
+        );
+      }
+      samples.push({
+        sampleId: sample.sampleId,
+        outcome: sample.outcome,
+        answers: (await answeredActions(read)).map((one) => one.answer),
+      });
+    }
+    out.push({
+      parentSampleId: entry.parentSampleId,
+      mode: entry.mode,
+      samples,
+      anyPass: entry.anyPass,
+    });
+  }
+  return out;
 }
 
 /** The Stage 1a experiment record's file (contracts section 17). */
@@ -1126,12 +1175,27 @@ export { acquireLock, LOCK_NAME, STALE_LOCK_MS } from './lock.ts';
 export type { AcquireLockOptions, LockHandle } from './lock.ts';
 export { assembleDiagnosis, summarizeRun } from './assemble.ts';
 export type { AssembleInput } from './assemble.ts';
+export { decideProcedure, decidingStepsSummary } from './procedure.ts';
+export type {
+  DecidingStepsSummary,
+  ProbeFinding,
+  ProcedureInput,
+  ProcedureResult,
+  ReplayFindingEntry,
+  ReplayFindingSample,
+} from './procedure.ts';
 export { buildStateFile, deriveState, samplesDir, stageAtLeast, STAGES } from './state.ts';
 export type { DerivedState, SampleSummary, Stage, StageStatus } from './state.ts';
 export type {
+  AnswerView,
+  DecidingAction,
+  DecidingStepEvidence,
+  DecidingStepKind,
+  DetectionLimitTrials,
   Diagnosis,
   DiagnosisAction,
   DiagnosisAttribution,
+  DiagnosisDecidingStep,
   DiagnosisProbe,
   DiagnosisProbeMaterial,
   DiagnosisReplays,
@@ -1139,7 +1203,13 @@ export type {
   DiagnosisRun,
   DiagnosisStep,
   DiagnoseConfig,
+  ModelTrials,
+  NextActionView,
   ProbeByClass,
+  RunVerdict,
   Stage0,
+  StepSeparation,
+  TapeAnswer,
+  Verdict,
 } from './types.ts';
 export { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
