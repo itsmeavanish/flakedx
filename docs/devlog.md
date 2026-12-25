@@ -349,3 +349,97 @@ One thing for whoever writes the next instance: a task tool's randomness is a
 stream forked under the tool's own name, so the name is part of the Task's
 behaviour. Rename `lookup_runtime` and other draw seeds go stale; every pinned
 outcome here would move.
+
+## 2026-12-25 — ticket 27: the cost counts every Sample, and a steered verdict says what it did not test
+
+Ticket 18 left two things in its report that were not quite true, and wrote
+both down. This ticket fixes them. No verdict, Attribution or Deciding step
+moved on any seeded Task.
+
+**The cost said "all Samples" and counted the Runs.** A Diagnosis's `cost` and
+`tapes` were built from Stage 0's directory alone. Through the CLI at the
+default ask, on `main`, one Diagnosis of `volatile-steering-a` (k = 10, one
+failing Run) printed:
+
+```
+- duration: 10.7 s across all Samples
+```
+
+with 10 Tapes in its list. The directory held 22: the ten Runs and the one
+failing Run's twelve Scripted replays, 19.2 s of Tape in all. The fifty
+Verifier re-checks of stage 1a and the twenty live probes of stage 2 were on
+no Tape at all. I resumed that same directory on this branch. Same ten Runs,
+same twelve replays (stage 1b's record was reused), the same verdict:
+
+```
+- duration: 24953 ms across all Samples: stage 0's 10 Runs (10735 ms), stage 1a's 50 Verifier re-checks (5698 ms), stage 1b's 12 Scripted replays (8442 ms), stage 2's 20 live probes (78 ms)
+```
+
+22 Tapes listed. I added the parts up from the files by hand, with none of
+the product's code: 19177 ms on the Tapes, 5698 in `reverify.json`, 78 in
+`probe.json`, 24953 in all. A fresh run at the default ask (k = 10, four
+failing Runs, all four steered, 58 Tapes) printed `12159 ms` over 1427, 4757,
+5917 and 58.
+
+Four things in it are worth more than the headline.
+
+**Two stages leave no Tape, by an earlier decision.** Ticket 09 chose the
+experiment record over a Tape for each re-check, and ticket 11 followed for
+each live repetition, so nothing on the disk said how long they took. They now
+record it: a Run's `reverify.json` entry sums its five re-checks, each from
+its restore to its Verifier's exit, and a key's `probe.json` entry sums its
+live repetitions, on the injected clock as a Tape measures a Sample. A record
+written before the field carries none. It is not trusted on resume and the
+stage runs again, as for any record that does not match; that is what the
+resume above did with stages 1a and 2, at no request.
+
+**What cannot be counted is said, not rounded in.** A stage writes its record
+once, at its end, so a stage that began and died leaves its executions on no
+record. A Sample a crash left unfinished has requests charged and no recorded
+time. Neither is in the number now, and `cost.uncounted` names each in a
+sentence the report prints under the cost; while it is not empty, the line
+reads "across the Samples that are recorded" and never "all Samples". Tested
+through the orchestrator by making stage 2 die on a resume.
+
+**The first version of the line did not add up.** In seconds to one decimal
+the resumed Diagnosis printed `25.0 s` over parts of 10.7, 5.7, 8.4 and 0.1.
+Each was a correct rounding; together they made 24.9. The line is in whole
+milliseconds now, as the JSON is, and the end-to-end test asserts that the
+parts sum to the whole as printed.
+
+**The duration is the time inside Samples, not the wall time.** The first run
+above took 58 s by the clock on the wall for 19 s of Tape; resumed, its two
+Tape-less stages took 7 s. I did not find where the rest went, and the line
+does not claim it.
+
+**A steered verdict carried no caveat.** Every Model verdict says what it does
+not rule out. An Environment (indirect) verdict said nothing, though its whole
+claim is read off the Tape: a failing Run got a different answer and took a
+different next Action. The spec asks for caveats beside Model verdicts, and
+that is what was built. The claim is still a correlation across two Runs with
+different draw seeds, and nothing made the Model decide again on the same
+answers. Every Environment (indirect) verdict now carries this, beside the
+verdict and in the Diagnosis's own list:
+
+> The steered Step is observed on the Tape, not tested: the Answer split and
+> the Reaction split show a different answer and a different next Action
+> together, not that the answer is what changed the Action. A Frozen world,
+> where the Model decides afresh and the Environment answers from the
+> Cassette, is the experiment that would test it, and it does not exist in
+> this version.
+
+It carries no Detection limit: that stays a Model verdict's.
+
+What is not shown:
+
+- The caveat is the same sentence beside every steered Run. It names the
+  limit of the verdict's kind, not of one Run; a Model verdict's caveats are
+  still its own, key by key.
+- The version stayed `0.1.0`, as it did when tickets 10 to 12 changed the
+  Diagnosis shape. Contracts section 17 reserves a minor bump for a change a
+  Diagnosis shape depends on, and this is one. I left the number for the
+  orchestrator to decide: bumping it refuses every existing Diagnosis a
+  resume.
+- The Diagnosis under `docs/evidence/` was recorded by the earlier shape and
+  stays as recorded, like the `a1` Tapes.
+- Nothing here is a result about real Models.
