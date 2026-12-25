@@ -1,3 +1,4 @@
+import { resolveBlobRefs } from '../core/index.ts';
 import { detectionLimit, failureBound, rate } from '../stats/index.ts';
 import type { TapeReadResult } from '../tape/index.ts';
 import type { DerivedState, Stage } from './state.ts';
@@ -205,7 +206,7 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
       occurrences.set(name, occurrence);
       actions.push({
         name,
-        args: (await resolveBlobs(data.args, read)) as DiagnosisAction['args'],
+        args: (await resolveBlobRefs(data.args, (hash) => read.readBlob(hash))) as DiagnosisAction['args'],
         occurrence,
       });
     }
@@ -213,7 +214,7 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
     let isError = false;
     for (const observation of derived.observations) {
       const data = observation.data as { content?: unknown; isError?: unknown };
-      observations.push(String(await resolveBlobs(data.content, read)));
+      observations.push(String(await resolveBlobRefs(data.content, (hash) => read.readBlob(hash))));
       if (data.isError === true) isError = true;
     }
     steps.push({ step: derived.step, actions, observations, isError });
@@ -224,26 +225,4 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
     verdict: null,
     steps,
   };
-}
-
-/** Replaces `{ blob, bytes }` references with the content they name. */
-async function resolveBlobs(value: unknown, read: TapeReadResult): Promise<unknown> {
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) {
-    const out: unknown[] = [];
-    for (const item of value) out.push(await resolveBlobs(item, read));
-    return out;
-  }
-  if (value !== null && typeof value === 'object') {
-    const record = value as { blob?: unknown; bytes?: unknown };
-    if (typeof record.blob === 'string' && typeof record.bytes === 'number') {
-      return read.readBlob(record.blob);
-    }
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(record)) {
-      out[key] = await resolveBlobs(item, read);
-    }
-    return out;
-  }
-  return value;
 }
