@@ -258,8 +258,12 @@ export type DecidingStepEvidence =
         readonly nextAction: NextActionView | null;
       }[];
     }
-  /** No Deciding step, and why. */
-  | { readonly kind: 'none'; readonly note: string };
+  /** No Deciding step, and why: `replay` when a replay passed yet no Step separates passing from failing; `model` for a Model verdict, which names none in this tier. */
+  | {
+      readonly kind: 'none';
+      readonly route: 'replay' | 'model';
+      readonly note: string;
+    };
 
 /** One failing Run's Deciding step (contracts section 18). */
 export interface DiagnosisDecidingStep {

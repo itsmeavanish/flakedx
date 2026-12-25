@@ -431,7 +431,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
     basis,
     carries: modelCarries(replays, keys, modelCaveats(keys)),
     decidingSteps: [
-      { sampleId: run.sampleId, kind: 'none', actions: [], evidence: { kind: 'none', note: 'None found in this tier.' } },
+      { sampleId: run.sampleId, kind: 'none', actions: [], evidence: { kind: 'none', route: 'model', note: 'None found in this tier.' } },
     ],
   };
 }
@@ -514,6 +514,7 @@ function replayDecidingStep(run: DiagnosisRun, replays: ReplayFindingEntry, inpu
       actions: [],
       evidence: {
         kind: 'none',
+        route: 'replay',
         note: `${passes} of ${replays.samples.length} replays passed, but no Step of the Run differs in every passing replay.`,
       },
     };

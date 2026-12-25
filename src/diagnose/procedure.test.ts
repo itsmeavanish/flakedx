@@ -626,7 +626,7 @@ test('a replay that answers every Action as the Run did, yet passed, names no St
       sampleId: 's-f',
       kind: 'none',
       actions: [],
-      evidence: { kind: 'none', note: '1 of 1 replays passed, but no Step of the Run differs in every passing replay.' },
+      evidence: { kind: 'none', route: 'replay', note: '1 of 1 replays passed, but no Step of the Run differs in every passing replay.' },
     },
   ]);
 });
@@ -657,6 +657,7 @@ test('a Run that is both verifier-unstable and replay-passing reports both route
         [],
         {
           kind: 'none',
+          route: 'replay',
           note: '2 of 3 replays passed, but no Step of the Run differs in every passing replay.',
         },
       ],
