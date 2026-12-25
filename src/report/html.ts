@@ -1,6 +1,8 @@
-import { failureBound, type Rate } from '../stats/index.ts';
+import { failureBound } from '../stats/index.ts';
 import type { Diagnosis } from '../diagnose/index.ts';
-import { escapeAttribute, escapeText } from './escape.ts';
+import { attr, rateFigure, stat, statHtml, statsTable } from './html-parts.ts';
+import { escapeText } from './escape.ts';
+import { stagesSection } from './html-stages.ts';
 import { agreementText, attributionText, fixed, headlineText, modelName } from './wording.ts';
 
 /**
@@ -11,9 +13,13 @@ import { agreementText, attributionText, fixed, headlineText, modelName } from '
  * into a text node or `escapeAttribute` on its way into an attribute value,
  * and the page's own policy header forbids a script even if one ever got
  * through. Steps are `<details>` elements, which fold without scripting.
+ *
+ * This file is the frame: the document, its heading and contents, and the
+ * order of the sections. The sections are laid out one group to a file
+ * (`html-stages.ts` and its siblings) from the blocks in `html-parts.ts`.
  */
 
-/** A section of the page: where it sits in the contents, and its body; a section with nothing to show is left out. */
+/** A section of the page: where it sits in the contents, and its body. */
 interface Section {
   readonly id: string;
   readonly title: string;
@@ -49,16 +55,11 @@ export function diagnosisToHtml(diagnosis: Diagnosis): string {
   ].join('\n');
 }
 
-/** An attribute as the page writes every one: double-quoted, its value escaped for that place. */
-function attr(name: string, value: string): string {
-  return ` ${name}="${escapeAttribute(value)}"`;
-}
-
-/** The sections in the order the report reads, each left out when it has nothing to show. */
+/** The sections in the order the report reads. */
 function sectionsOf(diagnosis: Diagnosis): Section[] {
   return [
     { id: 'headline', title: 'Headline', html: headlineSection(diagnosis) },
-    { id: 'stages', title: 'Experiments', html: '' },
+    { id: 'stages', title: 'Experiments', html: stagesSection(diagnosis) },
     { id: 'verdicts', title: 'Verdicts', html: '' },
     { id: 'deciding-steps', title: 'Deciding steps', html: '' },
     { id: 'runs', title: 'Runs', html: '' },
@@ -69,90 +70,7 @@ function sectionsOf(diagnosis: Diagnosis): Section[] {
   ];
 }
 
-// ---- the headline ------------------------------------------------------------
-
-/** The headline: the reading, the pass rate with its interval, the Attribution, and whether the failing Runs agree. */
-function headlineSection(diagnosis: Diagnosis): string {
-  const { stage0, completeness } = diagnosis;
-  const n = stage0.passes + stage0.fails;
-  const rows: string[] = [];
-  if (n > 0) {
-    rows.push(statHtml('Pass rate', rateFigure(stage0.rate, `${stage0.passes} of ${n} valid Runs passed`)));
-    // The exact upper bound on the unseen Outcome's rate, in both directions.
-    rows.push(
-      stat(
-        'Exact bounds',
-        `With 95% confidence (one-sided), the unseen failure rate is at most ${fixed(stage0.failureBound)} ` +
-          `and the unseen pass rate is at most ${fixed(failureBound(stage0.passes, n))}.`,
-      ),
-    );
-  }
-  if (diagnosis.attribution !== null) rows.push(stat('Attribution', `${attributionText(diagnosis)}.`));
-  rows.push(
-    stat('Deciding steps', stage0.fails === 0 ? 'No Run failed, so there is none.' : agreementText(diagnosis)),
-  );
-  return [
-    `<p class="lead">${escapeText(headlineText(diagnosis))}</p>`,
-    completeness.complete
-      ? ''
-      : `<p class="notice">${escapeText(`Incomplete: stopped by ${completeness.reason ?? 'the unknown'} at stage ${completeness.reachedStage}. What follows is only what was established.`)}</p>`,
-    statsTable(rows),
-  ].filter((line) => line !== '').join('\n');
-}
-
-/**
- * One named figure of the headline, its value as plain text — so a sentence
- * that quotes a Run's id or a tool's name is escaped on its way in. A value
- * that is markup of the page's own making goes through `statHtml`.
- */
-function stat(label: string, value: string): string {
-  return statHtml(label, escapeText(value));
-}
-
-/** One named figure whose value is already markup: only the page's own bars and figures, never raw Model or tool text. */
-function statHtml(label: string, html: string): string {
-  return [
-    '  <tr>',
-    `    <th scope="row">${escapeText(label)}</th>`,
-    `    <td>${html}</td>`,
-    '  </tr>',
-  ].join('\n');
-}
-
-/** A table of named figures, one row each. */
-function statsTable(rows: readonly string[]): string {
-  return `<table class="stats">\n${rows.join('\n')}\n</table>`;
-}
-
-/** A rate with its interval: the bar first, then the numbers in text, since the bar only repeats what they say. */
-function rateFigure(value: Rate | null, note: string): string {
-  if (value === null) return escapeText('— (no valid Run)');
-  const words = `${fixed(value.proportion)} (95% Wilson interval ${fixed(value.lower)} to ${fixed(value.upper)})`;
-  const text =
-    `<strong>${escapeText(words)}</strong>` +
-    (note === '' ? '' : ` <span class="legend">${escapeText(note)}</span>`);
-  return rateBar(value, words) + text;
-}
-
-/**
- * A rate drawn on a 0-to-1 track: the 95% interval as a band and the rate
- * itself as a tick. Server-rendered SVG with no script; the numbers it shows
- * are always in the text beside it.
- */
-function rateBar(value: Rate, words: string): string {
-  const at = (proportion: number): string => (Math.min(1, Math.max(0, proportion)) * 100).toFixed(2);
-  const left = Math.max(0, Math.min(1, value.lower));
-  const width = Math.max(0.6, (Math.min(1, Math.max(0, value.upper)) - left) * 100);
-  const tick = Math.min(99, Math.max(0, Math.min(1, value.proportion) * 100 - 0.5));
-  return (
-    `<svg class="rate" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">` +
-    `<title>${escapeText(words)}</title>` +
-    `<rect class="track" x="0" y="4" width="100" height="2"></rect>` +
-    `<rect class="interval" x="${at(left)}" y="2" width="${width.toFixed(2)}" height="6" rx="1"></rect>` +
-    `<rect class="point" x="${tick.toFixed(2)}" y="0" width="1" height="10"></rect>` +
-    '</svg>'
-  );
-}
+// ---- the heading and the contents -------------------------------------------
 
 function header(diagnosis: Diagnosis, sections: readonly Section[]): string {
   const { completeness, request } = diagnosis;
@@ -184,6 +102,39 @@ function footer(): string {
   ].join('\n');
 }
 
+// ---- the headline ------------------------------------------------------------
+
+/** The headline: the reading, the pass rate with its interval, the Attribution, and whether the failing Runs agree. */
+function headlineSection(diagnosis: Diagnosis): string {
+  const { stage0, completeness } = diagnosis;
+  const n = stage0.passes + stage0.fails;
+  const rows: string[] = [];
+  if (n > 0) {
+    rows.push(statHtml('Pass rate', rateFigure(stage0.rate, `${stage0.passes} of ${n} valid Runs passed`)));
+    // The exact upper bound on the unseen Outcome's rate, in both directions.
+    rows.push(
+      stat(
+        'Exact bounds',
+        `With 95% confidence (one-sided), the unseen failure rate is at most ${fixed(stage0.failureBound)} ` +
+          `and the unseen pass rate is at most ${fixed(failureBound(stage0.passes, n))}.`,
+      ),
+    );
+  }
+  if (diagnosis.attribution !== null) rows.push(stat('Attribution', `${attributionText(diagnosis)}.`));
+  rows.push(
+    stat('Deciding steps', stage0.fails === 0 ? 'No Run failed, so there is none.' : agreementText(diagnosis)),
+  );
+  return [
+    `<p class="lead">${escapeText(headlineText(diagnosis))}</p>`,
+    completeness.complete
+      ? ''
+      : `<p class="notice">${escapeText(`Incomplete: stopped by ${completeness.reason ?? 'the unknown'} at stage ${completeness.reachedStage}. What follows is only what was established.`)}</p>`,
+    statsTable(rows),
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
 /**
  * The page's whole style, in one block: a system font stack, a maximum
  * width, bordered tables, blocks that wrap or scroll, and pass and fail in
@@ -212,22 +163,27 @@ pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mo
 table { border-collapse: collapse; width: 100%; margin: 0.6rem 0; font-size: 0.95rem; }
 th, td { border: 1px solid var(--line); padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }
 thead th { background: var(--soft); }
-.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.stats th { width: 11rem; }
 .pass { color: var(--pass); font-weight: 600; }
 .fail { color: var(--fail); font-weight: 600; }
 .notice { border-left: 4px solid var(--fail); background: #fdf3f3; padding: 0.5rem 0.9rem; }
 .legend { color: var(--muted); font-size: 0.9rem; }
-svg.rate { width: 9rem; height: 0.65rem; vertical-align: middle; margin-right: 0.5rem; }
+svg.rate, svg.counts { width: 9rem; height: 0.65rem; vertical-align: middle; margin-right: 0.5rem; }
 svg.rate .track { fill: #dfe3e8; }
 svg.rate .interval { fill: #9db9e6; }
 svg.rate .point { fill: #16345e; }
+svg.counts .stable { fill: #3f7fbf; }
+svg.counts .cosmetic { fill: #9aa7b4; }
+svg.counts .semantic { fill: #d08a1f; }
+svg.counts .intermittent { fill: #c23b3b; }
+svg.counts .unprobed { fill: #eceff2; }
 details { border: 1px solid var(--line); border-radius: 4px; margin: 0.35rem 0; padding: 0.3rem 0.7rem 0.5rem; }
 summary { cursor: pointer; font-weight: 600; margin: -0.3rem -0.7rem 0; padding: 0.35rem 0.7rem; }
 details[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 0.5rem; }
-.split { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; margin: 0.5rem 0; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 0.8rem; margin: 0.5rem 0; }
 .split > div { min-width: 0; }
 .split h4 { margin-top: 0; }
 footer { margin-top: 2.5rem; padding-top: 0.8rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
-@media (max-width: 48rem) { .split { grid-template-columns: 1fr; } nav ol { columns: 1; } }
+@media (max-width: 48rem) { nav ol { columns: 1; } }
 @media print { body { max-width: none; padding: 0; } nav { display: none; } pre { max-height: none; overflow: visible; } a { color: inherit; } }
 `.trim();

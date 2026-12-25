@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { rate } from '../stats/index.ts';
 import type { JsonValue } from '../core/index.ts';
 import type { Diagnosis, DiagnosisRun, RunVerdict } from '../diagnose/index.ts';
 import { diagnosisToHtml } from './index.ts';
@@ -91,8 +92,8 @@ const BASE: Diagnosis = {
     passes: 3,
     fails: 1,
     voids: 1,
-    rate: { proportion: 0.75, lower: 0.3009, upper: 0.9544 },
-    failureBound: 0.6576,
+    rate: { proportion: 0.75, lower: 0.3006, upper: 0.9544 },
+    failureBound: 0.7514,
   },
   reverify: { flakyVerifier: true, unstableRuns: ['s-p1', 's-f1'] },
   replays: {
@@ -142,7 +143,8 @@ const BASE: Diagnosis = {
     },
   ],
   caveats: ['Timing is untested: the replays ran back to back.'],
-  detectionLimit: { trials: 4, at50: 0.15874, at95: 0.52707 },
+  // detectionLimit(4) by the contract's definition: 1 - 0.5^(1/4) and 1 - 0.05^(1/4).
+  detectionLimit: { trials: 4, at50: 1 - 0.5 ** (1 / 4), at95: 1 - 0.05 ** (1 / 4) },
   cost: { requests: 8, tokens: 900, durationMs: 12_500 },
   tapes: ['s-p1', 's-f1'],
 };
@@ -319,13 +321,13 @@ test('the headline shows the reading, the pass rate with its interval, the Attri
     ),
   );
   // The rate beside its interval, in text: the bar only repeats what the text says.
-  assert.match(text, /Pass rate[\s\S]*0\.7500[\s\S]*95% Wilson interval 0\.3009 to 0\.9544/);
+  assert.match(text, /Pass rate[\s\S]*0\.7500[\s\S]*95% Wilson interval 0\.3006 to 0\.9544/);
   assert.match(section, /<svg class="rate"[^>]*aria-hidden="true"/);
   // The exact bounds in both directions, as Stage 0 states them: 3 passes in
-  // 4 bound the unseen pass rate at 0.95^(1/4).
+  // 4 bound the unseen pass rate at 0.95^(1/4); 1 failure in 4, at 0.7514.
   assert.match(
     text,
-    /With 95% confidence \(one-sided\), the unseen failure rate is at most 0\.6576 and the unseen pass rate is at most 0\.9873\./,
+    /With 95% confidence \(one-sided\), the unseen failure rate is at most 0\.7514 and the unseen pass rate is at most 0\.9873\./,
   );
   assert.match(text, /Attribution\nEnvironment \(direct\) — 1 of 1 failing Run\./);
   assert.match(text, /Deciding steps\nThe failing Runs agree on the Deciding step: build_report \(call 1\)\./);
@@ -365,4 +367,149 @@ test('a Diagnosis with no valid Run shows no rate at all', () => {
   const text = textOf(section);
   assert.match(text, /No valid Run completed\./);
   assert.equal(/Wilson interval|one-sided|<svg/.test(section), false, 'no rate, no bound, no bar');
+});
+
+// ---- the stage table ---------------------------------------------------------
+
+/** Every row of the first table in a section, as the reader sees each. */
+function rowsOf(section: string): string[] {
+  return [...section.matchAll(/<tr>\s*<th scope="row">([\s\S]*?)<\/tr>/g)].map((match) => textOf(match[0]!).trim());
+}
+
+/** Two failing Runs, each replayed twelve times: one whose Actions can pass, one whose cannot. */
+const TWO_FAILING: Diagnosis = diagnosisOf({
+  stage0: { k: 4, passes: 2, fails: 2, voids: 0, rate: { proportion: 0.5, lower: 0.15, upper: 0.85 }, failureBound: 0.9024 },
+  runs: [
+    runOf('s-p1', 'pass', BUILD_PASSED, false),
+    runOf('s-p2', 'pass', BUILD_PASSED, false),
+    runOf('s-f1', 'fail', BUILD_FAILED, true),
+    runOf('s-f2', 'fail', BUILD_FAILED, true),
+  ],
+  replays: {
+    count: 12,
+    entries: [
+      { parentSampleId: 's-f1', passes: 7, anyPass: true },
+      { parentSampleId: 's-f2', passes: 0, anyPass: false },
+    ],
+  },
+  attribution: {
+    value: 'environment-direct',
+    perRun: [verdictOf('s-f1'), verdictOf('s-f2')],
+    counts: { 'environment-direct': 2, 'environment-indirect': 0, model: 0 },
+  },
+});
+
+test('the stage table lists every experiment with its counts, its rate beside its interval, and what it shows', () => {
+  const section = sectionOf(diagnosisToHtml(TWO_FAILING), 'stages');
+  const rows = rowsOf(section);
+
+  // One row per experiment, a failing Run's replays each their own.
+  assert.deepEqual(
+    rows.map((row) => row.split('\n')[0]),
+    ['Stage 0 — Runs', 'Stage 1a — Verifier replay', 'Stage 1b — Scripted replay', 'Stage 1b — Scripted replay', 'Stage 2 — Probe'],
+  );
+  const [runs, reverify, replayOf, replayOf2, probe] = rows as [string, string, string, string, string];
+
+  // Stage 0: the counts, and the pass rate with the interval the Diagnosis carries.
+  assert.match(runs, /2 of 4 valid Runs passed; 2 failed; 0 Voids replaced/);
+  assert.match(runs, /0\.5000 \(95% Wilson interval 0\.1500 to 0\.8500\)/);
+  // failureBound(2, 4) both ways: two failures bound the failure rate, two passes the pass rate.
+  assert.match(runs, /unseen failure rate is at most 0\.9024 and the unseen pass rate is at most 0\.9024\./);
+
+  // Stage 1a: how many verdicts moved, as a share with its own interval, and
+  // which Runs they were. rate(2, 4) is the stats module's, itself checked
+  // against published values; what is pinned here is that the page carries it.
+  assert.match(reverify, /4 Runs, five re-checks each from a fresh restore/);
+  assert.match(reverify, /2 of 4 verdicts did not reproduce/);
+  const share = rate(2, 4);
+  assert.ok(
+    reverify.includes(`${share.proportion.toFixed(4)} (95% Wilson interval ${share.lower.toFixed(4)} to ${share.upper.toFixed(4)})`),
+    'the unstable share carries its Wilson interval',
+  );
+  assert.match(reverify, /The Verifier is flaky: 2 of 4 Runs' verdicts did not reproduce over five re-checks each\./);
+
+  // The evidence the row points at: which Runs, under the table, each with
+  // the verdict it was given — the word, coloured.
+  const text = textOf(section);
+  assert.match(section, /<p>Unstable Runs: s-p1 — original verdict <span class="pass">pass<\/span>; s-f1 — original verdict <span class="fail">fail<\/span>\.<\/p>/);
+  assert.match(text, /Unstable Runs: s-p1 — original verdict pass; s-f1 — original verdict fail\./);
+
+  // Stage 1b: each failing Run's replays, with the rate and its interval.
+  assert.match(replayOf, /Run s-f1/);
+  assert.match(replayOf, /7 of 12 replays passed/);
+  const seven = rate(7, 12);
+  assert.ok(
+    replayOf.includes(`${seven.proportion.toFixed(4)} (95% Wilson interval ${seven.lower.toFixed(4)} to ${seven.upper.toFixed(4)})`),
+    "a Run whose replays sometimes pass carries its interval",
+  );
+  assert.match(replayOf, /the Run's Actions can succeed; the Environment decided its Outcome\./);
+  // A Run none of whose replays passed: nothing was seen, so the page prints
+  // the bound instead — failureBound(0, 12), a value the contracts publish.
+  assert.match(replayOf2, /Run s-f2/);
+  assert.match(replayOf2, /0 of 12 replays passed/);
+  assert.match(replayOf2, /the Actions fail on their own; the replay pass rate is at most 0\.2209 \(95%, one-sided\)\./);
+
+  // Stage 2: the keys by class, counted; and its own Detection limit.
+  assert.match(probe, /3 Request keys: 1 stable, 1 cosmetic, 0 semantic, 1 intermittent, 0 unprobed/);
+  assert.match(probe, /1 material key on failing paths/);
+  assert.match(
+    probe,
+    /Detection limit over 20 live repetitions per failing-path key: a misbehaviour rate of 0\.0341 would still be missed half the time, 0\.1391 in 19 of 20 diagnoses\./,
+  );
+
+  // The evidence the Probe's row points at: each material key with the pooled
+  // answers that differ, side by side, each as the text it is.
+  assert.match(text, /Material key on a failing path: build_report — intermittent/);
+  assert.match(text, /a recorded answer, an error \(state eeeeeeee\)/);
+  assert.ok(text.includes(BUILD_FAILED), 'the failing answer, as text');
+  assert.match(text, /a live answer \(state ffffffff\)/);
+  assert.ok(text.includes(BUILD_PASSED), 'the passing answer, as text');
+  assert.ok(section.includes(`title="${'e'.repeat(64)}"`), 'the whole state digest is in the hover text');
+  assert.match(section, /<div class="split">\s*<div>[\s\S]*<div>/, 'the answers sit side by side');
+});
+
+test('every rate on the page is drawn with its interval, and every bar has its numbers in text', () => {
+  const html = diagnosisToHtml(TWO_FAILING);
+  const bars = html.match(/<svg class="rate"/g)?.length ?? 0;
+  assert.ok(bars >= 4, 'the rates are drawn');
+  // As many labelled intervals as bars, and each bar is followed by its
+  // numbers in the same cell: nobody has to read a colour or a width.
+  assert.equal(html.match(/\(95% Wilson interval \d\.\d{4} to \d\.\d{4}\)/g)?.length, bars);
+  for (const cell of html.match(/<td>[\s\S]*?<\/td>/g) ?? []) {
+    if (!cell.includes('class="rate"')) continue;
+    assert.match(textOf(cell), /^\d\.\d{4} \(95% Wilson interval \d\.\d{4} to \d\.\d{4}\)/, 'the numbers follow the bar');
+  }
+});
+
+test('a stage that did not run has its row and says why; one that stopped says so and shows no finding', () => {
+  // Not flaky: nothing to attribute, so no later stage was needed.
+  const notFlaky = rowsOf(sectionOf(diagnosisToHtml(NOT_FLAKY), 'stages'));
+  assert.match(notFlaky[1]!, /Not run: no Run failed, so there was nothing to attribute\./);
+  assert.match(notFlaky[2]!, /Not run: no Run failed, so there was nothing to attribute\./);
+  assert.match(notFlaky[3]!, /Not run: no Run failed, so there was nothing to attribute\./);
+  // No rate is printed for a stage that did not run: only Stage 0's row has one.
+  assert.equal(notFlaky.slice(1).join('\n').includes('95% Wilson'), false);
+
+  // Asked for Stage 0 only, with a failing Run: the rest were not asked for.
+  const stage0Only = rowsOf(sectionOf(diagnosisToHtml(diagnosisOf({ request: { config: { ...BASE.request.config, maxStage: '0' } }, completeness: { complete: true, reachedStage: '0', reason: null }, replays: null, probe: null })), 'stages'));
+  assert.match(stage0Only[1]!, /Not run: not asked for \(max-stage 0\)\./);
+
+  // Stopped by the budget inside Stage 1a: that stage began and did not finish.
+  const stopped = rowsOf(
+    sectionOf(
+      diagnosisToHtml(
+        diagnosisOf({
+          request: { config: { ...BASE.request.config, maxStage: '2' } },
+          completeness: { complete: false, reachedStage: '1a', reason: 'budget' },
+          replays: null,
+          probe: null,
+        }),
+      ),
+      'stages',
+    ),
+  );
+  assert.match(stopped[1]!, /Began but did not complete; no finding is recorded\./);
+  assert.equal(stopped[1]!.includes('verdicts did not reproduce'), false, 'no finding is invented for a stage that stopped');
+  assert.match(stopped[2]!, /Not run: the Diagnosis stopped at stage 1a\./);
+  assert.match(stopped[3]!, /Not run: the Diagnosis stopped at stage 1a\./);
 });

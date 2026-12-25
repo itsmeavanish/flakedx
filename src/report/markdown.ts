@@ -17,6 +17,7 @@ import {
   headlineText,
   modelName,
   named,
+  probeLimitText,
   rateText,
   stageAtLeast,
   trialsInWords,
@@ -240,12 +241,7 @@ function stage2(diagnosis: Diagnosis): string[] {
     lines.push('No material key sat on a failing path.', '');
   }
   if (!nothingToAsk) {
-    const limit = probe.detectionLimit;
-    lines.push(
-      `Detection limit over ${limit.trials} live repetitions per failing-path key: a misbehaviour rate of ` +
-        `${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`,
-      '',
-    );
+    lines.push(probeLimitText(probe.detectionLimit), '');
   }
   if (byClass.unprobed > 0) {
     lines.push(

@@ -110,10 +110,17 @@ export function detectionLimitText(
   limit: { readonly trials: number; readonly at50: number; readonly at95: number },
   trialsInWords: string,
 ): string {
-  return (
-    `Detection limit over ${limit.trials} trials${trialsInWords}: a misbehaviour rate of ${fixed(limit.at50)} ` +
-    `would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`
-  );
+  return `Detection limit over ${limit.trials} trials${trialsInWords}: ${limitRates(limit)}`;
+}
+
+/** The Probe's Detection limit: over the live repetitions each key on a failing path got, not over trials. */
+export function probeLimitText(limit: { readonly trials: number; readonly at50: number; readonly at95: number }): string {
+  return `Detection limit over ${limit.trials} live repetitions per failing-path key: ${limitRates(limit)}`;
+}
+
+/** The two rates a Detection limit is made of: the one missed half the time, and the one missed in 19 of 20. */
+function limitRates(limit: { readonly at50: number; readonly at95: number }): string {
+  return `a misbehaviour rate of ${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`;
 }
 
 /** What a Model verdict's trials count, in parentheses; empty when the count is not recorded. */
