@@ -419,16 +419,19 @@ function decidingStepLines(entry: DiagnosisDecidingStep): string[] {
         ...separationLines(evidence.steps),
       ];
     case 'steered':
+      // Each half is named as the split it is. The verdict's basis says both
+      // sit here; a reader looking for either should find it by name, not by
+      // guessing which lines are the answers and which the next Actions.
       return [
         `- Run ${entry.sampleId} — steered: Step ${evidence.step} — ${evidence.tool} (call ${evidence.occurrence}). ` +
           'An Answer split and a Reaction split both sit here.',
-        ...answerLines("The failing Run's answer", [evidence.failingAnswer]),
+        ...answerLines("Answer split — the failing Run's answer", [evidence.failingAnswer]),
         ...evidence.answerSplit.flatMap((one) =>
-          answerLines(`A passing Run's answer to the same Request key (${one.sampleId})`, [one.answer]),
+          answerLines(`Answer split — a passing Run's answer to the same Request key (${one.sampleId})`, [one.answer]),
         ),
-        `  What the failing Run did next:${nextActionText(evidence.failingNextAction)}`,
+        `  Reaction split — what the failing Run did next:${nextActionText(evidence.failingNextAction)}`,
         ...evidence.passingNextActions.map(
-          (one) => `  What passing Run ${one.sampleId} did next:${nextActionText(one.nextAction)}`,
+          (one) => `  Reaction split — what passing Run ${one.sampleId} did next:${nextActionText(one.nextAction)}`,
         ),
       ];
   }

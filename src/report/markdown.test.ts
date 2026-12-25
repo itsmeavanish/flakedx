@@ -530,15 +530,23 @@ test('each failing Run’s Deciding steps are listed with their evidence, and th
     ),
     'the failing observation beside the passing one, each fenced',
   );
-  // The steered Step: the Answer split and the Reaction split beside it.
-  assert.match(markdown, /- Run s-f3 — steered: Step 2 — fetch \(call 2\)\. An Answer split and a Reaction split both sit here\./);
-  assert.ok(markdown.includes("  A passing Run's answer to the same Request key (s-p1):\n```text\nthe index holds 9 entries\n```"));
+  // The steered Step: the Answer split and the Reaction split beside it, each
+  // half named as such, the failing Run's side first in both. A reader looking
+  // for either split finds it by name, not by guessing which lines are which.
   assert.ok(
     markdown.includes(
-      "  What the failing Run did next: `write_file`, args:\n```json\n{\n  \"path\": \"out.txt\",\n  \"content\": \"seven\"\n}\n```\n  What passing Run s-p1 did next: `write_file`, args:\n```json\n{\n  \"path\": \"out.txt\",\n  \"content\": \"nine\"\n}\n```\n  What passing Run s-p2 did next: nothing — the Run ended.\n",
+      '- Run s-f3 — steered: Step 2 — fetch (call 2). An Answer split and a Reaction split both sit here.\n' +
+        "  Answer split — the failing Run's answer:\n```text\nthe index holds 7 entries\n```\n" +
+        "  Answer split — a passing Run's answer to the same Request key (s-p1):\n```text\nthe index holds 9 entries\n```\n" +
+        '  Reaction split — what the failing Run did next: `write_file`, args:\n```json\n{\n  "path": "out.txt",\n  "content": "seven"\n}\n```\n' +
+        '  Reaction split — what passing Run s-p1 did next: `write_file`, args:\n```json\n{\n  "path": "out.txt",\n  "content": "nine"\n}\n```\n' +
+        '  Reaction split — what passing Run s-p2 did next: nothing — the Run ended.\n',
     ),
-    'the Reaction split: what each Run did next',
+    'the Answer split (the failing answer beside a passing one) and the Reaction split (what each Run did next), each named',
   );
+  // No other line claims either name: the words sit beside the steered Step alone.
+  assert.equal((markdown.match(/Answer split/g) ?? []).length, 3, 'the Answer split is named for the failing Run and the one passing Run in it');
+  assert.equal((markdown.match(/Reaction split/g) ?? []).length, 4, 'the Reaction split is named for the failing Run and both passing Runs');
   // The separating set names every Step in it.
   assert.match(
     markdown,

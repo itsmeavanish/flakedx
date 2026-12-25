@@ -259,3 +259,93 @@ is the difficulty knob ticket 16 asks for; each setting is kept in the
 history.
 
 The day closed at 98 of 100 requests.
+
+## 2026-12-25 — ticket 18: the first Environment (indirect)
+
+`tasks/volatile-steering-a` is the fourth seeded Task and the first whose
+correct answer is Environment (indirect). Its opaque tool is a task tool,
+`tools/lookup_runtime.mts`, standing in for a package registry. On three draw
+seeds in ten a stale replica answers with the previous release. Both answers
+are successes (well-formed JSON, no error) and neither says which it is; only
+`recommended` differs, `4.21.0` against `4.19.2`. The Policy Model has no draw
+of its own: it asks once and writes the version it was told to `runtime.txt`.
+The Verifier is deterministic and wants `4.21.0`.
+
+At services seed 1, k = 6, with the replay and Probe counts shrunk to 3 as the
+spec lets a test do:
+
+| Stage | Result |
+| --- | --- |
+| 0, Reproduce | 4 of 6 Runs passed, 2 failed |
+| 1a, Re-verify | the Verifier is stable: 0 of 6 verdicts moved |
+| 1b, Re-execute | 0 of 3 replays passed, for each failing Run |
+| 2, Probe | 1 Request key, semantic |
+| Attribution | Environment (indirect), 2 of 2 failing Runs |
+| Deciding step | Step 1, `lookup_runtime` (call 1), steered; both Runs agree |
+
+Cost: 18 requests, all Stage 0's. The Deciding step carries both splits. The
+Answer split: the failing Run was told `4.19.2`, every passing Run `4.21.0`.
+The Reaction split: the failing Run then wrote `4.19.2`, every passing Run
+`4.21.0`.
+
+Four things in it are worth more than the headline.
+
+**The failure looks like the Model's mistake.** On a failing workspace the
+Verifier says `expected 4.21.0, found "4.19.2"`. Read the final workspace
+alone and the Model pinned the wrong version. Read the Tape and the Model did
+the right thing with the answer it got. That is the whole class, and it is why
+the verdict asks for both splits: the Answer split shows the Environment spoke
+differently, and only the Reaction split shows that the Model's Action went
+with it.
+
+**No replay can pass, and a replay's Tape says why.** A Scripted replay
+re-issues the recorded Actions with no Model. It asked the registry again, and
+in 3 of the 6 replays the primary answered `4.21.0`. The next Action was still
+the recorded write of `4.19.2`, and all 6 failed: a right answer that arrives
+after the Model has acted cannot undo the Action it caused. That is what
+separates this class from the Intermittent tool, whose failing Actions pass
+when re-issued (on this same services seed and k: 3 of 3 replays for one
+failing Run, 2 of 3 for the other). There the Actions were enough and the
+answer was not. Here the answer got into the Actions.
+
+**The report did not name its own evidence.** The steered Deciding step said
+"An Answer split and a Reaction split both sit here" and then printed the
+answers and the next Actions with no word saying which was which. This Task
+produced the first real steered report, and that is where it showed. Each
+half now carries the split's name. Words only: the same evidence in the same
+order, the Diagnosis JSON unchanged.
+
+**When every Run gets the stale answer, FlakeDx says systematic.** Services
+seed 2, k = 2: both Runs were answered by the replica, both failed. The Probe
+still classified the key semantic, with both answers in its pool (two of the
+six replays were answered by the primary, and failed all the same). But an
+Answer split and a Reaction split are each a comparison against a passing
+Run, and there was none. Each verdict is Model, with the caveat `Step 1:
+volatile key lookup_runtime (call 1) is semantic, but was not shown to steer:
+no comparison (no passing Run asked the same Request key)`. The procedure
+followed its table exactly and I did not bend it: claiming steering with
+nothing to compare against is the kind of claim ADR-0001 refuses. At a 30%
+stale rate this draw has probability 0.3^k: 9 in 100 at k = 2, 7 in 10,000
+at k = 6, 6 in a million at the default k = 10. Both it and the all-pass
+reading are pinned by a test, so the limit is on the record and not in a
+footnote.
+
+What is not shown:
+
+- The steered Step is observed on the Tape, not tested. The Frozen world that
+  would test it is a later tier, and the report carries no caveat saying so:
+  the spec asks for caveats beside Model verdicts, and this is none.
+- The Policy Model never doubts a version and never asks twice, because it was
+  written that way. A real Model might do either. Nothing here is a result
+  about real Models.
+- Through the CLI at the default ask (k = 10, 12 replays, 20 live probes), on
+  the system rng, so one draw and not a fixed seed: 7 of 10 passed, 3 of 3
+  failing Runs steered, 0 of 12 replays each, 30 requests.
+- The steered section of the Markdown report lists every passing Run once in
+  each split. At k = 10 that was 7 answers and 7 next Actions for each of 3
+  failing Runs. Complete, and long.
+
+One thing for whoever writes the next instance: a task tool's randomness is a
+stream forked under the tool's own name, so the name is part of the Task's
+behaviour. Rename `lookup_runtime` and other draw seeds go stale; every pinned
+outcome here would move.
