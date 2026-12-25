@@ -135,7 +135,7 @@ test('the all-pass report shows k, counts, the Wilson interval and both exact bo
   assert.match(markdown, /95% confidence \(one-sided\)/);
   assert.match(markdown, /requests: 9/);
   assert.match(markdown, /tokens: 135/);
-  assert.match(markdown, /reference Agent \(profile a1\)/);
+  assert.match(markdown, /reference Agent \((profile a2)\)/);
   // No failing Run: no verdict to render.
   assert.doesNotMatch(markdown, /## Verdicts|## Deciding steps/);
 });

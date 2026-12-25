@@ -1,0 +1,29 @@
+provider: groq  model: openai/gpt-oss-20b
+sampling: {"temperature":null,"maxOutputTokens":1024,"reasoningEffort":"low"}
+arms: a = history as FlakeDx sends it, b = without the reasoning field; 15 trial(s) per arm, alternating
+trial  1 arm a: rejected  read_file<|channel|>commentary  (budget 1/30)
+trial  1 arm b: tool_call  read_file({"path":"prices.txt"})  (budget 2/30)
+trial  2 arm a: tool_call  read_file({"path":"cart.txt"})  (budget 3/30)
+trial  2 arm b: tool_call  read_file({"path":"cart.txt"})  (budget 4/30)
+trial  3 arm a: tool_call  read_file({"path":"cart.txt"})  (budget 5/30)
+trial  3 arm b: tool_call  read_file({"path":"cart.txt"})  (budget 6/30)
+trial  4 arm a: tool_call  read_file({"path":"cart.txt"})  (budget 7/30)
+trial  4 arm b: tool_call  read_file({"path":"cart.txt"})  (budget 8/30)
+trial  5 arm a: tool_call  read_file({"path":"cart.txt"})  (budget 9/30)
+trial  5 arm b: tool_call  read_file({"path":"cart.txt"})  (budget 10/30)
+trial  6 arm a: rejected  read_file<|channel|>commentary  (budget 11/30)
+trial  6 arm b: tool_call  read_file({"path":"cart.txt"})  (budget 12/30)
+trial  7 arm a: rejected  read_file<|channel|>commentary  (budget 13/30)
+trial  7 arm b: tool_call  read_file({"path":"cart.txt"})  (budget 14/30)
+trial  8 arm a: rejected  read_file<|channel|>commentary  (budget 15/30)
+trial  8 arm b: tool_call  read_file({"path":"cart.txt"})  (budget 16/30)
+trial  9 arm a: rejected  read_file<|channel|>commentary  (budget 17/30)
+trial  9 arm b: tool_call  read_file({"path":"cart.txt"})  (budget 18/30)
+---
+arm a: refused 5 of 9 = 0.5556 (95% Wilson 0.2667 to 0.8112); tool call 4, final answer 0, other 0
+        refused as "read_file<|channel|>commentary" x5
+arm b: refused 0 of 9 = 0.0000 (95% Wilson 0.0000 to 0.2991); tool call 9, final answer 0, other 0
+requests charged: 19 of the 30 allowed
+stopped early: rate-limit: the provider asked to wait (HTTP 429): {"error":{"message":"Rate limit reached for model `openai/gpt-oss-20b` in organization `org_[redacted]` service tier `on_demand` on requests per minute (RPM): Limit 10, Used 10, Requested 1. Please try again in 6s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing","type":"requests","code":"rate_limit_exceeded"}}
+
+exit=3

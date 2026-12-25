@@ -39,7 +39,7 @@ A Tool whose result cannot be derived from the workspace alone, such as running 
 An opaque Tool that runs one fixed command declared by the Task. The Agent chooses which command to run, never what it contains.
 
 **Agent profile**:
-The fixed part of the Agent's behaviour: its system prompt, the way Observations are shown to the Model, and its sampling settings. It is versioned, and every Tape records which version produced it.
+The fixed part of the Agent's behaviour: its system prompt, the way Observations are shown to the Model, what of the provider's assistant message it sends back, and its sampling settings. It is versioned, and every Tape records which version produced it. Profile a1 resent the provider's `reasoning`; profile a2 does not.
 
 ### Recording
 

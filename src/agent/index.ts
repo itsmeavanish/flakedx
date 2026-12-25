@@ -12,7 +12,7 @@ export type {
 // The Model sees tools in the shape the tools module declares them; the port
 // re-exports the type so consumers of the agent surface need no second import.
 export type { ToolDeclaration } from '../tools/index.ts';
-export { AGENT_PROFILE, AGENT_PROFILE_VERSION, renderObservation } from './profile.ts';
+export { AGENT_PROFILE, AGENT_PROFILE_VERSION, NOT_RESENT, renderObservation } from './profile.ts';
 export { nextMessages, startMessages } from './conversation.ts';
 export type { Observation } from './conversation.ts';
 export { classifyResponse } from './decision.ts';

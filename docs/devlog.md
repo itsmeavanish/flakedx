@@ -172,3 +172,59 @@ live yet; the next live Run is its first test.
 
 Cost of the finding: 2 requests (both spent on a Diagnosis that recorded no
 valid Run).
+
+## 2026-12-25 — the flake was ours
+
+The control candidate did its job of being easy: `control-live-a`, a pricing
+task with four traps, passed **6 of 6** under profile a1 (k = 6, Stage 0 only;
+33 requests, 17,141 tokens, 220 s). Too easy to be a control.
+
+It did show something else. Three of the six Runs had a generation refused by
+the provider on their **second** turn, and all three recovered and passed.
+With the aborted Diagnosis from the afternoon that makes 4 refusals in 7
+second-turn requests — and none in 27 requests at any other turn.
+
+A refusal rate that depends on which turn it is is not noise. Before building
+the control on it, I asked whether our own request causes it. The reference
+Agent resends the provider's assistant message whole, its `reasoning` field
+included. So `scripts/turn2-rejection.ts` sends one canned second-turn request
+over and over — one request per trial, the Model sampled afresh each time —
+alternating between two shapes of the history:
+
+| Arm | History sent | Refused by the provider |
+| --- | --- | --- |
+| A | as profile a1 sent it: `reasoning` included | **5 of 9** = 0.56 (95% Wilson 0.27 to 0.81) |
+| B | the same request, without `reasoning` | **0 of 9** = 0.00 (95% Wilson 0.00 to 0.30) |
+
+The arms alternated in time, so a deploy or another backend at the provider
+would have fallen on both alike. Under the null, all five refusals landing in
+arm A has probability 1/68. The run stopped at 19 requests on a per-minute
+429 (the limiter in a new process does not know what the previous process
+sent in the last minute). Output: `docs/evidence/turn2-rejection-2026-12-25.txt`.
+
+**Resending the `reasoning` field is what provokes the refused generation.**
+It is the Model's scratchpad for the turn it was made in. A history that
+carries it is one the Model was not trained to continue, and on this stack it
+answers by mangling the tool name.
+
+Decision: **profile a2** (ticket 25). The reasoning is kept on the Tape and
+never resent. The profile's own rule made the version bump unavoidable — "a
+change to anything here is a new version" — and it is the right outcome: the
+first live Diagnosis under `docs/evidence/` says `a1` on its Tapes and stays
+exactly as recorded.
+
+What this nearly was: without the experiment, the live control would have
+been a Task made flaky by FlakeDx's own Agent and reported as the Model's
+doing. That is the error this project exists to prevent, about to be made by
+the project. Two things caught it. The refusal clustering on one turn was
+visible only because the Tape keeps every Step. And "Model names what varies,
+not blame" was written into the method before any of this happened; here
+what varied was on our side of the line.
+
+What is not known. Why the second turn and never a later one: under a1 the
+later turns carried the same field and were refused 0 times in 21. Whether
+other providers' reasoning fields behave this way (none tested). Nine trials
+per arm is a small sample: the intervals above are wide, and they say the
+arms differ, not by how much.
+
+Cost of the thread: 54 requests of the day's 74 used so far.

@@ -31,7 +31,7 @@ async function makeTape(
       parent: null,
       drawSeed: 7,
       clockOffsetMs: 0,
-      agentProfileVersion: 'a1',
+      agentProfileVersion: 'a2',
       modelIdentity: 'policy/some-task',
     },
   });

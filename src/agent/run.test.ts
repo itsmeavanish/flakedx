@@ -225,7 +225,7 @@ test('a test Task driven by its Policy Model completes with a Verifier Outcome a
   assert.equal(started['kind'], 'run');
   assert.equal(started['parent'], null);
   assert.equal(started['drawSeed'], 424242);
-  assert.equal(started['agentProfileVersion'], 'a1');
+  assert.equal(started['agentProfileVersion'], 'a2');
   assert.equal(started['modelIdentity'], 'policy/word-task-policy');
   assert.equal(started['clockOffsetMs'], 0);
 

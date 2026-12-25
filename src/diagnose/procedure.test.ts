@@ -519,7 +519,7 @@ test('a Model verdict carries the caveats the spec lists, each with its reason, 
     'Material keys seen only on passing paths, so no failing Run was compared against them: oracle.',
     "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
     'State outside the sandbox and the time of day are never tested.',
-    "Results describe FlakeDx's reference Agent (profile a1), not any other agent.",
+    "Results describe FlakeDx's reference Agent (profile a2), not any other agent.",
   ]);
 });
 
@@ -882,7 +882,7 @@ test('the Attribution table: every row, as data', () => {
 
 // ---- incomplete Diagnoses, and the caveats of what did not run --------------
 
-const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a1), not any other agent.";
+const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a2), not any other agent.";
 
 /** A complete Diagnosis whose ask stopped at `stage`: the stages up to it ran (with nothing found), nothing after it. */
 function askedUpTo(runs: readonly DiagnosisRun[], stage: Stage): ProcedureInput {
