@@ -380,3 +380,29 @@ Two things the tests caught while building it. A decision can talk and act at
 once, so "a Step's text" is kept only where the Step made no tool call — the
 contract wording was wrong before the code was. And a spread leaked a helper
 field into a pinned shape; the shapes are pinned so that it would.
+
+## 2026-12-25 — the evidence scanner, and a flaky test of our own
+
+Before evidence is committed it has to be shown free of secrets, and until
+now that was a grep typed by hand. `scripts/scan-evidence.ts` replaces it. It
+searches for the real key's value (read from the environment, never printed),
+for any token shaped like a provider key, and for account identifiers — a
+Groq 429 names the organisation, and a body copied verbatim carries it. A
+finding names the file, the line and what matched, never the value. On the
+156 files committed under `docs/evidence/` it finds nothing, with the real
+key searched for.
+
+The pure part is tested with planted material; the script itself was checked
+the same way, on a scratch directory with a key-shaped token and an
+organisation id in it.
+
+And one for the record. In one full run of the suite on this machine — with
+three agents each running a suite in another worktree at the same time — one
+test failed that had passed on every run before: "a generation the provider
+refuses reaches the loop as the Model's own malformed decision". It passed
+three times alone and in two further full runs. I did not capture which
+assertion failed, so I cannot say what it was: the likeliest cause is a real
+timer in a test that races a local socket under load. It is written down
+because a project about flaky tests should not shrug at one of its own, and
+because "it passed when I ran it again" is exactly the evidence this project
+exists to refuse.
