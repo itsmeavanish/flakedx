@@ -384,6 +384,36 @@ test('a 400 is an apparatus error that prints the body', async (t) => {
   assert.equal(harness.requests.length, 1);
 });
 
+test("a generation the provider refuses reaches the loop as the Model's own malformed decision", async (t) => {
+  // Live on 2026-12-25 Groq refused gpt-oss's second turn of a Run because the
+  // tool name carried a harmony channel marker. The request was ours and well
+  // formed; the generation was the Model's and was not. One attempt, no wait,
+  // no retry, and the attempt is still charged to the day.
+  const body = JSON.stringify({
+    error: {
+      message:
+        "Tool call validation failed: tool call validation failed: attempted to call tool " +
+        "'read_file<|channel|>commentary' which was not in request.tools",
+      type: 'invalid_request_error',
+      code: 'tool_use_failed',
+      failed_generation: JSON.stringify({
+        name: 'read_file<|channel|>commentary',
+        arguments: { path: 'cart.txt' },
+      }),
+    },
+  });
+  const harness = await makeHarness(t, (_req, res) => respond(res, 400, body));
+
+  const response = await harness.model.complete(REQUEST);
+
+  assert.equal(response.decision.malformed?.reason, 'provider-rejected');
+  assert.deepEqual(response.decision.actions, []);
+  assert.deepEqual(response.usage, { inputTokens: 0, outputTokens: 0 });
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.sleeps.length, 0);
+  assert.equal(await chargedToday(harness), 1);
+});
+
 test('the remaining abort rows land over the wire as specified', async (t) => {
   // 404 is the configuration abort; 413 and 422 the apparatus aborts; 408 and
   // 503 the transport rows that retry.

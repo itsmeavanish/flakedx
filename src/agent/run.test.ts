@@ -373,6 +373,64 @@ test('a malformed decision becomes error Observations, counts as a Step, and exe
   assert.deepEqual(assistant.actions.map((action) => action.name), ['write_file', 'frobnicate']);
 });
 
+test("a generation the provider refused is the Model's mistake: heard as a user message, the Step counts, the loop goes on", async (t) => {
+  // What the provider port hands back for Groq's tool_use_failed (parse.ts):
+  // no text, no Action, and the attempt itself in `malformed`. Nothing was
+  // executed, so there is no tool call to answer and the Model hears the
+  // reason as a user message.
+  const task = await makeTask(
+    t,
+    taskManifest({
+      workspaceTools: ['write_file'],
+      commands: [],
+      verifier: { argv: [process.execPath, '-e', 'process.exit(0)'], timeoutMs: 20_000 },
+    }),
+    {},
+  );
+  const requests: ModelRequest[] = [];
+  const refused: ModelResponse = {
+    decision: {
+      text: null,
+      actions: [],
+      malformed: {
+        reason: 'provider-rejected',
+        detail: "attempted to call tool 'read_file<|channel|>commentary' which was not in request.tools",
+      },
+    },
+    raw: '{"error":{"code":"tool_use_failed"}}',
+    usage: { inputTokens: 0, outputTokens: 0 },
+    stopReason: 'unknown',
+  };
+  const model = scriptedModel([refused, finalResponse('Done.')], requests);
+  const sampleDir = makeSampleDir(t);
+  const result = await runSample({ task, sampleDir, services: realTimeServices(5), model });
+
+  assert.equal(result.outcome, 'pass');
+  assert.equal(result.stopped, 'final');
+  assert.equal(result.requests, 2);
+  // A refused generation reports no usage, so the Run's tokens are the final
+  // turn's 30 alone; the request is still a Step.
+  assert.equal(result.tokens, 30);
+
+  const read = await readWhole(sampleDir);
+  assert.equal(read.steps.length, 2);
+  assert.equal(read.steps[0].actions.length, 0);
+  assert.equal(read.steps[0].observations.length, 1);
+  const heard = read.steps[0].observations[0];
+  assert.equal(dataOf(heard)['toolCallId'], null);
+  assert.equal(dataOf(heard)['isError'], true);
+  assert.match(
+    String(dataOf(heard)['content']),
+    /malformed decision: provider-rejected: .*read_file<\|channel\|>commentary/,
+  );
+  // The second request: the empty assistant turn, then the reason as a user
+  // message — no tool call was invented to carry it.
+  const second = requests[1].messages;
+  assert.deepEqual(second.map((message) => message.role), ['system', 'user', 'assistant', 'user']);
+  assert.equal((second[2] as unknown as { actions: unknown[] }).actions.length, 0);
+  assert.match((second[3] as { content: string }).content, /provider-rejected/);
+});
+
 test('the Step limit stops the loop, the Verifier still runs, and the Sample is incomplete', async (t) => {
   const task = await makeTask(
     t,

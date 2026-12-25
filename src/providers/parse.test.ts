@@ -275,6 +275,56 @@ test('404 is a configuration error with the body printed; 400, 413 and 422 are a
   }
 });
 
+/**
+ * The body Groq returned live on 2026-12-25 to a well-formed request whose
+ * history held one tool call: gpt-oss-20b generated a tool name carrying a
+ * harmony channel marker, and the provider refused the generation instead of
+ * returning it. Kept as the exact wire text, escapes included.
+ */
+const GROQ_TOOL_USE_FAILED = String.raw`{"error":{"message":"Tool call validation failed: tool call validation failed: attempted to call tool 'read_file\u003c|channel|\u003ecommentary' which was not in request.tools","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"{\"name\": \"read_file\u003c|channel|\u003ecommentary\", \"arguments\": {\"path\":\"cart.txt\"}}"}}`;
+
+test("a 400 that refuses the Model's own generation is a malformed decision, not an apparatus error", () => {
+  // The request was well formed and the provider processed it; what failed
+  // validation is what the Model generated. That is the taxonomy's
+  // malformed-decision row, so the Step counts instead of the Diagnosis
+  // stopping — an agent on this stack really does fail this way.
+  const parsed = parseResponse(400, {}, GROQ_TOOL_USE_FAILED);
+  assert.equal(parsed.kind, 'ok');
+  if (parsed.kind !== 'ok') return;
+  const { decision, usage, stopReason } = parsed.response;
+  assert.deepEqual(decision.actions, []);
+  assert.equal(decision.text, null);
+  assert.ok(decision.malformed !== null);
+  assert.equal(decision.malformed.reason, 'provider-rejected');
+  // The Model is told what it attempted, so it can do it properly.
+  assert.match(decision.malformed.detail, /attempted to call tool 'read_file<\|channel\|>commentary'/);
+  assert.match(decision.malformed.detail, /"path":"cart.txt"/);
+  // A refused generation reports no usage; the request itself is still spent.
+  assert.deepEqual(usage, { inputTokens: 0, outputTokens: 0 });
+  assert.equal(stopReason, 'unknown');
+  // The provider's body is the evidence, kept as text: it is not an assistant
+  // message, so it can never be resent as one.
+  assert.equal(parsed.response.raw, GROQ_TOOL_USE_FAILED);
+});
+
+test('a 400 tool_use_failed whose rejected generation cannot be read is still an apparatus error', () => {
+  for (const body of [
+    JSON.stringify({ error: { message: 'tool call validation failed', code: 'tool_use_failed' } }),
+    JSON.stringify({
+      error: { message: 'tool call validation failed', code: 'tool_use_failed', failed_generation: 'not json' },
+    }),
+    JSON.stringify({
+      error: { message: 'tool call validation failed', code: 'tool_use_failed', failed_generation: '[1, 2]' },
+    }),
+  ]) {
+    const parsed = parseResponse(400, {}, body);
+    assert.equal(parsed.kind, 'error');
+    if (parsed.kind !== 'error') continue;
+    assert.ok(parsed.error instanceof ApparatusError);
+    assert.match(parsed.error.message, /tool call validation failed/);
+  }
+});
+
 test('408 and 5xx are transport errors, worth retrying', () => {
   for (const status of [408, 500, 503]) {
     const parsed = parseResponse(status, {}, 'oops');
