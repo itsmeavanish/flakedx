@@ -202,6 +202,31 @@ test('the seeded Task intermittent-tool-a loads cleanly', async () => {
   assert.equal(fs.existsSync(path.join(dir, 'workspace', 'verify.mjs')), true);
 });
 
+test('the seeded Task model-stochastic-a loads cleanly', async () => {
+  const dir = fileURLToPath(new URL('../../tasks/model-stochastic-a', import.meta.url));
+  const task = await loadTask(dir, services());
+
+  assert.equal(task.manifest.id, 'model-stochastic-a');
+  // Three Steps: read the two facts, write the total, answer.
+  assert.equal(task.manifest.maxSteps, 3);
+  // Workspace tools only, and no command and no task tool: nothing opaque
+  // exists, so no part of the Environment can answer one question two ways.
+  assert.deepEqual(task.manifest.workspaceTools, ['read_file', 'write_file']);
+  assert.deepEqual(task.manifest.commands, []);
+  assert.equal(task.manifest.taskTools, null);
+  assert.deepEqual(task.manifest.verifier, { argv: ['node', 'verify.mjs'], timeoutMs: 30_000 });
+  // The expected Diagnosis, spec section K's row for the control: Model, and
+  // no Deciding step. No `via`: a route names how an Environment verdict was
+  // decided, and this Task expects none.
+  assert.deepEqual(task.manifest.expected, { attribution: 'model', decidingStep: null, via: null });
+  assert.equal(task.manifest.policy, 'policy.mts');
+  // The Verifier runs from the sandbox, so it and the two files it judges by
+  // live in the workspace template.
+  for (const name of ['rates.txt', 'order.txt', 'verify.mjs']) {
+    assert.equal(fs.existsSync(path.join(dir, 'workspace', name)), true, `${name} is in the workspace template`);
+  }
+});
+
 test('validation errors name the field and the file', async (t) => {
   const cases: Array<[string, (m: ManifestFixture) => void, RegExp]> = [
     ['missing id', (m) => delete m.id, /"id"/],

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "model-stochastic-a",
+  "title": "Model stochasticity, instance A",
+  "instruction": "Read rates.txt and order.txt from the workspace. Write a file named total.txt whose content is only the order total: the number of items in the order times the rate of the shipping method the order names. Then reply with a short summary and no tool calls.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 3,
+  "workspaceTools": ["read_file", "write_file"],
+  "commands": [],
+  "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 30000 },
+  "drawSeed": 20261226,
+  "expected": { "attribution": "model", "decidingStep": null },
+  "policy": "./policy.mts"
+}
