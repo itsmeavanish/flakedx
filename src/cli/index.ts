@@ -4,6 +4,9 @@ import { FlakeDxError, systemServices } from '../core/index.ts';
 import { runDiagnose } from '../diagnose/index.ts';
 import { parseArgs, USAGE, type ParsedCommand } from './args.ts';
 
+export { launch, openerFor } from './open.ts';
+export type { LaunchResult, Opener } from './open.ts';
+
 /**
  * The command line (contracts section 20): argument parsing and dispatch.
  * Exit codes: 0 complete, 1 usage error, 2 apparatus or configuration
