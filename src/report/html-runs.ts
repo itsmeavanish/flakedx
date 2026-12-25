@@ -31,10 +31,13 @@ function tapesLine(tapes: readonly string[]): string {
 }
 
 function runArticle(run: DiagnosisRun, id: string, number: number): string {
+  // How the loop ended is said only when it was cut short (contracts section
+  // 18, `stopped`); a Run that ended with the Model's reply needs no word.
+  const stopped = run.stopped === 'step-limit' ? ', stopped at its Step limit' : '';
   const verdict = run.verdict === null ? '' : `, verdict: ${escapeText(run.verdict)}`;
   return [
     `<article class="run"${attr('id', id)}>`,
-    `  <h3>Run ${number} — ${escapeText(run.sampleId)} — ${outcome(run.outcome)}${verdict}</h3>`,
+    `  <h3>Run ${number} — ${escapeText(run.sampleId)} — ${outcome(run.outcome)}${stopped}${verdict}</h3>`,
     '  <ol class="timeline">',
     ...run.steps.map((step) => `    <li>${stepDetails(step, id)}</li>`),
     '  </ol>',

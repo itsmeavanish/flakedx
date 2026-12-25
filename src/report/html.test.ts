@@ -778,6 +778,17 @@ function foldedOf(section: string): string[] {
   return [...section.matchAll(/<details [\s\S]*?<\/details>/g)].map((match) => match[0]!);
 }
 
+test('a Run that stopped at its Step limit says so in its heading; one that ended with the Model\u2019s reply, or one from a Diagnosis written before it was recorded, says nothing of it', () => {
+  const atLimit: DiagnosisRun = { ...runOf('s-f2', 'fail', BUILD_FAILED, true), verdict: 'model', stopped: 'step-limit' };
+  const replied: DiagnosisRun = { ...runOf('s-f3', 'fail', BUILD_FAILED, true), stopped: 'final' };
+  const section = sectionOf(diagnosisToHtml(diagnosisOf({ runs: [runOf('s-p1', 'pass', BUILD_PASSED, false), atLimit, replied] })), 'runs');
+
+  // How the loop ended comes between what the Run was given and what was made of it.
+  assert.match(section, /<article class="run" id="run-2">\s*<h3>Run 2 — s-f2 — <span class="fail">fail<\/span>, stopped at its Step limit, verdict: model<\/h3>/);
+  assert.match(section, /<article class="run" id="run-3">\s*<h3>Run 3 — s-f3 — <span class="fail">fail<\/span>, verdict: environment-direct<\/h3>/);
+  assert.equal(textOf(section).split('stopped at its Step limit').length - 1, 1);
+});
+
 test('each Run is a timeline of folded Steps: the Step number and its Actions in the summary, folded until opened', () => {
   const html = diagnosisToHtml(BASE);
   const section = sectionOf(html, 'runs');

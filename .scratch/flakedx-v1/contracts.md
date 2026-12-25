@@ -381,6 +381,7 @@ flakedx show <diagnosis-dir> [--no-open]
   - Sections, in order: the headline; the stage table; verdicts; Deciding steps; each Run as a timeline; caveats; the Detection limit; cost; what this does not show. A section with nothing to show is left out, and the table of contents with it.
   - Model or tool text is escaped by one of two pure functions, never by neither: `escapeText` for a text node (`& < >`) and `escapeAttribute` for an attribute value (those, plus the double quote, the single quote, the backtick and the equals sign). Every attribute is written double-quoted.
   - A Deciding step shows the failing Run's Observation first and the passing one beside it. A Step's body shows that Step's own Model message (`steps[].message`, section 18) and Observations, never the history the Model was shown.
+  - A Run's heading says when it stopped at its Step limit (`runs[].stopped`, section 18); a Run that ended with the Model's reply says nothing of how it ended.
   - Beside a Model verdict that carries a `divergence` (section 18, ticket 26) the page says where its Run first differs, in the Markdown report's own sentence, with the Step a link into the Run's timeline; then the Run's own words or Action beside what the passing Runs did there, each as recorded; then that it is a difference, not a demonstrated cause. Where the Run differs nowhere, the sentence alone.
   - A rate is drawn as server-rendered SVG only with its interval written in text beside it; pass and fail are coloured with the word always present.
 
