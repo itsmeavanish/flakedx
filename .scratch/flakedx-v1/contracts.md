@@ -336,7 +336,7 @@ Experiment records:
 
 A verdict's `basis` lists the experiment results that produced it, in words.
 
-A Step's `message` (ticket 14) is the Model's own text for that Step — what it said beside its Actions — never the history it was shown. It is `null` when the Model sent none, and absent in a Diagnosis written before ticket 14 (that Run's Tapes still hold it). It is at every Step; `text` below is the same words at a Step that made no tool call, kept for the divergence. Either is read through the Tape's blobs, so a reply too long to sit inline in the event log is still read as its words.
+A Step's `message` (ticket 14) is the Model's own text for that Step — what it said beside its Actions — never the history it was shown. It is `null` when the Model sent none, and absent in a Diagnosis written before ticket 14 (that Run's Tapes still hold it). It is at every Step; `text` below is the same words at a Step that made no tool call, kept for the divergence. Either is read through the Tape's blobs, so a reply too long to sit inline in a Tape's events is still read as its words.
 
 Amended 2026-12-25 (ticket 26), so that a Model verdict says what the Model did differently:
 

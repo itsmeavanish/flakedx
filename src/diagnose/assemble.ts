@@ -202,7 +202,7 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
     // the reply's, for the divergence (ticket 26): only where the Step made
     // no tool call, since a decision may talk and act at once. Both are read
     // through the Tape's blobs, like the Observations above, so a reply too
-    // long to sit inline in the event log is still read as its words.
+    // long to sit inline in a Tape's events is still read as its words.
     const decision = (derived.response.data as { decision?: { text?: unknown; actions?: unknown[] } }).decision;
     const said = await resolveBlobRefs(decision?.text, read.readBlob);
     const message = typeof said === 'string' ? said : null;

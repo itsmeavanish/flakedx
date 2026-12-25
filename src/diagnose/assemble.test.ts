@@ -513,10 +513,11 @@ test('the args an Action carries are whatever the Tape holds, cast as JSON for t
   assert.deepEqual(run.steps[0].actions[0]?.args, args);
 });
 
-test("a Step's words are read through the Tape's blobs: a reply too long to sit inline in the event log is still read as its words, as message and as text", async () => {
-  // The Tape moves any string over BLOB_INLINE_MAX_BYTES out of the event log
-  // and leaves a reference in its place. Read raw, that reference is not a
-  // string, and so long a reply would be taken for none (contracts section 18).
+test("a Step's words are read through the Tape's blobs: a reply too long to sit inline in a Tape's events is still read as its words, as message and as text", async () => {
+  // The Tape moves any string over BLOB_INLINE_MAX_BYTES out of its events
+  // and into a blob, leaving a reference in place. Read raw, that reference
+  // is not a string, and so long a reply would be taken for none (contracts
+  // section 18).
   const long = 'x'.repeat(BLOB_INLINE_MAX_BYTES + 1);
   const read = readOf(
     [
