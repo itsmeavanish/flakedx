@@ -456,7 +456,25 @@ test('a fixed-seed diagnosis of flaky-verifier-a reaches stage 1a and reports th
   const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
   assert.match(markdown, /## Stage 1a — Verifier replay/);
   assert.match(markdown, /The Verifier is flaky: \d+ of 6 Runs' verdicts did not reproduce/);
-  assert.ok((diagnosis['caveats'] as string[]).includes('Flaky: 2 of 6 Runs failed.'));
+  // Stage 1a alone already decides this Task: every failing Run's verdict did
+  // not reproduce, so each is Environment (direct) whatever stages 1b and 2
+  // would have said — and the caveat names those stages as the ones not run.
+  const attribution = diagnosis['attribution'] as {
+    value: string;
+    perRun: Array<{ sampleId: string; verdict: string; basis: string[] }>;
+  };
+  assert.equal(attribution.value, 'environment-direct');
+  assert.deepEqual(
+    attribution.perRun.map((one) => one.verdict),
+    ['environment-direct', 'environment-direct'],
+  );
+  for (const one of attribution.perRun) {
+    assert.match(one.basis[0] ?? '', /verifier verdict did not reproduce \([1-5] of 5 repeats differed\)/);
+    assert.equal(runs.find((run) => run.sampleId === one.sampleId)?.outcome, 'fail');
+  }
+  assert.ok((diagnosis['caveats'] as string[]).includes(
+    'Stages 1b (Scripted replay) and 2 (Probe) did not run: this Diagnosis was not asked to run them.',
+  ));
 
   // The state records the stage as done, and the re-check sandboxes are kept
   // under the Diagnosis's experiments directory.
@@ -574,9 +592,21 @@ test('an all-fail Task still runs stage 1a, per the procedure', async (t) => {
   assert.equal(diagnosis.completeness.reachedStage, '1a');
   assert.equal(diagnosis.stage0.fails, 2);
   assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  // Nothing is unstable and stages 1b and 2 did not run: no verdict is possible yet.
+  assert.equal(diagnosis.attribution?.value, 'undetermined');
+  assert.deepEqual(diagnosis.runs.map((run) => run.verdict), [null, null]);
+  for (const caveat of [
+    'All 2 Runs failed.',
+    'Attribution undetermined: 2 of 2 failing Runs have no verdict ('
+  ]) {
+    assert.ok(
+      diagnosis.caveats.some((one) => one.startsWith(caveat)),
+      `${caveat}… is a caveat; got ${JSON.stringify(diagnosis.caveats)}`,
+    );
+  }
   assert.ok(
     diagnosis.caveats.includes(
-      'All 2 Runs failed. A systematic failure is only pronounced after stages 1b and above, which this Diagnosis was not asked to run.',
+      'Stages 1b (Scripted replay) and 2 (Probe) did not run: this Diagnosis was not asked to run them.',
     ),
   );
   const record = readReverify(outcome.diagnosisDir);

@@ -150,11 +150,23 @@ test('a fixed-seed diagnosis of intermittent-tool-a reaches stage 2 and the fail
   assert.match(markdown, /- `build_report` — intermittent\. The pooled answers that differ:/);
   assert.ok(markdown.includes('build failed: the report compiler timed out'));
   assert.match(markdown, /Detection limit over 3 live repetitions per failing-path key/);
-  // And the reading names what is still missing: the verdict itself.
-  assert.ok(
-    (diagnosis['caveats'] as string[]).includes(
-      'Flaky: 2 of 6 Runs failed. The verdict is decided by the procedure after stage 2, which this version does not implement.',
-    ),
+  // The procedure decided over every stage: both failing Runs' replays passed,
+  // so each is Environment (direct), and the flaky reading is the headline's now.
+  const attribution = diagnosis['attribution'] as {
+    value: string;
+    perRun: Array<{ sampleId: string; verdict: string }>;
+  };
+  assert.equal(attribution.value, 'environment-direct');
+  const failing = (diagnosis['runs'] as Array<{ sampleId: string; outcome: string }>).filter(
+    (run) => run.outcome === 'fail',
+  );
+  assert.deepEqual(
+    attribution.perRun.map((one) => [one.sampleId, one.verdict]),
+    failing.map((run) => [run.sampleId, 'environment-direct']),
+  );
+  assert.equal(
+    (diagnosis['caveats'] as string[]).some((caveat) => caveat.startsWith('Flaky: 2 of 6 Runs failed')),
+    false,
   );
 
   // The state records the stage as done, and the progress said so.
