@@ -198,14 +198,15 @@ function hasModelVerdict(diagnosis: Diagnosis): boolean {
 
 /**
  * The Cost section. The duration line says exactly what it counts: the whole,
- * and the same time stage by stage with how many Samples of each. While any
- * Sample ran that is not in it, the line does not say "all Samples", and each
- * thing left out is said in words beneath it.
+ * and the same time stage by stage with how many Samples of each. It is in
+ * whole milliseconds, as the Diagnosis holds it, so the parts add up to the
+ * whole on the page. While any Sample ran that is not in it, the line does
+ * not say "all Samples", and each thing left out is said in words beneath it.
  */
 function costLines(diagnosis: Diagnosis): string[] {
   const { cost } = diagnosis;
   const parts = cost.durationByStage.map(
-    (one) => `stage ${one.stage}'s ${stageSamples(one, diagnosis)} (${seconds(one.durationMs)})`,
+    (one) => `stage ${one.stage}'s ${stageSamples(one, diagnosis)} (${milliseconds(one.durationMs)})`,
   );
   const scope = cost.uncounted.length === 0 ? 'across all Samples' : 'across the Samples that are recorded';
   return [
@@ -213,7 +214,7 @@ function costLines(diagnosis: Diagnosis): string[] {
     '',
     `- requests: ${cost.requests}`,
     `- tokens: ${cost.tokens}`,
-    `- duration: ${seconds(cost.durationMs)} ${scope}${parts.length > 0 ? `: ${parts.join(', ')}` : ''}`,
+    `- duration: ${milliseconds(cost.durationMs)} ${scope}${parts.length > 0 ? `: ${parts.join(', ')}` : ''}`,
     ...cost.uncounted.map((sentence) => `- not in that duration: ${sentence}`),
     '',
   ];
@@ -238,8 +239,9 @@ function stageSamples(one: Diagnosis['cost']['durationByStage'][number], diagnos
   }
 }
 
-function seconds(durationMs: number): string {
-  return `${(durationMs / 1000).toFixed(1)} s`;
+/** A duration in whole milliseconds, as the Diagnosis holds it: no rounding, so the parts of the cost line add up to its whole. */
+function milliseconds(durationMs: number): string {
+  return `${durationMs} ms`;
 }
 
 /** The Stage 1a section, when the Diagnosis reached Stage 1a. */

@@ -417,5 +417,5 @@ test('a stage that began and did not complete leaves executions no record counts
     ),
   );
   assert.equal(markdown.includes('across all Samples'), false);
-  assert.match(markdown, /- duration: [\d.]+ s across the Samples that are recorded: /);
+  assert.match(markdown, /- duration: \d+ ms across the Samples that are recorded: /);
 });

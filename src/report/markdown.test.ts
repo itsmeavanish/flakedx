@@ -286,12 +286,13 @@ test('the cost says what it counts: the whole, and the same time stage by stage 
   // Stage 0's three Samples at 100 ms; stage 1a's fifteen re-checks (five of
   // each Run); stage 1b's twenty-four replays at 100 ms; stage 2's three live
   // repetitions, two of one key and one of another, at 100 ms. The whole is
-  // their sum, and the line shows it.
+  // their sum, the line shows it, and in whole milliseconds the parts add up
+  // to the whole on the page as well as in the JSON.
   assert.ok(
     markdown.includes(
       '## Cost\n\n- requests: 9\n- tokens: 135\n' +
-        "- duration: 3.4 s across all Samples: stage 0's 3 Runs (0.3 s), stage 1a's 15 Verifier re-checks (0.3 s), " +
-        "stage 1b's 24 Scripted replays (2.4 s), stage 2's 3 live probes (0.4 s)\n",
+        "- duration: 3400 ms across all Samples: stage 0's 3 Runs (300 ms), stage 1a's 15 Verifier re-checks (300 ms), " +
+        "stage 1b's 24 Scripted replays (2400 ms), stage 2's 3 live probes (400 ms)\n",
     ),
     'the duration line',
   );
@@ -302,13 +303,13 @@ test('Stage 0 alone counts its Runs and its Voids, each by its number', () => {
   const withVoid = diagnosisToMarkdown(
     diagnosisOf({ samples: [summary('s-a', 'pass', null), summary('s-v', null, 'length')] }),
   );
-  assert.ok(withVoid.includes("- duration: 0.2 s across all Samples: stage 0's 1 Run and 1 Void (0.2 s)\n"));
+  assert.ok(withVoid.includes("- duration: 200 ms across all Samples: stage 0's 1 Run and 1 Void (200 ms)\n"));
   const onlyVoids = diagnosisToMarkdown(
     diagnosisOf({ samples: [summary('s-v', null, 'length'), summary('s-w', null, 'transport')] }),
   );
-  assert.ok(onlyVoids.includes("- duration: 0.2 s across all Samples: stage 0's 2 Voids (0.2 s)\n"));
+  assert.ok(onlyVoids.includes("- duration: 200 ms across all Samples: stage 0's 2 Voids (200 ms)\n"));
   const alone = diagnosisToMarkdown(diagnosisOf({ samples: [summary('s-a', 'pass', null)] }));
-  assert.ok(alone.includes("- duration: 0.1 s across all Samples: stage 0's 1 Run (0.1 s)\n"));
+  assert.ok(alone.includes("- duration: 100 ms across all Samples: stage 0's 1 Run (100 ms)\n"));
   // The stage that ran a single Scripted replay of a single failing Run.
   const failing = summary('s-b', 'fail', null);
   const replayed = diagnosisToMarkdown(
@@ -322,8 +323,8 @@ test('Stage 0 alone counts its Runs and its Voids, each by its number', () => {
   );
   assert.ok(
     replayed.includes(
-      "- duration: 0.3 s across all Samples: stage 0's 1 Run (0.1 s), stage 1a's 5 Verifier re-checks (0.1 s), " +
-        "stage 1b's 1 Scripted replay (0.1 s)\n",
+      "- duration: 300 ms across all Samples: stage 0's 1 Run (100 ms), stage 1a's 5 Verifier re-checks (100 ms), " +
+        "stage 1b's 1 Scripted replay (100 ms)\n",
     ),
   );
 });
@@ -336,7 +337,7 @@ test('where Samples cannot be counted the duration does not read as the whole, a
   assert.equal(
     sectionOf(died, '## Cost'),
     '## Cost\n\n- requests: 9\n- tokens: 135\n' +
-      "- duration: 0.6 s across the Samples that are recorded: stage 0's 3 Runs (0.3 s), stage 1a's 15 Verifier re-checks (0.3 s)\n" +
+      "- duration: 600 ms across the Samples that are recorded: stage 0's 3 Runs (300 ms), stage 1a's 15 Verifier re-checks (300 ms)\n" +
       '- not in that duration: Stage 1b (Scripted replay) began but did not complete; the replays it made before it stopped are not counted.\n',
   );
   // A Sample a crash left unfinished: its requests are counted, its time is not, and both are said.
@@ -344,7 +345,7 @@ test('where Samples cannot be counted the duration does not read as the whole, a
   assert.equal(
     sectionOf(torn, '## Cost'),
     '## Cost\n\n- requests: 9\n- tokens: 135\n' +
-      "- duration: 0.1 s across the Samples that are recorded: stage 0's 1 Run (0.1 s)\n" +
+      "- duration: 100 ms across the Samples that are recorded: stage 0's 1 Run (100 ms)\n" +
       '- not in that duration: 1 Sample of Stage 0 was discarded unfinished: the Model requests it had made are counted, the time it ran for is not.\n',
   );
   for (const markdown of [died, torn]) {

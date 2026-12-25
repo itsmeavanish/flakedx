@@ -464,7 +464,7 @@ test('the default ask reaches stage 2 and a full Diagnosis: no --max-stage flag,
   // nothing, since this Task has no opaque tool.
   assert.match(
     markdown,
-    /- duration: [\d.]+ s across all Samples: stage 0's 2 Runs \([\d.]+ s\), stage 1a's 10 Verifier re-checks \([\d.]+ s\), stage 1b's 24 Scripted replays \([\d.]+ s\), stage 2's 0 live probes \(0\.0 s\)\n/,
+    /- duration: \d+ ms across all Samples: stage 0's 2 Runs \(\d+ ms\), stage 1a's 10 Verifier re-checks \(\d+ ms\), stage 1b's 24 Scripted replays \(\d+ ms\), stage 2's 0 live probes \(0 ms\)\n/,
   );
   assert.match(run.stdout, /attribution: systematic \(0 environment-direct, 0 environment-indirect, 2 model of 2 failing Run\(s\)\)/);
 });

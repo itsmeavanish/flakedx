@@ -1211,11 +1211,13 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
   // The report makes the path visible end to end.
   const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
   assertReportPresents(diagnosis, markdown);
-  // The cost line says what it counts: every Sample, by stage and by number.
-  assert.match(
-    markdown,
-    /- duration: [\d.]+ s across all Samples: stage 0's 6 Runs \([\d.]+ s\), stage 1a's 30 Verifier re-checks \([\d.]+ s\), stage 1b's 6 Scripted replays \([\d.]+ s\), stage 2's 3 live probes \([\d.]+ s\)\n/,
-  );
+  // The cost line says what it counts: every Sample, by stage and by number,
+  // in whole milliseconds that add up to the whole on the page.
+  const costLine = /- duration: (\d+) ms across all Samples: stage 0's 6 Runs \((\d+) ms\), stage 1a's 30 Verifier re-checks \((\d+) ms\), stage 1b's 6 Scripted replays \((\d+) ms\), stage 2's 3 live probes \((\d+) ms\)\n/.exec(markdown);
+  assert.ok(costLine !== null, 'the cost line');
+  const [whole, ...parts] = costLine!.slice(1).map(Number);
+  assert.equal(parts.reduce((total, one) => total + one, 0), whole, 'the parts add up to the whole');
+  assert.equal(whole, diagnosis.cost.durationMs);
   assert.match(markdown, /Flaky: 2 of 6 Runs failed\. Attribution: Environment \(indirect\) — 2 of 2 failing Runs\./);
   assert.match(markdown, /## Verdicts\n\nAttribution: Environment \(indirect\) — 2 of 2 failing Runs\.\n/);
   assert.equal(markdown.includes('A Model verdict names what varies'), false, 'no verdict here is a Model one');
