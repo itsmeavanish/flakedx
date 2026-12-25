@@ -16,6 +16,7 @@
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
+    "scan:evidence": "node scripts/scan-evidence.ts",
     "smoke:groq": "node scripts/smoke-groq.ts"
   },
   "devDependencies": {

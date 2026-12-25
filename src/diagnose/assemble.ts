@@ -281,7 +281,7 @@ function distinctAnswers(
 /** Summarises one valid Run's Tape into the Diagnosis's `runs` entry. */
 export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> {
   const started = read.events[0]?.data as { sampleId?: unknown } | undefined;
-  const finished = read.events[read.events.length - 1]?.data as { outcome?: unknown } | undefined;
+  const finished = read.events[read.events.length - 1]?.data as { outcome?: unknown; incomplete?: unknown } | undefined;
   const steps = new Map<number, DiagnosisStep>();
   for (const derived of read.steps) {
     const observations: string[] = [];
@@ -291,7 +291,17 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
       observations.push(String(await resolveBlobRefs(data.content, (hash) => read.readBlob(hash))));
       if (data.isError === true) isError = true;
     }
-    steps.set(derived.step, { step: derived.step, actions: [], observations, isError });
+    // A reply's own text is kept for the divergence (ticket 26): only where
+    // the Step made no tool call, since a decision may talk and act at once.
+    const decision = (derived.response.data as { decision?: { text?: unknown; actions?: unknown[] } }).decision;
+    const reply = (decision?.actions?.length ?? 0) === 0 && typeof decision?.text === 'string';
+    steps.set(derived.step, {
+      step: derived.step,
+      actions: [],
+      observations,
+      isError,
+      ...(reply ? { text: decision?.text as string } : {}),
+    });
   }
   const occurrences = new Map<string, number>();
   for (const { step, answer } of await answeredActions(read)) {
@@ -305,6 +315,7 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
     outcome: finished?.outcome === 'fail' ? 'fail' : 'pass',
     verdict: null,
     steps: [...steps.values()],
+    stopped: finished?.incomplete === true ? 'step-limit' : 'final',
   };
 }
 
