@@ -12,4 +12,4 @@
 - [x] The real Groq assistant message is the fixture in the body tests; the wire test checks the follow-up request carries no `reasoning`
 - [x] Contracts sections 9 and 10 are amended with the date and the experiment
 - [x] The devlog and the honest-numbers document record the experiment, what it shows, and what it does not
-- [ ] A live Run under a2 shows no refused generation where a1 had them (the next live measurement)
+- [x] A live Run under a2 shows no refused generation where a1 had them: 0 of 24 requests over 5 Runs, the second turns included (2026-12-25, `live-tasks/control-live-a`, k = 5)

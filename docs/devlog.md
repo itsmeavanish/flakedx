@@ -228,3 +228,34 @@ per arm is a small sample: the intervals above are wide, and they say the
 arms differ, not by how much.
 
 Cost of the thread: 54 requests of the day's 74 used so far.
+
+## 2026-12-25 — a2 holds, and the control finds its own flake
+
+The second candidate for the live control ran under profile a2: k = 5, Stage
+0 only, 24 requests. Two things came back.
+
+**a2 holds in the real loop.** Not one generation was refused in 24 requests,
+the second turns included. Under a1 the second turn had been refused more than
+half the time.
+
+**The candidate is flaky on its own.** The first one passed 6 of 6, so the
+rules got harder: prices are per pack with a partial pack billed whole, one
+cart line is a note, one is backordered, and the discount threshold is
+crossed. This one passed **4 of 5**.
+
+The Tape says what the one failure was, and it was not arithmetic. All five
+Runs worked out 93.84, packs and skips and discount alike. The failing Run
+read the three files, computed the right total, and then **replied with it as
+text** instead of writing `total.txt`. A Model-side decision in a deterministic
+Environment: the control this Task was meant to be.
+
+What it does not show: the rate. One in five is a small number (the interval
+on the failure rate runs from 0.04 to 0.62), and at one in five a Diagnosis at
+k = 8 sees no failure about once in six. So the k = 8 Diagnosis that gets
+committed will not be recorded on this candidate alone: a harder setting —
+shipping per pack, and a second file the Task requires — is measured first,
+and whichever setting sits nearer the middle is the one recorded. The tuning
+is the difficulty knob ticket 16 asks for; each setting is kept in the
+history.
+
+The day closed at 98 of 100 requests.
