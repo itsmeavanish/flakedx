@@ -407,6 +407,144 @@ because a project about flaky tests should not shrug at one of its own, and
 because "it passed when I ran it again" is exactly the evidence this project
 exists to refuse.
 
+## 2026-12-25 — ticket 27: the cost counts every Sample, and a steered verdict says what it did not test
+
+Ticket 18 left two things in its report that were not quite true, and wrote
+both down. This ticket fixes them. No verdict, Attribution or Deciding step
+moved on any seeded Task.
+
+**The cost said "all Samples" and counted the Runs.** A Diagnosis's `cost` and
+`tapes` were built from Stage 0's directory alone. Through the CLI at the
+default ask, on `main`, one Diagnosis of `volatile-steering-a` (k = 10, one
+failing Run) printed:
+
+```
+- duration: 10.7 s across all Samples
+```
+
+with 10 Tapes in its list. The directory held 22: the ten Runs and the one
+failing Run's twelve Scripted replays, 19.2 s of Tape in all. The fifty
+Verifier re-checks of stage 1a and the twenty live probes of stage 2 were on
+no Tape at all. I resumed that same directory on this branch. Same ten Runs,
+same twelve replays (stage 1b's record was reused), the same verdict:
+
+```
+- duration: 24953 ms across all Samples: stage 0's 10 Runs (10735 ms), stage 1a's 50 Verifier re-checks (5698 ms), stage 1b's 12 Scripted replays (8442 ms), stage 2's 20 live probes (78 ms)
+```
+
+22 Tapes listed. I added the parts up from the files by hand, with none of
+the product's code: 19177 ms on the Tapes, 5698 in `reverify.json`, 78 in
+`probe.json`, 24953 in all. A fresh run at the default ask (k = 10, four
+failing Runs, all four steered, 58 Tapes) printed `12159 ms` over 1427, 4757,
+5917 and 58.
+
+Four things in it are worth more than the headline.
+
+**Two stages leave no Tape, by an earlier decision.** Ticket 09 chose the
+experiment record over a Tape for each re-check, and ticket 11 followed for
+each live repetition, so nothing on the disk said how long they took. They now
+record it: a Run's `reverify.json` entry sums its five re-checks, each from
+its restore to its Verifier's exit, and a key's `probe.json` entry sums its
+live repetitions, on the injected clock as a Tape measures a Sample. A record
+written before the field carries none. It is not trusted on resume and the
+stage runs again, as for any record that does not match; that is what the
+resume above did with stages 1a and 2, at no request.
+
+**What cannot be counted is said, not rounded in.** A stage writes its record
+once, at its end, so a stage that began and died leaves its executions on no
+record. A Sample a crash left unfinished has requests charged and no recorded
+time. Neither is in the number now, and `cost.uncounted` names each in a
+sentence the report prints under the cost; while it is not empty, the line
+reads "across the Samples that are recorded" and never "all Samples". Tested
+through the orchestrator by making stage 2 die on a resume.
+
+**The first version of the line did not add up.** In seconds to one decimal
+the resumed Diagnosis printed `25.0 s` over parts of 10.7, 5.7, 8.4 and 0.1.
+Each was a correct rounding; together they made 24.9. The line is in whole
+milliseconds now, as the JSON is, and the end-to-end test asserts that the
+parts sum to the whole as printed.
+
+**The duration is the time inside Samples, not the wall time.** The first run
+above took 58 s by the clock on the wall for 19 s of Tape; resumed, its two
+Tape-less stages took 7 s. I did not find where the rest went, and the line
+does not claim it.
+
+**A steered verdict carried no caveat.** Every Model verdict says what it does
+not rule out. An Environment (indirect) verdict said nothing, though its whole
+claim is read off the Tape: a failing Run got a different answer and took a
+different next Action. The spec asks for caveats beside Model verdicts, and
+that is what was built. The claim is still a correlation across two Runs with
+different draw seeds, and nothing made the Model decide again on the same
+answers. Every Environment (indirect) verdict now carries this, beside the
+verdict and in the Diagnosis's own list:
+
+> The steered Step is observed on the Tape, not tested: the Answer split and
+> the Reaction split show a different answer and a different next Action
+> together, not that the answer is what changed the Action. A Frozen world,
+> where the Model decides afresh and the Environment answers from the
+> Cassette, is the experiment that would test it, and it does not exist in
+> this version.
+
+It carries no Detection limit: that stays a Model verdict's.
+
+What is not shown:
+
+- The caveat is the same sentence beside every steered Run. It names the
+  limit of the verdict's kind, not of one Run; a Model verdict's caveats are
+  still its own, key by key.
+- The version stayed `0.1.0`, as it did when tickets 10 to 12 changed the
+  Diagnosis shape. Contracts section 17 reserves a minor bump for a change a
+  Diagnosis shape depends on, and this is one. I left the number for the
+  orchestrator to decide: bumping it refuses every existing Diagnosis a
+  resume.
+- The Diagnosis under `docs/evidence/` was recorded by the earlier shape and
+  stays as recorded, like the `a1` Tapes.
+- Nothing here is a result about real Models.
+
+## 2026-12-25 — ticket 15: eighty Diagnoses, and what they do not say
+
+`flakedx bench offline` walks `tasks/`, runs every seeded Task N times against
+its Policy Model on draw seeds of its own, and writes one result file per
+Task. `flakedx bench report` reads those files and nothing else. At the
+default ask — k = 10, 12 Scripted replays, 20 and 5 Probe repetitions — N = 20
+per Task is 80 Diagnoses in 17 minutes, with no network.
+
+| Task | Expected | Correct of 20 |
+| --- | --- | --- |
+| `flaky-verifier-a` | Environment (direct) | 18 |
+| `intermittent-tool-a` | Environment (direct) | 19 |
+| `model-stochastic-a` | Model | 19 |
+| `volatile-steering-a` | Environment (indirect) | 20 |
+| all | | 76 of 80 (95.00%; 95% Wilson 87.84% to 98.04%) |
+
+Where both the Task and the Diagnosis name a Deciding step, they agreed in 39
+of 39.
+
+Every replicate off the diagonal is the same reading. Ten Runs, ten passes,
+Stage 0 the last stage: the Diagnosis says not flaky, with the unseen failure
+rate at most 0.2589. The Task was seeded to fail about three Runs in ten; ten
+passes in a row is not a misattribution, it is a draw. At the 27.6% Stage 0
+failure rate the benchmark drew, it has probability 3.9%, so about three of
+eighty replicates were expected and four came. A Task that is flaky three
+times in ten looks healthy four times in a hundred at k = 10. No procedure can
+call a flake it never sees, and the score is a floor for that reason alone.
+
+No replicate was given the wrong cause: nothing expected of the Environment
+was called the Model's, or the reverse. With eighty replicates that leaves
+such a misreading's rate anywhere up to 3.7% (95%, one-sided). This is a
+regression test at scale, not an accuracy: each Policy Model was written by
+the project's author from the same understanding as the procedure, and a real
+Model is under no such obligation.
+
+The result files are committed under `docs/evidence/offline-2026-12-25-*`,
+with every off-diagonal replicate's Diagnosis beside them. The Diagnosis
+directories themselves were not kept. The cost lines in them were recorded
+before ticket 27 and count Stage 0's time only.
+
+The implementing agent built and tested all of this and was cut off by an
+account limit before writing this entry or closing the ticket. The numbers
+are from its runs, re-read from the result files.
+
 ## 2026-12-25 — ticket 14: the HTML report, opened in a browser
 
 Ticket 14's last criterion is that the page is opened once by hand and the

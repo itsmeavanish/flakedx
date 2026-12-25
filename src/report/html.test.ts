@@ -153,7 +153,17 @@ const BASE: Diagnosis = {
   caveats: ['Timing is untested: the replays ran back to back.'],
   // detectionLimit(4) by the contract's definition: 1 - 0.5^(1/4) and 1 - 0.05^(1/4).
   detectionLimit: { trials: 4, at50: 1 - 0.5 ** (1 / 4), at95: 1 - 0.05 ** (1 / 4) },
-  cost: { requests: 8, tokens: 900, durationMs: 12_500 },
+  cost: {
+    requests: 8,
+    tokens: 900,
+    durationMs: 12_500,
+    durationByStage: [
+      { stage: '0', samples: 4, durationMs: 9_500 },
+      { stage: '1a', samples: 10, durationMs: 1_500 },
+      { stage: '1b', samples: 12, durationMs: 1_500 },
+    ],
+    uncounted: [],
+  },
   tapes: ['s-p1', 's-f1'],
 };
 
@@ -1217,8 +1227,37 @@ test('the cost is shown in requests, tokens and time', () => {
   const section = sectionOf(diagnosisToHtml(BASE), 'cost');
   assert.deepEqual(
     rowsOf(section).map((row) => row.replace(/\n/g, ' | ')),
-    ['requests | 8', 'tokens | 900', 'duration | 12.5 s across all Samples'],
+    [
+      'requests | 8',
+      'tokens | 900',
+      "duration | 12500 ms across all Samples: stage 0's 4 Runs (9500 ms), stage 1a's 10 Verifier re-checks (1500 ms), " +
+        "stage 1b's 12 Scripted replays (1500 ms)",
+    ],
   );
+
+  // A Sample that ran and is not in the duration gets a row of its own, and
+  // the line stops saying "all Samples" (ticket 27).
+  const leftOut = JSON.parse(JSON.stringify(BASE)) as Record<string, unknown>;
+  const cost = leftOut['cost'] as Record<string, unknown>;
+  cost['uncounted'] = ['Stage 2 began and did not complete; its probes are not in that time.'];
+  const rows = rowsOf(sectionOf(diagnosisToHtml(leftOut as unknown as Diagnosis), 'cost')).map((row) => row.split('\n').join(' | '));
+  assert.match(String(rows[2]), /^duration \| 12500 ms across the Samples that are recorded: /);
+  assert.deepEqual(rows.slice(3), [
+    'not in that duration | Stage 2 began and did not complete; its probes are not in that time.',
+  ]);
+
+  // A Diagnosis recorded before the cost covered every stage is rendered as
+  // what it is, and its line says so instead of claiming the whole.
+  const before = JSON.parse(JSON.stringify(BASE)) as Record<string, unknown>;
+  const oldCost = before['cost'] as Record<string, unknown>;
+  delete oldCost['durationByStage'];
+  delete oldCost['uncounted'];
+  const oldRows = rowsOf(sectionOf(diagnosisToHtml(before as unknown as Diagnosis), 'cost')).map((row) => row.split('\n').join(' | '));
+  assert.equal(
+    oldRows[2],
+    "duration | 12500 ms across Stage 0's Samples (recorded before the cost covered every stage)",
+  );
+  assert.equal(oldRows.length, 3);
 });
 
 test('"What this does not show" is drawn from the caveats and the limits, and says where the rest is', () => {
@@ -1439,8 +1478,13 @@ test('the committed live Diagnosis renders: its headline, every verdict beside i
   assert.equal(text.split('verifier: no Step. The workspace was not the difference; the Verifier was: its verdict did not reproduce.').length - 1, 3);
   assert.match(text, /The failing Runs agree: none has a Deciding step\./);
 
-  // The cost as the Markdown recorded it, and the page is still only the page.
-  assert.match(text, /requests\n16\ntokens\n4501\nduration\n91\.3 s across all Samples/);
+  // The cost as it was recorded: before ticket 27, so Stage 0's time alone,
+  // and the page says so rather than calling it the whole. The page is still
+  // only the page.
+  assert.match(
+    text,
+    /requests\n16\ntokens\n4501\nduration\n91319 ms across Stage 0's Samples \(recorded before the cost covered every stage\)/,
+  );
   const steps = diagnosis.runs.reduce((sum, run) => sum + run.steps.length, 0);
   assert.equal(html.split('This Diagnosis was written before each Step kept the Model').length - 1, steps, 'each Step says its message was not kept');
   tagsOf(html);

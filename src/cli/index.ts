@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { FlakeDxError, systemServices } from '../core/index.ts';
+import { readReport, runOfflineBenchmark, scoreMarkdown, scoreTable } from '../bench/index.ts';
 import { runDiagnose } from '../diagnose/index.ts';
-import { parseArgs, USAGE, type ParsedCommand } from './args.ts';
+import { parseArgs, USAGE, type BenchReportArgs, type ParsedCommand } from './args.ts';
 import { HTML_REPORT_FILE, REPORT_FILE } from '../report/index.ts';
 import { openWithDefaultApp, type LaunchResult } from './open.ts';
 
@@ -46,7 +47,22 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo, dep
   if (parsed.kind === 'show') {
     return show(parsed, io, deps.open ?? openWithDefaultApp);
   }
-  try {
+  if (parsed.kind === 'bench-report') {
+    return guarded(io, () => benchReport(parsed, io));
+  }
+  if (parsed.kind === 'bench-offline') {
+    return guarded(io, async () => {
+      const outcome = await runOfflineBenchmark({
+        tasksDir: parsed.tasksDir,
+        replicates: parsed.replicates,
+        outDir: parsed.outDir,
+        services: systemServices(),
+        onProgress: (line) => io.out(line),
+      });
+      return outcome.exitCode;
+    });
+  }
+  return guarded(io, async () => {
     const outcome = await runDiagnose({
       taskDir: parsed.taskDir,
       services: systemServices(),
@@ -65,6 +81,13 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo, dep
       onProgress: (line) => io.out(line),
     });
     return outcome.exitCode;
+  });
+}
+
+/** Runs one command; a failure that escapes it is reported and is exit 2. */
+async function guarded(io: CliIo, run: () => Promise<number>): Promise<number> {
+  try {
+    return await run();
   } catch (error) {
     if (error instanceof FlakeDxError) {
       io.err(`flakedx: ${error.class}: ${error.message}`);
@@ -73,6 +96,19 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo, dep
     io.err(`flakedx: unexpected failure: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
   }
+}
+
+/** `flakedx bench report`: the score table from the result files alone. */
+async function benchReport(parsed: BenchReportArgs, io: CliIo): Promise<number> {
+  const reading = await readReport(parsed.files, systemServices());
+  if (!reading.ok) {
+    io.err(`flakedx: ${reading.reason}`);
+    return 1;
+  }
+  const text = parsed.markdown === true ? scoreMarkdown(reading.results) : scoreTable(reading.results);
+  // Line by line, as everything here is printed; a trailing newline is not a line.
+  for (const line of text.replace(/\n$/, '').split('\n')) io.out(line);
+  return 0;
 }
 
 /**

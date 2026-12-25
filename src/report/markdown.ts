@@ -13,6 +13,7 @@ import {
   DIVERGENCE_NOTE,
   agreementText,
   attributionText,
+  costText,
   detectionLimitText,
   divergenceOwn,
   divergenceSaid,
@@ -84,13 +85,7 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
   addSection(lines, verdicts(diagnosis));
   addSection(lines, decidingSteps(diagnosis));
 
-  lines.push('## Cost', '');
-  lines.push(
-    `- requests: ${diagnosis.cost.requests}`,
-    `- tokens: ${diagnosis.cost.tokens}`,
-    `- duration: ${(diagnosis.cost.durationMs / 1000).toFixed(1)} s across all Samples`,
-    '',
-  );
+  lines.push(...costLines(diagnosis));
 
   lines.push('## Caveats', '');
   for (const caveat of diagnosis.caveats) lines.push(`- ${caveat}`);
@@ -116,6 +111,20 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
   }
 
   return `${lines.join('\n')}\n`;
+}
+
+/** The Cost section: what was spent, and the duration with exactly what it counts (`costText`). */
+function costLines(diagnosis: Diagnosis): string[] {
+  const cost = costText(diagnosis);
+  return [
+    '## Cost',
+    '',
+    `- requests: ${cost.requests}`,
+    `- tokens: ${cost.tokens}`,
+    `- duration: ${cost.duration}`,
+    ...cost.uncounted.map((sentence) => `- not in that duration: ${sentence}`),
+    '',
+  ];
 }
 
 /** Appends a section's lines and the blank line that ends it; a section with nothing to say adds nothing. */
@@ -261,7 +270,9 @@ function stage2(diagnosis: Diagnosis): string[] {
 
 /**
  * Each verdict beside its basis; a Model verdict beside its Detection limit
- * and its caveats too (spec section J: "What every Model verdict carries").
+ * and its caveats too (spec section J: "What every Model verdict carries"),
+ * and an Environment (indirect) verdict beside the one caveat it carries,
+ * that its steered Step is observed on the Tape and not tested.
  */
 function verdicts(diagnosis: Diagnosis): string[] {
   const attribution = diagnosis.attribution;

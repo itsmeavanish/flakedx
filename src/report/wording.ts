@@ -288,3 +288,79 @@ export function agreementText(diagnosis: Diagnosis): string {
     '.'
   );
 }
+
+// ---- the cost ----------------------------------------------------------------
+
+/**
+ * The cost in words (ticket 27). The duration line says exactly what it
+ * counts: the whole, and the same time stage by stage with how many Samples of
+ * each. It is in whole milliseconds, as the Diagnosis holds it, so the parts
+ * add up to the whole. While any Sample ran that is not in it, the line does
+ * not say "all Samples", and each thing left out is said in a sentence of its
+ * own. The page and the Markdown say the same words.
+ */
+export function costText(diagnosis: Diagnosis): {
+  readonly requests: number;
+  readonly tokens: number;
+  /** The duration line, as a sentence: "12159 ms across all Samples: stage 0's 10 Runs (1427 ms), …". */
+  readonly duration: string;
+  /** What ran and is not in the duration, each in a sentence; empty when the duration covers every Sample. */
+  readonly uncounted: readonly string[];
+} {
+  // Read as partial: the type says otherwise, but a Diagnosis recorded before
+  // ticket 27 holds Stage 0's time alone and no stage breakdown (the live
+  // evidence committed under docs/evidence/ is one). It is rendered as what
+  // it is, and the line says so.
+  const held = diagnosis.cost as Partial<Diagnosis['cost']>;
+  const cost = {
+    requests: required(held.requests, 'requests'),
+    tokens: required(held.tokens, 'tokens'),
+    durationMs: required(held.durationMs, 'durationMs'),
+  };
+  if (held.durationByStage === undefined || held.uncounted === undefined) {
+    return {
+      ...cost,
+      duration: `${milliseconds(cost.durationMs)} across Stage 0's Samples (recorded before the cost covered every stage)`,
+      uncounted: [],
+    };
+  }
+  const parts = held.durationByStage.map(
+    (one) => `stage ${one.stage}'s ${stageSamples(one, diagnosis)} (${milliseconds(one.durationMs)})`,
+  );
+  const scope = held.uncounted.length === 0 ? 'across all Samples' : 'across the Samples that are recorded';
+  return {
+    ...cost,
+    duration: `${milliseconds(cost.durationMs)} ${scope}${parts.length > 0 ? `: ${parts.join(', ')}` : ''}`,
+    uncounted: held.uncounted,
+  };
+}
+
+/** A cost field every Diagnosis has had since the first; a file without it is not rendered as a number. */
+function required<T>(value: T | undefined, field: string): T {
+  if (value === undefined) throw new Error(`the Diagnosis's cost has no ${field}; it is not a Diagnosis this version can render`);
+  return value;
+}
+
+/** A stage's Samples by their number and kind: "10 Runs", "1 Run and 1 Void", "50 Verifier re-checks", "12 Scripted replays", "20 live probes". */
+export function stageSamples(one: Diagnosis['cost']['durationByStage'][number], diagnosis: Diagnosis): string {
+  const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
+  switch (one.stage) {
+    case '0': {
+      // Stage 0's Samples are its valid Runs and its Voids, a budget Void included.
+      const runs = diagnosis.stage0.passes + diagnosis.stage0.fails;
+      const voids = one.samples - runs;
+      return voids === 0 ? plural(runs, 'Run') : runs === 0 ? plural(voids, 'Void') : `${plural(runs, 'Run')} and ${plural(voids, 'Void')}`;
+    }
+    case '1a':
+      return plural(one.samples, 'Verifier re-check');
+    case '1b':
+      return plural(one.samples, 'Scripted replay');
+    case '2':
+      return plural(one.samples, 'live probe');
+  }
+}
+
+/** A duration in whole milliseconds, as the Diagnosis holds it: no rounding, so the parts of the cost line add up to its whole. */
+export function milliseconds(durationMs: number): string {
+  return `${durationMs} ms`;
+}

@@ -306,9 +306,11 @@ Confidence is 95% throughout; alpha is 0.05; stated once in the report.
 
 Experiment records:
 
-- `experiments/reverify.json`: `[{ sampleId, originalOutcome, repeats: ["pass" | "fail"], unstable }]`
+- `experiments/reverify.json`: `[{ sampleId, originalOutcome, repeats: ["pass" | "fail"], unstable, durationMs }]` (amended 2026-12-25, ticket 27; `durationMs` until then absent, and since a re-check leaves no Tape, nothing on the disk said how long the re-checks took)
 - `experiments/replays.json`: `[{ parentSampleId, mode: "flat" | "paced", samples: [{ sampleId, outcome }], anyPass }]`
-- `experiments/probe.json`: `[{ requestKey, questionKey, tool, args, onFailingPaths, recorded: [{ sampleId, step, text, stateDigest, isError }], live: [{ text, stateDigest, isError }], classification }]`
+- `experiments/probe.json`: `[{ requestKey, questionKey, tool, args, onFailingPaths, recorded: [{ sampleId, step, text, stateDigest, isError }], live: [{ text, stateDigest, isError }], classification, durationMs }]` (amended 2026-12-25, ticket 27; `durationMs` until then absent, for the same reason)
+
+`durationMs` on a reverify entry is how long the Run's re-checks took in all, on the injected clock: each from the restore before it to its Verifier's exit. On a probe entry it is how long the key's live repetitions took, each from the restore before it to the snapshot after it. Both are zero where nothing ran. A record written before the field existed carries none: it is not trusted on resume, and the stage runs again, as for any record that does not match (it costs no requests).
 
 ## 18. Diagnosis shape
 
@@ -323,13 +325,13 @@ Experiment records:
   runs: [{ sampleId, outcome, verdict, stopped: "final" | "step-limit", steps: [{ step, message?, actions: [{ name, args, occurrence }], observations: [text], isError, text? }] }],
   attribution: {
     value: "not-flaky" | "systematic" | "environment-direct" | "environment-indirect" | "model" | "mixed" | "undetermined",
-    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string], divergence }],
+    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string], caveats: [string], detectionLimit, trials, divergence }],
     counts: { "environment-direct": n, "environment-indirect": n, model: n }
   },
   decidingSteps: [{ sampleId, kind: "verifier" | "replay" | "steered" | "none" | "separating-set", actions: [{ tool, occurrence }], evidence }],
   caveats: [string],
   detectionLimit: { trials, at50, at95 },
-  cost: { requests, tokens, durationMs },
+  cost: { requests, tokens, durationMs, durationByStage: [{ stage, samples, durationMs }], uncounted: [string] },
   tapes: [sampleId]
 }
 ```
@@ -343,6 +345,16 @@ Amended 2026-12-25 (ticket 26), so that a Model verdict says what the Model did 
 - A Run carries `stopped`: `"final"` or `"step-limit"`.
 - A Step that made no tool call and gave text carries it as `text`; a Step that acted carries none.
 - A per-Run verdict carries `divergence`: `{ kind: "reply" | "action" | "malformed" | "step-limit" | "none", step, run, text, passing: [string], comparedWith }` beside a Model verdict, `null` beside every other. It is the earliest Step at which the Run differs from every passing Run that reached it: what the Run did there (`run`), its own words at that Step when it gave any (`text`: a reply, or the error a decision that could not run produced; null otherwise — the report shows them in a fence), and what those passing Runs did (`passing`, each distinct description once). It describes and never decides: it changes no verdict and no Attribution, and it is a difference, not a demonstrated cause. Diagnoses recorded before this amendment have no `divergence` and no `stopped`; a reader treats both as absent.
+
+A verdict's `caveats` say what it does not rule out (amended 2026-12-25, ticket 27; until then they were a Model verdict's alone, as spec section J asks, and an Environment (indirect) verdict carried none, though its central claim is observed and not tested). A Model verdict's are section J's list, key by key. Every Environment (indirect) verdict carries one: that its steered Step is observed on the Tape and not tested, and that a Frozen world is the experiment that would test it. Environment (direct) and an undecided Run carry none. Each caveat reaches the Diagnosis's `caveats` beside its Run, as `Run <sampleId>: <caveat>`. A verdict's `detectionLimit` and `trials` are a Model verdict's (ticket 12) and `null` beside every other verdict.
+
+`cost` and `tapes` cover every Sample of the Diagnosis (amended 2026-12-25, ticket 27; until then they covered Stage 0's Samples alone, so one default-ask Diagnosis reported `duration: 1.5 s across all Samples` over 46 Tapes that spanned 11.6 s, and the re-verification Samples of stage 1a, the Scripted replays of stage 1b and the Probe's Samples of stage 2 were counted nowhere):
+
+- `requests` and `tokens` are every Model request and token any Sample spent, a discarded Sample's included. No stage after 0 consults a Model, so they are the Runs' and Voids'.
+- `durationMs` is the time every counted Sample took, all stages alike: the sum of `durationByStage`.
+- `durationByStage` is the same time stage by stage, in the procedure's order, each entry naming the stage and how many Samples it executed. Stage 0's Samples are its Runs and its Voids. A stage that left no record has no entry.
+- `uncounted` says, in words, what ran and is not in `durationMs`: a stage that began and did not complete (its record is written once, at its end, so its executions are on none), or a Sample of Stage 0 discarded unfinished (its requests are charged; its time is nowhere). It is empty when the duration covers every Sample. The report prints each sentence beside the cost, and its duration line says "across all Samples" only while the list is empty.
+- `tapes` lists every Sample that finished with a Tape: Stage 0's Runs and Voids in collection order, then stage 1b's Scripted replays in record order. The re-checks of stage 1a and the live repetitions of stage 2 leave no Tape; their time is in their experiment records (section 17).
 
 ## 19. Policy Model
 
@@ -360,8 +372,8 @@ It receives the full message history in each request, so it can act on the last 
 flakedx diagnose <task-dir>  [--k N] [--max-stage 0|1a|1b|2] [--provider NAME] [--model ID]
                              [--max-requests N] [--out DIR] [--resume <diagnosis-dir>]
 flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]
-flakedx bench live <task-dir>... [--k N] [--max-requests N] [--resume <result-dir>]
-flakedx bench report <result-file>...
+flakedx bench live <task-dir>... [--k N] [--max-requests N] [--resume <result-dir>]     (ticket 16)
+flakedx bench report <result-file>... [--markdown]
 flakedx replay <diagnosis-dir> --sample <id> --mode scripted    (later tier)
 flakedx show <diagnosis-dir> [--no-open]
 ```
@@ -371,6 +383,8 @@ flakedx show <diagnosis-dir> [--no-open]
 - Exit codes: 0 complete, 1 usage error, 2 apparatus or configuration failure, 3 incomplete.
 - Progress is printed per Sample: kind, outcome, requests used, and the budget if one is set.
 - `show` prints the artifact paths and opens the HTML report unless told not to. It prints the paths of the three reports (`diagnosis.json`, `report.md`, `report.html`), then opens `report.html` with the platform's default opener: `start` through `cmd` on Windows, `open` on macOS, `xdg-open` elsewhere. `--no-open` prints and stops. A directory written before ticket 14 has no `report.html`: its path is printed as absent and nothing is opened. Opening is never allowed to throw: what fails to open is said on stderr, and `show` exits 0 whenever the directory holds a `diagnosis.json`.
+- `bench offline` defaults: `--tasks tasks/`, `--replicates 10`, `--out runs/bench/offline`. Every replicate is a Diagnosis at the `diagnose` defaults above (k 10, max-stage 2, no cap) on the Task's own Policy Model. Exit 0 when every replicate is complete; 3 when some stopped by the budget or the allowance; 2 when a replicate failed, a Task under the directory could not be read, or no seeded Task was found. The result directory is locked while the benchmark runs, as a Diagnosis directory is.
+- `bench report` prints the score table from result files alone (section 22); `--markdown` prints the same table as Markdown. It exits 1, scoring nothing, for files it must not pool: the same Task twice, or a live result file, which this version does not score (ticket 16 builds it).
 
 ## 21. Report contracts
 
@@ -399,6 +413,41 @@ flakedx show <diagnosis-dir> [--no-open]
 - Offline: every seeded task, its Policy Model, N replicates over fresh draw seeds. The score table reports a confusion matrix of expected against actual Attribution with intervals, and never calls itself an accuracy on real Models.
 - Live: the named tasks with the live Model, as many replicates as the budget allows.
 - Both are resumable: a replicate is one Diagnosis directory; a result file lists the replicates it already has.
+
+### As built in ticket 15: the offline result file
+
+The shape above leaves four things open. The smallest faithful reading of each is recorded here; the module interface is `bench` in section 23.
+
+**One result file per Task.** `taskId` and `taskHash` are singular, so a benchmark run has a result directory (`--out DIR`) holding, per Task, a result file and its replicates:
+
+```
+<result-dir>/<taskId>/result.json                     the result file
+<result-dir>/<taskId>/<diagnosisId>/                  one replicate: a Diagnosis directory (section 17)
+```
+
+A directory that holds no `request.json` is not a replicate (a crash can leave an empty one).
+
+**The fields, as written to disk** (the shape above, then what the ticket adds):
+
+```
+{
+  schemaVersion: 1, taskId, taskHash, mode: "offline",
+  provider, model, flakedxVersion,
+  replicates: [{ diagnosisId, attribution, expected, correct, decidingExpected, decidingActual, decidingRank, cost,
+                 complete, stopped, decidingNamed, voids }],
+  scored: { attributionCorrect: n, attributionTotal: n, decidingCorrect: n, decidingTotal: n },
+  label, note, config
+}
+```
+
+- `provider` and `model` are `null` offline: the Task's own Policy Model, exactly as every Diagnosis of it records the ask in `request.config`. `config` is that ask, the `DiagnoseConfig` every replicate of this file ran under, so a reader knows what one replicate was.
+- `label` is exactly `simulation against each Task's Policy Model`. `note` is the sentence beside it: that the result measures the procedure against each Task's stated model of behaviour and is not an accuracy on real Models. `bench report` prints both, and refuses an offline file whose `label` is anything else.
+- A replicate is `complete` when its Diagnosis reached the stage it was asked for. Only complete replicates are scored. `attribution` is the Diagnosis's `attribution.value` (`null` when it never had one); `expected` is the manifest's; `correct` is `attribution === expected`, and `null` when the replicate is not scored. An incomplete replicate is never dropped: `stopped` says why it stopped, in the Diagnosis's own words (`budget`, `daily-limit`, `three consecutive Voids`), or as `a failure: <class>: <message>` when an error aborted it. `cost` is the Diagnosis's cost, all zeros when it wrote none; `voids` is its `stage0.voids`, the Samples that were Void and replaced.
+- **Deciding step.** `decidingExpected` is the manifest's `expected.decidingStep`. The Diagnosis's named steps are the `actions` of every `decidingSteps` entry that names any, one list per entry in the Diagnosis's order. `decidingNamed` says whether there is at least one. `decidingActual` is that Action when every list is the same single Action, and `null` otherwise: so `null` means either that nothing was named or that no single step was (the failing Runs disagree, or a Step names several Actions). `decidingRank` is the 1-based position of the expected step among the lists that contain it, or `null` when none is expected or none contains it. For a replicate that is not scored all three are `false` or `null`.
+- **`scored`.** `attributionTotal` is the number of complete replicates and `attributionCorrect` those whose `correct` is `true`. `decidingTotal` counts the complete replicates in which the expectation or the Diagnosis names a Deciding step; `decidingCorrect` those whose `decidingActual` equals `decidingExpected`. A replicate where neither side names one is a trivial match and counts in neither.
+- **Resume.** The result file is rewritten after every replicate and lists every replicate the Task has, finished or not. On resume the directories are the truth: a replicate whose Diagnosis is complete is never run again; one stopped by the budget or the allowance, or left without a `diagnosis.json` by an interruption, is resumed where it stopped; one that failed is kept as it is and is never run again by the benchmark (resuming it by hand is a person's decision, and the next run scores what that left on disk). A record whose directory is gone is dropped.
+- **Seeded Task.** For the benchmark a Task is seeded when its manifest holds both an `expected` Diagnosis and a `policy`. Tasks are found by walking `--tasks DIR`, not descending into a Task once found; any other Task found there is skipped and said so.
+- **`bench report`** prints, from `replicates` alone: per Task, the replicates, how many are scored, Attribution correct with its n and Wilson interval, and cost; the confusion matrix pooled over the files (rows expected, columns actual, counts in the cells, the correct proportion of each row and of all with n and interval); every off-diagonal cell with its share of the row, n and interval; the Deciding step in four counts that together are every scored replicate (both sides name a step, with the agreement over exactly those and its n; a step expected and none named; none expected and one named; neither), and the cost. Every proportion carries its n; where n is 0 no proportion is printed. A cell is never a percentage without its n.
 
 ## 23. As-built module interfaces
 
@@ -444,6 +493,22 @@ Constants `ALPHA = 0.05` and `CONFIDENCE_LEVEL = 1 - ALPHA`. `rate(passes, n): {
 - Reference outputs: `rate(7, 10)` = [0.39678, 0.89221]; `failureBound(0, 12)` = 0.22092; `failureBound(3, 12)` = 0.52733 (an earlier note saying 0.5403 was wrong: exact summation gives P(Bin(12, 0.5403) ≤ 3) = 0.0413); `detectionLimit(20)` = {0.03406, 0.13911}.
 - Inputs out of range throw `RangeError`.
 
+### `bench` (ticket 15)
+
+`runOfflineBenchmark(options): Promise<OfflineBenchOutcome>`, with `OfflineBenchOptions = { services, tasksDir?, replicates?, outDir?, ask?, onProgress? }` and `OfflineBenchOutcome = { exitCode: 0 | 2 | 3, resultDir, tasks, skipped }`. A `BenchTaskOutcome` is `{ taskId, resultFile, replicates, complete, incomplete, failed, scored, attributionCorrect }`; a `SkippedTask` is `{ dir, reason, unreadable }`. An `ask` is a `ReplicateAsk = { k, maxStage, scriptedReplays, probeFailingReps, probeOtherReps, probeOtherKeys }`, and `DEFAULT_ASK` is the `diagnose` defaults. Constants: `DEFAULT_REPLICATES` (10), `DEFAULT_BENCH_OUT_DIR` (`runs/bench/offline`), `DEFAULT_TASKS_DIR` (`tasks`), `RESULT_FILE` (`result.json`), `SIMULATION_LABEL`, `SIMULATION_NOTE`, `BENCH_SCHEMA_VERSION` (1).
+
+`discoverTasks(dir, services): Promise<DiscoveredTask[]>`, a `DiscoveredTask` being `{ dir, loaded: LoadedTask | null, seeded, reason }`.
+
+The result file: `offlineResult({ taskId, taskHash, config, replicates }, flakedxVersion): BenchResult`; `parseResult(value, file): BenchResult`; `saveResult(services, resultDir, result): Promise<string>`; `loadResult(services, resultDir, taskId): Promise<BenchResult | null>`; `taskResultDir(resultDir, taskId)`; `readReport(files, services): Promise<ReportReading>`. Types: `BenchResult`, `BenchReplicate`, `BenchScored`, `BenchCost`, `ReportReading`.
+
+Scoring, all pure: `factsOf(diagnosis): DiagnosisFacts`; `scoreDiagnosis({ diagnosisId, facts, expected, failure? }): BenchReplicate`; `scoreTotals(replicates): BenchScored`; `proportion(k, n): Proportion`; `aggregateResults(results): BenchAggregate`; `scoreTable(results): string`; `scoreMarkdown(results): string`. Types: `DiagnosisFacts`, `ScoreInput`, `Proportion`, `DecidingCounts`, `Tally`, `TaskTally`, `ConfusionMatrix`, `BenchAggregate`.
+
+- Dependencies: `core`, `task`, `diagnose` (`runDiagnose`, `readJsonFile`, `writeJsonAtomic`, `acquireLock`, `FLAKEDX_VERSION` and types) and `stats` (`rate`). Nothing imports `bench` but `cli`. A replicate is made only through `runDiagnose`, with `provider`, `model` and `maxRequests` null. The seam for `bench live` is those three values in `diagnose` and `configOf` (`offline.ts`), the `mode` that `offlineResult` writes, the label a live file states, and the one branch of `readReport` that refuses a live file; none of it is built.
+- Reading is strict everywhere a file meets the module. `parseResult` names the file and the field of anything missing, unknown or self-contradictory, and checks `scored` against the replicates it was computed from; an offline file must carry `SIMULATION_LABEL` verbatim and a live file may not. `diagnosis.json` is read through the same kind of check for the few fields scoring needs (`factsFromJson` in `offline.ts`).
+- `proportion(k, n)` is `rate(k, n)` of `stats` with `k` and `n` beside it; over `n` 0 the proportion and the interval are null, and the table prints "no proportion" rather than a number.
+- Every export is from `src/bench/index.ts`. The tests are `score`, `results`, `table`, `discover`, `offline` and `benchmark` `.test.ts` beside the code; `benchmark.test.ts` is the whole benchmark at N of 1 over the committed Tasks, with no network, in seconds.
+
+- Amended 2026-12-25 when ticket 27 landed: a replicate’s `cost` is `{ requests, tokens, durationMs }`, and carries `timeIncomplete: true` only when its Diagnosis says its time leaves out Samples that ran (its `uncounted`). The reader takes the field as `true` or absent, nothing else, so every result file from before reads as whole. Each Cost line of the table and the Markdown says so beside the time when any replicate is marked.
 
 ### `evidence` (ticket 16, 2026-12-25)
 

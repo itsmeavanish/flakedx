@@ -1,7 +1,7 @@
 import type { Diagnosis } from '../diagnose/index.ts';
 import { escapeText } from './escape.ts';
 import { stat, statsTable } from './html-parts.ts';
-import { fixed, hasModelVerdict, stageAtLeast, trialsNamed } from './wording.ts';
+import { costText, fixed, hasModelVerdict, stageAtLeast, trialsNamed } from './wording.ts';
 
 /**
  * What the Diagnosis does not claim: the caveats with their reasons, the
@@ -86,13 +86,19 @@ function limitRow(overWhat: string, limit: { readonly trials: number; readonly a
 
 // ---- the cost ----------------------------------------------------------------
 
-/** What the Diagnosis cost: requests, tokens and time. Nothing after Stage 0 costs a request. */
+/**
+ * What the Diagnosis cost: requests, tokens and time, in the words the Markdown report says
+ * (`costText`). Nothing after Stage 0 costs a request. Each Sample that ran
+ * and is not in the duration gets a row of its own, so the page never reads
+ * as the whole while one is missing.
+ */
 export function costSection(diagnosis: Diagnosis): string {
-  const { requests, tokens, durationMs } = diagnosis.cost;
+  const cost = costText(diagnosis);
   return statsTable([
-    stat('requests', String(requests)),
-    stat('tokens', String(tokens)),
-    stat('duration', `${(durationMs / 1000).toFixed(1)} s across all Samples`),
+    stat('requests', String(cost.requests)),
+    stat('tokens', String(cost.tokens)),
+    stat('duration', cost.duration),
+    ...cost.uncounted.map((sentence) => stat('not in that duration', sentence)),
   ]);
 }
 

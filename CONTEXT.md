@@ -153,7 +153,7 @@ Which Factor accounts for the flakiness, decided per Failing run and then summar
 The Environment alone changed the Outcome: a verdict that did not reproduce, or actions that passed when re-issued.
 
 **Environment (indirect)**:
-The Environment answered a question differently and the Model's next Action changed with it.
+The Environment answered a question differently and the Model's next Action changed with it. In this tier that is observed on the Tape, not tested: the verdict carries a caveat saying so, and names the Frozen world as the experiment that would test it.
 
 **Model**:
 Nothing in the Environment was shown to differ between passing and failing. This names what varies; it does not assign blame, and it is always reported with its Detection limit.
@@ -173,6 +173,12 @@ _Avoid_: root cause, culprit
 
 **Diagnosis**:
 FlakeDx's answer for a Task: the Attribution, the Deciding steps if any were found, the evidence, the caveats and the cost.
+
+**Caveat**:
+What a verdict, or a Diagnosis, says it does not rule out, in words. A Model verdict carries its own, key by key. An Environment (indirect) verdict carries one: its steered Step is observed on the Tape and not tested. Environment (direct) carries none. Every report carries the one that names the reference Agent.
+
+**Cost**:
+What the Diagnosis spent: every Model request and token, and the time every Sample took, all stages alike. A Sample whose time no record holds is named in words beside the cost, never left out of a number that reads as the whole.
 
 **Seed**:
 A cause deliberately built into a benchmark Task so that the correct Diagnosis is known in advance.
