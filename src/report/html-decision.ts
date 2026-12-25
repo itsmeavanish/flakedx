@@ -9,7 +9,7 @@ import type {
   StepSeparation,
 } from '../diagnose/index.ts';
 import { escapeText } from './escape.ts';
-import { attr, outcome, pre, shortened } from './html-parts.ts';
+import { attr, outcome, pre, shortened, stepAnchor } from './html-parts.ts';
 import {
   DIVERGENCE_NOTE,
   agreementText,
@@ -100,7 +100,13 @@ function divergenceBlock(sampleId: string, divergence: Divergence, runs: readonl
       ? ''
       : comparison([
           { heading: 'This Run', answers: [], html: `    ${pre(divergenceOwn(divergence))}` },
-          { heading: passing, answers: [], html: divergence.passing.map((words) => `    ${pre(words)}`).join('\n') },
+          {
+            heading: passing,
+            answers: [],
+            // The procedure lists something wherever the Run differs, but the
+            // shape allows an empty list: the side then says so, not nothing.
+            html: divergence.passing.map((words) => `    ${pre(words)}`).join('\n') || '    <p class="legend">Nothing is recorded for them.</p>',
+          },
         ])
           .split('\n')
           .map((line) => `          ${line}`)
@@ -136,7 +142,7 @@ export function decidingStepsSection(diagnosis: Diagnosis): string {
 function stepLink(runs: readonly DiagnosisRun[], sampleId: string, step: number, label: string): string {
   const index = runs.findIndex((run) => run.sampleId === sampleId);
   if (index < 0) return escapeText(label);
-  return `<a${attr('href', `#run-${index + 1}-step-${step}`)}>${escapeText(label)}</a>`;
+  return `<a${attr('href', `#${stepAnchor(index, step)}`)}>${escapeText(label)}</a>`;
 }
 
 function decidingArticle(entry: DiagnosisDecidingStep, runs: readonly DiagnosisRun[]): string {
@@ -234,8 +240,16 @@ function runLabel(entry: DiagnosisDecidingStep): string {
   return `Run ${entry.sampleId} — `;
 }
 
+/** One side of a side-by-side block: what it is, the answers recorded on it, and any further block of its own. */
+interface Side {
+  readonly heading: string;
+  readonly answers: readonly AnswerView[];
+  /** Markup built elsewhere, shown under the answers; its lines are indented to sit inside the column. */
+  readonly html?: string;
+}
+
 /** The replay shown beside the failing Run in a separating Step: a passing one if any differs, else the first that does. */
-function sideOf(step: StepSeparation): { heading: string; answers: readonly AnswerView[] }[] {
+function sideOf(step: StepSeparation): Side[] {
   const replay = step.replays.find((one) => one.outcome === 'pass') ?? step.replays[0];
   if (replay === undefined) return [];
   return [
@@ -247,7 +261,7 @@ function sideOf(step: StepSeparation): { heading: string; answers: readonly Answ
 }
 
 /** A side-by-side block: the first side on the left, the others beside it. Each answer is a block of its own, with the state it was given in. */
-function comparison(sides: readonly { readonly heading: string; readonly answers: readonly AnswerView[]; readonly html?: string }[]): string {
+function comparison(sides: readonly Side[]): string {
   const columns = sides.map((side) =>
     [
       '  <div>',

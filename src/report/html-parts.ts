@@ -18,6 +18,19 @@ export function attr(name: string, value: string): string {
   return ` ${name}="${escapeAttribute(value)}"`;
 }
 
+/**
+ * The in-page anchors, by a Run's place among the Diagnosis's Runs: its
+ * article, and each Step's folded block inside it. Built here and nowhere
+ * else, so a link into a Step and the Step it names cannot disagree.
+ */
+export function runAnchor(index: number): string {
+  return `run-${index + 1}`;
+}
+
+export function stepAnchor(index: number, step: number): string {
+  return `${runAnchor(index)}-step-${step}`;
+}
+
 /** An Outcome as the page always shows it: the word itself, coloured. Never the colour without the word. The word is escaped like any other, even though the procedure only ever writes "pass" or "fail": a record read back from disk is not the procedure. */
 export function outcome(value: Diagnosis['runs'][number]['outcome']): string {
   return `<span${attr('class', value)}>${escapeText(value)}</span>`;

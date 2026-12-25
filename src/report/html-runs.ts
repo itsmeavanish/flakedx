@@ -1,6 +1,6 @@
 import type { Diagnosis, DiagnosisAction, DiagnosisRun, DiagnosisStep } from '../diagnose/index.ts';
 import { escapeText } from './escape.ts';
-import { attr, outcome, pre } from './html-parts.ts';
+import { attr, outcome, pre, runAnchor, stepAnchor } from './html-parts.ts';
 
 /**
  * Every Run as a timeline (contracts section 21): one `<details>` per Step,
@@ -15,7 +15,7 @@ export function runsSection(diagnosis: Diagnosis): string {
   if (diagnosis.runs.length === 0) return '<p>No valid Run was recorded.</p>';
   return [
     "<p class=\"legend\">Each Run as a timeline: one entry per Step, folded. Open a Step for what the Model said there, what it asked of each Action, and what each Action was answered. The conversation the Model was shown is on the Run's Tape, not on this page.</p>",
-    ...diagnosis.runs.map((run, index) => runArticle(run, `run-${index + 1}`, index + 1)),
+    ...diagnosis.runs.map((run, index) => runArticle(run, index)),
     tapesLine(diagnosis.tapes),
   ]
     .filter((line) => line !== '')
@@ -30,27 +30,28 @@ function tapesLine(tapes: readonly string[]): string {
     .join(', ')}</p>`;
 }
 
-function runArticle(run: DiagnosisRun, id: string, number: number): string {
+/** One Run, by its place among the Diagnosis's Runs: its heading, then one folded block per Step. */
+function runArticle(run: DiagnosisRun, index: number): string {
   // How the loop ended is said only when it was cut short (contracts section
   // 18, `stopped`); a Run that ended with the Model's reply needs no word.
   const stopped = run.stopped === 'step-limit' ? ', stopped at its Step limit' : '';
   const verdict = run.verdict === null ? '' : `, verdict: ${escapeText(run.verdict)}`;
   return [
-    `<article class="run"${attr('id', id)}>`,
-    `  <h3>Run ${number} — ${escapeText(run.sampleId)} — ${outcome(run.outcome)}${stopped}${verdict}</h3>`,
+    `<article class="run"${attr('id', runAnchor(index))}>`,
+    `  <h3>Run ${index + 1} — ${escapeText(run.sampleId)} — ${outcome(run.outcome)}${stopped}${verdict}</h3>`,
     '  <ol class="timeline">',
-    ...run.steps.map((step) => `    <li>${stepDetails(step, id)}</li>`),
+    ...run.steps.map((step) => `    <li>${stepDetails(step, index)}</li>`),
     '  </ol>',
     '</article>',
   ].join('\n');
 }
 
 /** One Step: folded, with its number and its Actions in the summary, and its own message, arguments and Observations inside. */
-function stepDetails(step: DiagnosisStep, runId: string): string {
+function stepDetails(step: DiagnosisStep, runIndex: number): string {
   const actions = step.actions.length === 0 ? 'no Action' : step.actions.map(namedAction).join(', ');
   const summary = `Step ${step.step} — ${actions}${step.isError ? ', an error returned' : ''}`;
   return [
-    `<details${attr('id', `${runId}-step-${step.step}`)}>`,
+    `<details${attr('id', stepAnchor(runIndex, step.step))}>`,
     // The Model's message as hover text: the one place Model text enters an
     // attribute value, escaped for that place.
     `  <summary${typeof step.message === 'string' ? attr('title', step.message) : ''}>${escapeText(summary)}</summary>`,
