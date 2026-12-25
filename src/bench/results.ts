@@ -98,7 +98,7 @@ const REPLICATE_FIELDS = [
   'decidingRank', 'cost', 'complete', 'stopped', 'decidingNamed', 'voids',
 ] as const;
 const SCORED_FIELDS = ['attributionCorrect', 'attributionTotal', 'decidingCorrect', 'decidingTotal'] as const;
-const COST_FIELDS = ['requests', 'tokens', 'durationMs'] as const;
+const COST_FIELDS = ['requests', 'tokens', 'durationMs', 'timeIncomplete'] as const;
 const CONFIG_FIELDS = [
   'k', 'maxStage', 'provider', 'model', 'maxRequests',
   'scriptedReplays', 'probeFailingReps', 'probeOtherReps', 'probeOtherKeys',
@@ -272,10 +272,14 @@ function parseCost(value: Record<string, unknown>, where: At): BenchCost {
   if (!isPlainObject(raw)) must(where, 'cost', 'an object', raw);
   const cost = at(where, 'cost');
   noUnknown(cost, raw, COST_FIELDS);
+  // A mark, not a flag: it is `true` or absent, so a file from before reads as whole.
+  const marked = raw['timeIncomplete'];
+  if (marked !== undefined && marked !== true) must(cost, 'timeIncomplete', 'true or absent', marked);
   return {
     requests: count(cost, raw, 'requests', 0),
     tokens: count(cost, raw, 'tokens', 0),
     durationMs: count(cost, raw, 'durationMs', 0),
+    ...(marked === true ? { timeIncomplete: true as const } : {}),
   };
 }
 

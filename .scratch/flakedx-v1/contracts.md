@@ -499,6 +499,8 @@ Scoring, all pure: `factsOf(diagnosis): DiagnosisFacts`; `scoreDiagnosis({ diagn
 - `proportion(k, n)` is `rate(k, n)` of `stats` with `k` and `n` beside it; over `n` 0 the proportion and the interval are null, and the table prints "no proportion" rather than a number.
 - Every export is from `src/bench/index.ts`. The tests are `score`, `results`, `table`, `discover`, `offline` and `benchmark` `.test.ts` beside the code; `benchmark.test.ts` is the whole benchmark at N of 1 over the committed Tasks, with no network, in seconds.
 
+- Amended 2026-12-25 when ticket 27 landed: a replicate’s `cost` is `{ requests, tokens, durationMs }`, and carries `timeIncomplete: true` only when its Diagnosis says its time leaves out Samples that ran (its `uncounted`). The reader takes the field as `true` or absent, nothing else, so every result file from before reads as whole. Each Cost line of the table and the Markdown says so beside the time when any replicate is marked.
+
 ### `evidence` (ticket 16, 2026-12-25)
 
 `scanText(text, known: ReadonlyMap<string, string>): Finding[]` (pure). `Finding = { kind: "secret" | "key-shape" | "identifier", line, what }`. The command is `npm run scan:evidence -- <dir>…` (`scripts/scan-evidence.ts`), which reads the known keys from the environment: run it as `npm run scan:evidence -- docs/evidence` after loading `.env` for the command.

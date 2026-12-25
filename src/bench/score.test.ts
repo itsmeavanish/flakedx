@@ -90,7 +90,7 @@ test('factsOf reads a Diagnosis: its completeness, its Attribution, the steps it
     ],
     caveats: [],
     detectionLimit: null,
-    cost: { requests: 14, tokens: 210, durationMs: 9000 },
+    cost: { requests: 14, tokens: 210, durationMs: 9000, durationByStage: [], uncounted: [] },
     tapes: ['s-1', 's-2', 's-3'],
   };
   assert.deepEqual(factsOf(diagnosis), {
@@ -104,6 +104,19 @@ test('factsOf reads a Diagnosis: its completeness, its Attribution, the steps it
     ],
     cost: { requests: 14, tokens: 210, durationMs: 9000 },
     voids: 2,
+  });
+  // Ticket 27 gave the Diagnosis's cost two fields of its own. The result file keeps
+  // its three, and carries one fact across: whether the time is whole.
+  assert.equal('durationByStage' in factsOf(diagnosis).cost, false);
+  const leftOut = {
+    ...diagnosis,
+    cost: { ...diagnosis.cost, uncounted: ['Stage 2 began and did not complete'] },
+  };
+  assert.deepEqual(factsOf(leftOut).cost, {
+    requests: 14,
+    tokens: 210,
+    durationMs: 9000,
+    timeIncomplete: true,
   });
 });
 

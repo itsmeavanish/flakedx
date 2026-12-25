@@ -17,6 +17,16 @@ import { ATTRIBUTIONS } from './types.ts';
  * diagonal: that is a measurement of the procedure, not something to smooth.
  */
 
+/**
+ * The result file's cost: what was spent, and whether the time is whole. The
+ * Diagnosis's own cost carries more (ticket 27); the result file keeps its
+ * three fields and carries that one fact across.
+ */
+function costOf(cost: Diagnosis['cost']): BenchCost {
+  const spent = { requests: cost.requests, tokens: cost.tokens, durationMs: cost.durationMs };
+  return cost.uncounted.length === 0 ? spent : { ...spent, timeIncomplete: true };
+}
+
 /** The cost of a Diagnosis that wrote none. */
 const NO_COST: BenchCost = { requests: 0, tokens: 0, durationMs: 0 };
 
@@ -51,7 +61,7 @@ export function factsOf(diagnosis: Diagnosis): DiagnosisFacts {
     namedSteps: diagnosis.decidingSteps
       .filter((entry) => entry.actions.length > 0)
       .map((entry) => entry.actions.map((action) => ({ tool: action.tool, occurrence: action.occurrence }))),
-    cost: { ...diagnosis.cost },
+    cost: costOf(diagnosis.cost),
     voids: diagnosis.stage0.voids,
   };
 }
@@ -249,6 +259,8 @@ function tallyOf(replicates: readonly BenchReplicate[]): Tally {
       requests: total.requests + one.cost.requests,
       tokens: total.tokens + one.cost.tokens,
       durationMs: total.durationMs + one.cost.durationMs,
+      // A pooled time is whole only when every replicate's is.
+      ...(total.timeIncomplete === true || one.cost.timeIncomplete === true ? { timeIncomplete: true as const } : {}),
     }),
     { ...NO_COST },
   );

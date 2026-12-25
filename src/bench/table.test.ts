@@ -306,3 +306,32 @@ test('a table over nothing prints no percentage and says so; a file whose replic
   assert.ok(lines.some((line) => line.startsWith('Both sides name a Deciding step: 0 (0.00% of 1; 95% Wilson 0.00% to 79.35%); of those, 0 of 0 agree (no proportion)')));
   assertEveryPercentHasItsN(scoreTable([clean]));
 });
+
+test('when a replicate’s time leaves out Samples that ran, each Cost line says so beside the time', () => {
+  // Ticket 27: a Diagnosis whose duration is not the whole says so, and never
+  // says "all Samples". The benchmark's table inherits the same obligation.
+  const files = fourFiles().map((file, index) =>
+    index === 0
+      ? {
+          ...file,
+          replicates: file.replicates.map((one, at) =>
+            at === 0 ? { ...one, cost: { ...one.cost, timeIncomplete: true as const } } : one,
+          ),
+        }
+      : file,
+  );
+  const lines = squashed(scoreTable(files));
+  const note = ', of which at least one replicate’s time leaves out Samples that ran';
+  // The per-Task line of the first file, and the pooled line: both carry it; the sums are unchanged.
+  assert.ok(
+    lines.some((line) => /^Cost: \d+ Model requests, \d+ tokens, [\d.]+ s across Samples, of which/.test(line)),
+    lines.join('\n'),
+  );
+  assert.ok(
+    lines.includes(`Model requests: 257; tokens: 3855; time: 17.7 s across Samples${note}; Voids replaced: 1`),
+    lines.join('\n'),
+  );
+  assert.ok(scoreMarkdown(files).includes(note));
+  // And with every replicate's time whole, nothing says otherwise.
+  assert.equal(scoreTable(fourFiles()).includes('leaves out Samples that ran'), false);
+});

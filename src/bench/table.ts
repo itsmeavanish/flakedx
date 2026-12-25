@@ -1,5 +1,6 @@
 import type { DiagnoseConfig } from '../diagnose/index.ts';
 import type { Attribution, TaskDecidingStep } from '../task/index.ts';
+import type { BenchCost } from './types.ts';
 import {
   aggregateResults,
   proportion,
@@ -57,7 +58,7 @@ export function scoreTable(results: readonly BenchResult[]): string {
       `    replicates: ${tally.replicates} (${tally.scored} scored, ${tally.notScored} not scored)`,
       `    Attribution correct: ${share(tally.correct, 'scored')}`,
       `    Deciding step, of ${tally.scored} scored: ${decidingCounts(deciding)}`,
-      `    Cost: ${tally.cost.requests} Model requests, ${tally.cost.tokens} tokens, ${seconds(tally.cost.durationMs)} across Samples; ` +
+      `    Cost: ${tally.cost.requests} Model requests, ${tally.cost.tokens} tokens, ${timeOf(tally.cost)}; ` +
         `${tally.voids} Voids replaced`,
     );
   }
@@ -108,7 +109,7 @@ export function scoreTable(results: readonly BenchResult[]): string {
   lines.push(
     '',
     'Cost (every replicate listed, scored or not)',
-    `  Model requests: ${all.cost.requests}; tokens: ${all.cost.tokens}; time: ${seconds(all.cost.durationMs)} across Samples; ` +
+    `  Model requests: ${all.cost.requests}; tokens: ${all.cost.tokens}; time: ${timeOf(all.cost)}; ` +
       `Voids replaced: ${all.voids}`,
     `  ${OFFLINE_COST}`,
     '',
@@ -212,7 +213,7 @@ export function scoreMarkdown(results: readonly BenchResult[]): string {
     '',
     `- Model requests: ${all.cost.requests}`,
     `- tokens: ${all.cost.tokens}`,
-    `- time: ${seconds(all.cost.durationMs)} across Samples`,
+    `- time: ${timeOf(all.cost)}`,
     `- Voids replaced: ${all.voids}`,
     '',
     OFFLINE_COST,
@@ -304,6 +305,13 @@ function shareOf(k: number, n: number): string {
 
 function percent(value: number | null | undefined): string {
   return value === null || value === undefined ? '(no proportion)' : `${(value * 100).toFixed(2)}%`;
+}
+
+/** The summed time in words, saying when at least one replicate's leaves out Samples that ran (ticket 27). */
+function timeOf(cost: BenchCost): string {
+  return `${seconds(cost.durationMs)} across Samples${
+    cost.timeIncomplete === true ? ', of which at least one replicate’s time leaves out Samples that ran' : ''
+  }`;
 }
 
 function seconds(durationMs: number): string {

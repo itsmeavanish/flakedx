@@ -232,3 +232,25 @@ test('a live result file parses by the same shape, and its label is its own to s
   file['label'] = SIMULATION_LABEL;
   assert.throws(() => parseResult(file, 'out/result.json'), /field "label" must not be the offline label for a live result/);
 });
+
+test('a cost may say its time is incomplete; anything but true or absent is refused, naming the field', () => {
+  const FILE = 'out/result.json';
+  const withCost = (timeIncomplete: unknown): unknown => {
+    const file = onDisk(aResult());
+    replicatesAt(file, 0)['cost'] = { ...(replicatesAt(file, 0)['cost'] as Record<string, unknown>), timeIncomplete };
+    return file;
+  };
+  // True is read as it is, and travels into the replicate.
+  const marked = parseResult(withCost(true), FILE);
+  assert.equal(marked.replicates[0]?.cost.timeIncomplete, true);
+  // A file from before the field existed reads as whole.
+  assert.equal('timeIncomplete' in (parseResult(onDisk(aResult()), FILE).replicates[0]?.cost ?? {}), false);
+  // Nothing else is accepted for it.
+  for (const bad of [false, 'yes', 1, null]) {
+    assert.throws(() => parseResult(withCost(bad), FILE), (error: unknown) => {
+      assert.ok(error instanceof ConfigurationError);
+      assert.match(error.message, /field "replicates\[0\]\.cost\.timeIncomplete" must be true or absent/);
+      return true;
+    }, String(bad));
+  }
+});

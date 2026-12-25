@@ -41,6 +41,12 @@ export interface BenchCost {
   readonly requests: number;
   readonly tokens: number;
   readonly durationMs: number;
+  /**
+   * Set only when the replicate's Diagnosis says its time leaves out Samples
+   * that ran (its `uncounted`, ticket 27). Absent when the time is whole, and
+   * in every result file written before this field existed.
+   */
+  readonly timeIncomplete?: true;
 }
 
 /** One replicate of one Task: one Diagnosis directory, scored. */
