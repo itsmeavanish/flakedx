@@ -683,16 +683,20 @@ at once. The new tests had not: each of them gave the reader two files of one
 kind or two of different kinds, never two offline ones that should have been
 pooled. The case that was missing was already covered, by the older tests.
 
-The eight new tests run against a local HTTP server standing for the
+The nine new tests run against a local HTTP server standing for the
 provider, a placeholder key, and a ledger in a scratch directory: no request
 leaves the machine and the real ledger is not touched. One of them spawns the
 bin entry the way a user runs it: `bench live` at k = 2 makes exactly two
 charges; the same command again makes none and says so; `bench report` of the
-file alone prints the live table. The suite is 650 tests.
+file alone prints the live table. The suite is 651 tests.
+
+Both ways a live Diagnosis can stop are driven against the stub. The budget:
+one request allowed and two Runs asked for, so the second cannot start. The
+day's allowance: a scratch ledger with one request left stops the second Run
+at the wall, which is `daily-limit` and exit 3 like the budget; the clock is
+moved past UTC midnight, and the same command then finishes that one Run and
+counts it alone, yesterday's charges reading as what they are.
 
 **What it has not done.** It has not been run against a real Model. There is
 no live result file anywhere yet: the k = 8 evidence of the control and of
 the Flaky Verifier Task is the next step, and it waits for the request window.
-A stop by the day's allowance, as against the budget, was not exercised even
-against the stub; the two share one code path (`budget` and `daily-limit` are
-the two resumable reasons) but only one was driven.
