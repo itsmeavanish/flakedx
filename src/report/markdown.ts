@@ -1,4 +1,6 @@
 import { failureBound } from '../stats/index.ts';
+// Types only: diagnose renders nothing itself, and writes the report this
+// produces, so report must not depend on it at run time.
 import type {
   AnswerView,
   DecidingAction,
@@ -7,7 +9,7 @@ import type {
   DiagnosisDecidingStep,
   NextActionView,
   StepSeparation,
-} from '../diagnose/types.ts';
+} from '../diagnose/index.ts';
 
 /**
  * The Markdown report (contracts section 21): generated from the Diagnosis

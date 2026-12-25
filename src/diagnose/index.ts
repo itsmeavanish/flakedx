@@ -299,13 +299,18 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
           break;
         }
         // A mid-collection abort still leaves an honest, incomplete record,
-        // with whatever Runs finished so far.
-        state = await deriveState(services, diagnosisDir);
-        await writeDiagnosisFiles({
-          services, diagnosisDir, task, config, state, runs: await readRunSummaries(services, diagnosisDir, state),
-          complete: false, stoppedReason: 'stopped by a failure', reachedStage: '0', reverify: null, replays: null,
-          stage1a: 'pending', stage1b: 'pending', probe: null, stage2: 'pending',
-        });
+        // with whatever Runs finished so far. Writing it is best effort: the
+        // failure that stopped the collection is the error reported.
+        try {
+          state = await deriveState(services, diagnosisDir);
+          await writeDiagnosisFiles({
+            services, diagnosisDir, task, config, state, runs: await readRunSummaries(services, diagnosisDir, state),
+            complete: false, stoppedReason: 'stopped by a failure', reachedStage: '0', reverify: null, replays: null,
+            stage1a: 'pending', stage1b: 'pending', probe: null, stage2: 'pending',
+          });
+        } catch (recordError) {
+          progress(`the incomplete Diagnosis could not be written: ${String(recordError)}`);
+        }
         throw error;
       }
       // A Policy Model's calls are charged from its result (ticket 06): the

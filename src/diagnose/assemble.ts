@@ -56,6 +56,11 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
       `the Run summaries cover ${input.runs.length} of the ${n} valid Runs; the procedure cannot decide over fewer`,
     );
   }
+  const completeness = {
+    complete: input.complete,
+    reachedStage: input.reachedStage,
+    reason: input.complete ? null : (input.stoppedReason ?? 'stopped'),
+  };
 
   const procedure = decideProcedure({
     runs: input.runs,
@@ -63,11 +68,7 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
     replays: input.replays,
     probe: input.probe,
     config: input.config,
-    completeness: {
-      complete: input.complete,
-      reachedStage: input.reachedStage,
-      reason: input.complete ? null : (input.stoppedReason ?? 'stopped'),
-    },
+    completeness,
     volatileFields: input.volatileFields,
   });
   const verdictOf = new Map(procedure.attribution?.perRun.map((one) => [one.sampleId, one.verdict] as const));
@@ -77,11 +78,7 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
     diagnosisId: input.diagnosisId,
     task: input.task,
     request: { config: input.config },
-    completeness: {
-      complete: input.complete,
-      reachedStage: input.reachedStage,
-      reason: input.complete ? null : (input.stoppedReason ?? 'stopped'),
-    },
+    completeness,
     stage0: {
       k: input.config.k,
       passes,
