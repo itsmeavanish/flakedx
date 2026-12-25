@@ -8,6 +8,7 @@ import type {
   DiagnosisDecidingStep,
   DiagnosisRun,
   ReplayFindingEntry,
+  Divergence,
   RunVerdict,
   SampleSummary,
   Stage,
@@ -598,6 +599,57 @@ test('when the failing Runs name the same Deciding step, or none, the report say
     ],
   });
   assert.match(none, /The failing Runs agree: none has a Deciding step\. \(Run s-f2 has no verdict yet\.\)/);
+});
+
+test('a Model verdict says where the Run first differs from every passing Run, and fences the words it quotes', () => {
+  // Live on 2026-12-25: the Model computed the right total and said it instead
+  // of writing the file. "Model" on its own would not have shown that.
+  const verdictOf = (
+    sampleId: string,
+    divergence: Divergence | null,
+  ): NonNullable<Diagnosis['attribution']>['perRun'][number] => ({
+    sampleId,
+    verdict: 'model',
+    basis: ['no material key on the path steered the Model'],
+    detectionLimit: null,
+    trials: null,
+    caveats: [],
+    divergence,
+  });
+  const said = {
+    kind: 'reply',
+    step: 4,
+    run: 'replied with no tool call',
+    text: 'The order total is **93.84**.',
+    passing: ['write_file({"content":"93.84","path":"total.txt"})'],
+    comparedWith: 4,
+  } as const;
+  const markdown = diagnosisToMarkdown(decided('model', [verdictOf('s-f1', said)], 5));
+  assert.match(
+    markdown,
+    / {2}- where it differed: at Step 4 this Run replied with no tool call, where every passing Run that reached it did otherwise \(4 passing Runs\)/,
+  );
+  // The Run's own words and the passing Runs' tool calls are both the Model's
+  // text: they sit in one fence.
+  assert.match(
+    markdown,
+    /```text\nthis Run: {5}replied with no tool call — "The order total is \*\*93\.84\*\*\."\npassing Runs: write_file\(\{"content":"93\.84","path":"total\.txt"\}\)\n```/,
+  );
+  assert.match(
+    markdown,
+    /Read from the Tapes: the earliest Step at which the Run differs from every passing Run that reached it\. A difference, not a demonstrated cause\./,
+  );
+
+  // Nowhere to point is said, not left silent.
+  const nowhere = diagnosisToMarkdown(
+    decided('model', [verdictOf('s-f1', { kind: 'none', step: null, run: '', text: null, passing: [], comparedWith: 4 })], 5),
+  );
+  assert.match(nowhere, / {2}- where it differed: nowhere\. No Step separates this Run from every passing Run \(4 passing Runs compared\)\./);
+  // A verdict that is not Model carries none, and prints none.
+  const environment = diagnosisToMarkdown(
+    decided('environment-direct', [{ ...verdictOf('s-f1', null), verdict: 'environment-direct' }], 5),
+  );
+  assert.doesNotMatch(environment, /where it differed/);
 });
 
 test('every piece of Model and tool text sits in a fence that holds it', () => {
