@@ -46,3 +46,5 @@ export type {
   ReplicateAsk,
   SkippedTask,
 } from './offline.ts';
+export { readReport } from './report.ts';
+export type { ReportReading } from './report.ts';
