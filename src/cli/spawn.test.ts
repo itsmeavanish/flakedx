@@ -367,3 +367,84 @@ test('a budget stop on the provider path discards the Sample in flight and exits
   assert.equal(diagnosis.completeness.reason, 'budget');
   assert.equal(diagnosis.stage0.passes, 1);
 });
+
+/** A Task whose every Run fails deterministically: the Verifier always says
+ *  no, whatever the policy writes. Stage 2 runs on it (fails > 0), and its
+ *  only tool is a workspace tool, so the probe finds no keys. */
+function makeFailingTaskDir(t: T): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-spawn-fail-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'workspace'));
+  fs.writeFileSync(
+    path.join(dir, 'flakedx.task.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'spawn-fail-test',
+      title: 'Spawn failing test task',
+      instruction: 'Write done.txt then finish.',
+      workspace: './workspace',
+      ignore: [],
+      maxSteps: 4,
+      workspaceTools: ['write_file'],
+      commands: [],
+      verifier: { argv: [process.execPath, '-e', 'process.exit(1)'], timeoutMs: 20_000 },
+      drawSeed: 20261222,
+      policy: './policy.mts',
+    }),
+  );
+  fs.writeFileSync(path.join(dir, 'policy.mts'), [
+    'export default () => {',
+    '  let call = 0;',
+    '  return {',
+    "    meta: { provider: 'policy', model: 'spawn-fail-policy',",
+    '      sampling: { temperature: null, maxOutputTokens: 256, reasoningEffort: null } },',
+    '    complete: async () => {',
+    '      call += 1;',
+    '      if (call === 1) {',
+    '        return {',
+    '          decision: {',
+    "            text: 'Writing done.txt.',",
+    "            actions: [{ id: 'c-1', name: 'write_file', args: { path: 'done.txt', content: 'x' } }],",
+    '            malformed: null,',
+    '          },',
+    '          raw: null,',
+    '          usage: { inputTokens: 10, outputTokens: 5 },',
+    "          stopReason: 'tool_calls',",
+    '        };',
+    '      }',
+    '      return {',
+    "        decision: { text: 'Done.', actions: [], malformed: null },",
+    '        raw: null,',
+    '        usage: { inputTokens: 10, outputTokens: 5 },',
+    "        stopReason: 'end',",
+    '      };',
+    '    },',
+    '  };',
+    '};',
+  ].join('\n'));
+  return dir;
+}
+
+test('the default ask now reaches stage 2: no --max-stage flag, exit 0, probe.json written', async (t) => {
+  const taskDir = makeFailingTaskDir(t);
+  const outDir = makeOutDir(t);
+  const run = await runCli(['diagnose', taskDir, '--k', '2', '--out', outDir]);
+
+  assert.equal(run.code, 0, `stderr: ${run.stderr}`);
+  const dir = path.join(outDir, fs.readdirSync(outDir)[0] as string);
+  const diagnosis = JSON.parse(fs.readFileSync(path.join(dir, 'diagnosis.json'), 'utf8')) as {
+    completeness: { complete: boolean; reachedStage: string };
+    probe: { keys: number } | null;
+  };
+  // The default max-stage is 2 now that stage 2 exists (contracts section 20).
+  assert.equal(diagnosis.completeness.complete, true);
+  assert.equal(diagnosis.completeness.reachedStage, '2');
+  // The only tool is a workspace tool: no keys, honestly counted as none.
+  assert.ok(diagnosis.probe !== null);
+  assert.equal(diagnosis.probe.keys, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'experiments', 'probe.json'), 'utf8')), []);
+  const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.match(markdown, /## Stage 2 — Probe/);
+  assert.match(markdown, /Of 0 Request key\(s\): 0 stable, 0 cosmetic, 0 semantic, 0 intermittent, 0 unprobed\./);
+  assert.match(run.stdout, /stage 2: 0 Request key\(s\) classified/);
+});

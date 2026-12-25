@@ -7,6 +7,7 @@ export { newDiagnosisId, newSampleId, newToolCallId } from './ids.ts';
 export { createVirtualTime, systemServices } from './services.ts';
 export type { Clock, ManualClock, Services, Sleeper, VirtualTime } from './services.ts';
 export { isPlainObject } from './plain-object.ts';
+export { resolveBlobRefs } from './blob-refs.ts';
 export { isErrno, withFsRetry } from './fs-retry.ts';
 export {
   ApparatusError,

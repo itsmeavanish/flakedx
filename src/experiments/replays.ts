@@ -4,6 +4,7 @@ import {
   ConfigurationError,
   createRng,
   newSampleId,
+  resolveBlobRefs,
   type JsonValue,
   type Services,
 } from '../core/index.ts';
@@ -264,7 +265,7 @@ async function recordedActions(read: TapeReadResult, sampleId: string): Promise<
         `the Tape of Run ${sampleId} records an Action without a tool call id or a name`,
       );
     }
-    const args = await resolveBlobs(data.args, read.readBlob);
+    const args = await resolveBlobRefs(data.args, read.readBlob);
     if (args === null || typeof args !== 'object' || Array.isArray(args)) {
       throw new ApparatusError(
         `the Tape of Run ${sampleId} records an Action of "${data.name}" whose arguments are not an object`,
@@ -273,26 +274,4 @@ async function recordedActions(read: TapeReadResult, sampleId: string): Promise<
     actions.push({ toolCallId: data.toolCallId, name: data.name, args: args as Record<string, unknown> });
   }
   return actions;
-}
-
-/** Replaces `{ blob, bytes }` references with the content they name. */
-async function resolveBlobs(
-  value: unknown,
-  readBlob: (hash: string) => Promise<string>,
-): Promise<unknown> {
-  if (Array.isArray(value)) {
-    const out: unknown[] = [];
-    for (const item of value) out.push(await resolveBlobs(item, readBlob));
-    return out;
-  }
-  if (value !== null && typeof value === 'object') {
-    const record = value as { blob?: unknown; bytes?: unknown };
-    if (typeof record.blob === 'string' && typeof record.bytes === 'number') {
-      return readBlob(record.blob);
-    }
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(record)) out[key] = await resolveBlobs(item, readBlob);
-    return out;
-  }
-  return value;
 }

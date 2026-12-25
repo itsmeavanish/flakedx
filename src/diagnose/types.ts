@@ -5,10 +5,11 @@ import type { Outcome } from '../tape/index.ts';
 import type { Stage } from './state.ts';
 
 /**
- * The Diagnosis's shape (contracts section 18), as tickets 07, 09 and 10 fill
- * it: Stage 0 complete, the findings of stages 1a and 1b where they ran, every
- * later field present but empty, and the Attribution decided only where the
- * stages that ran can decide it (not-flaky at Stage 0; the rest is ticket 12).
+ * The Diagnosis's shape (contracts section 18), as tickets 07, 09, 10 and 11
+ * fill it: Stage 0 complete, the findings of stages 1a, 1b and 2 where they
+ * ran, every later field present but empty, and the Attribution decided only
+ * where the stages that ran can decide it (not-flaky at Stage 0; the rest is
+ * ticket 12).
  */
 
 /** The command line's ask, recorded in `request.json` and echoed in the Diagnosis. */
@@ -23,6 +24,12 @@ export interface DiagnoseConfig {
   readonly maxRequests: number | null;
   /** How many Scripted replays each failing Run gets (spec section H: 12). */
   readonly scriptedReplays: number;
+  /** How many live Probe repetitions a key on a failing path gets (spec section H: 20). */
+  readonly probeFailingReps: number;
+  /** How many live Probe repetitions a key elsewhere gets (spec section H: 5). */
+  readonly probeOtherReps: number;
+  /** How many keys not on failing paths the Probe takes at most (spec section J: 30). */
+  readonly probeOtherKeys: number;
 }
 
 /** What Stage 0 gathered (contracts section 18), with its statistics. */
@@ -76,6 +83,46 @@ export interface DiagnosisReplays {
   readonly entries: readonly DiagnosisReplaysEntry[];
 }
 
+/** Stage 2's classification counts, one per class (ticket 11's addition to section 18). */
+export interface ProbeByClass {
+  readonly stable: number;
+  readonly cosmetic: number;
+  readonly semantic: number;
+  readonly intermittent: number;
+  readonly unprobed: number;
+}
+
+/** One material key on a failing path, with the evidence the claim rests on. */
+export interface DiagnosisProbeMaterial {
+  readonly requestKey: string;
+  readonly tool: string;
+  readonly classification: 'intermittent' | 'semantic';
+  /**
+   * The pooled answers that differ, each distinct one once, recorded answers
+   * first then live ones. The report is generated from the Diagnosis JSON
+   * alone, so the evidence travels with the claim.
+   */
+  readonly answers: readonly {
+    readonly text: string;
+    readonly stateDigest: string;
+    readonly isError: boolean;
+    readonly origin: 'recorded' | 'live';
+  }[];
+}
+
+/** Stage 2's finding; null when the stage did not run (ticket 11's addition to section 18). */
+export interface DiagnosisProbe {
+  /** How many Request keys the Tapes held. */
+  readonly keys: number;
+  readonly byClass: ProbeByClass;
+  /** The material keys that sat on a failing path, in first-seen order. */
+  readonly materialOnFailingPaths: readonly string[];
+  /** Those same material keys, with their pooled differing answers. */
+  readonly material: readonly DiagnosisProbeMaterial[];
+  /** The Detection limit over the failing-path repetitions (`probeFailingReps`). */
+  readonly detectionLimit: { readonly trials: number; readonly at50: number; readonly at95: number };
+}
+
 /** The Task's Attribution (contracts section 18); null until the evidence decides it. */
 export interface DiagnosisAttribution {
   readonly value: Attribution;
@@ -93,6 +140,7 @@ export interface Diagnosis {
   readonly stage0: Stage0;
   readonly reverify: { readonly flakyVerifier: boolean; readonly unstableRuns: string[] };
   readonly replays: DiagnosisReplays | null;
+  readonly probe: DiagnosisProbe | null;
   readonly runs: DiagnosisRun[];
   readonly attribution: DiagnosisAttribution | null;
   readonly decidingSteps: [];

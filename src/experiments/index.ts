@@ -14,3 +14,29 @@ export type {
   ReplaySample,
   ReplaysResult,
 } from './replays.ts';
+export {
+  classifyKey,
+  collectProbeKeys,
+  isMaterial,
+  plannedReps,
+  probeRequests,
+  PROBE_FAILING_REPS,
+  PROBE_OTHER_KEYS,
+  PROBE_OTHER_REPS,
+  PROBE_SEED_LABEL,
+  questionKey,
+  requestKey,
+  unreconstructableReason,
+} from './probe.ts';
+export type {
+  KeyClassification,
+  PlannedReps,
+  PooledAnswer,
+  ProbeEntry,
+  ProbeKey,
+  ProbeOptions,
+  ProbeProblem,
+  ProbeResult,
+  ProbeWalkOptions,
+  RecordedAnswer,
+} from './probe.ts';

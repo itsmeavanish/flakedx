@@ -12,7 +12,10 @@ import type { Diagnosis } from '../diagnose/types.ts';
 const STAGE_ORDER = ['0', '1a', '1b', '2'] as const;
 
 /** Whether `reached` is at least `wanted` in the procedure's order. */
-function stageAtLeast(reached: Diagnosis['completeness']['reachedStage'], wanted: '1a' | '1b'): boolean {
+function stageAtLeast(
+  reached: Diagnosis['completeness']['reachedStage'],
+  wanted: '1a' | '1b' | '2',
+): boolean {
   return STAGE_ORDER.indexOf(reached) >= STAGE_ORDER.indexOf(wanted);
 }
 
@@ -63,6 +66,7 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
 
   lines.push(...stage1a(diagnosis, n), '');
   lines.push(...stage1b(diagnosis), '');
+  lines.push(...stage2(diagnosis), '');
 
   lines.push('## Cost', '');
   lines.push(
@@ -159,8 +163,9 @@ function stage1a(diagnosis: Diagnosis, n: number): string[] {
 function stage1b(diagnosis: Diagnosis): string[] {
   if (!stageAtLeast(diagnosis.completeness.reachedStage, '1b')) return [];
   const lines = ['## Stage 1b — Scripted replay', ''];
-  if (!diagnosis.completeness.complete || diagnosis.replays === null) {
-    // The stage was reached but the Diagnosis stopped inside it: no finding.
+  if ((!diagnosis.completeness.complete && diagnosis.completeness.reachedStage === '1b') || diagnosis.replays === null) {
+    // The stage itself stopped before finishing: no finding. (When a LATER
+    // stage stopped the Diagnosis, this one finished and its finding stands.)
     lines.push('Stage 1b began but did not complete; no finding is recorded.', '');
     return lines;
   }
@@ -186,6 +191,65 @@ function stage1b(diagnosis: Diagnosis): string[] {
     }
   }
   lines.push('');
+  return lines;
+}
+
+/** The Stage 2 section, when the Diagnosis reached Stage 2. */
+function stage2(diagnosis: Diagnosis): string[] {
+  if (!stageAtLeast(diagnosis.completeness.reachedStage, '2')) return [];
+  const lines = ['## Stage 2 — Probe', ''];
+  if (diagnosis.probe === null) {
+    lines.push(
+      !diagnosis.completeness.complete && diagnosis.completeness.reachedStage === '2'
+        ? 'Stage 2 began but did not complete; no finding is recorded.'
+        : 'Stage 2 ran, but no finding is recorded for it.',
+      '',
+    );
+    return lines;
+  }
+  const probe = diagnosis.probe;
+  lines.push(
+    'Every recorded question to an opaque tool was asked of the Environment again — the pre-state ' +
+      'restored, the tool executed live, a fresh restore and a fresh draw seed each time — and the ' +
+      'answers were pooled with every answer the Tapes already held.',
+    '',
+  );
+  const byClass = probe.byClass;
+  lines.push(
+    `Of ${probe.keys} Request key(s): ${byClass.stable} stable, ${byClass.cosmetic} cosmetic, ` +
+      `${byClass.semantic} semantic, ${byClass.intermittent} intermittent, ${byClass.unprobed} unprobed.`,
+    '',
+  );
+  if (probe.material.length > 0) {
+    lines.push(`Material key(s) on failing paths: ${probe.material.length}.`, '');
+    for (const key of probe.material) {
+      lines.push(
+        `- \`${key.tool}\` — ${key.classification}. The pooled answers that differ:`,
+      );
+      for (const answer of key.answers) {
+        lines.push(
+          `  - a ${answer.origin} answer${answer.isError ? ', an error' : ''} ` +
+            `(state ${answer.stateDigest.slice(0, 8)}):`,
+        );
+        lines.push(fence(answer.text, 'text'));
+      }
+      lines.push('');
+    }
+  } else {
+    lines.push('No material key sat on a failing path.', '');
+  }
+  const limit = probe.detectionLimit;
+  lines.push(
+    `Detection limit over ${limit.trials} live repetitions per failing-path key: a misbehaviour rate of ` +
+      `${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`,
+    '',
+  );
+  if (byClass.unprobed > 0) {
+    lines.push(
+      `${byClass.unprobed} key(s) were not probed; an unprobed key is never reported as stable.`,
+      '',
+    );
+  }
   return lines;
 }
 

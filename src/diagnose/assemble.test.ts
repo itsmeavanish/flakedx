@@ -30,7 +30,17 @@ function stateOf(samples: SampleSummary[], spent = { requests: 0, tokens: 0 }): 
 }
 
 function configOf(k: number, maxStage: '0' | '1a' | '1b' = '0'): import('./types.ts').DiagnoseConfig {
-  return { k, maxStage, provider: null, model: null, maxRequests: null, scriptedReplays: 12 };
+  return {
+    k,
+    maxStage,
+    provider: null,
+    model: null,
+    maxRequests: null,
+    scriptedReplays: 12,
+    probeFailingReps: 20,
+    probeOtherReps: 5,
+    probeOtherKeys: 30,
+  };
 }
 
 const RUN: DiagnosisRun = { sampleId: 's-run000000001', outcome: 'pass', verdict: null, steps: [] };
@@ -47,7 +57,7 @@ test('f = 0: not-flaky, with the exact failure bound and the detection limit bes
     stoppedReason: null,
     reachedStage: '0',
     reverify: null,
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.equal(diagnosis.schemaVersion, 1);
@@ -86,7 +96,7 @@ test('0 < f < n: the Attribution stays null and the caveat says flaky, exactly',
     stoppedReason: null,
     reachedStage: '0',
     reverify: null,
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.equal(diagnosis.attribution, null);
@@ -109,7 +119,7 @@ test('f = n: every Run failed; systematic is not pronounced at Stage 0', () => {
     stoppedReason: null,
     reachedStage: '0',
     reverify: null,
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.equal(diagnosis.attribution, null);
@@ -134,7 +144,7 @@ test('stage 1a ran: the re-verify finding is recorded and the flaky reading is b
     stoppedReason: null,
     reachedStage: '1a',
     reverify: { flakyVerifier: true, unstableRuns: ['s-a', 's-b'], rechecked: 3 },
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.equal(diagnosis.completeness.reachedStage, '1a');
@@ -164,7 +174,7 @@ test('stage 1a ran and the Verifier is stable: the finding says so', () => {
     stoppedReason: null,
     reachedStage: '1a',
     reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 2 },
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
@@ -186,7 +196,7 @@ test('Runs whose final workspace could not be restored are a caveat, not a silen
     stoppedReason: null,
     reachedStage: '1a',
     reverify: { flakyVerifier: true, unstableRuns: ['s-b'], rechecked: 2 },
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.equal(
@@ -215,6 +225,7 @@ test('stage 1b ran: the finding is recorded per failing Run, and the verdict sta
         { parentSampleId: 's-c', passes: 5, anyPass: true },
       ],
     },
+    probe: null,
   });
 
   assert.equal(diagnosis.completeness.reachedStage, '1b');
@@ -254,10 +265,12 @@ test('stage 1b ran on an all-fail Task: systematic still waits for stage 2', () 
         { parentSampleId: 's-b', passes: 12, anyPass: true },
       ],
     },
+    probe: null,
   });
 
+  // Stage 2 exists now (ticket 11): the reading names the ask, not the version.
   assert.equal(
-    diagnosis.caveats.includes('All 2 Runs failed. A systematic failure is only pronounced after stage 2 and above, which this version does not implement.'),
+    diagnosis.caveats.includes('All 2 Runs failed. A systematic failure is only pronounced after stage 2 and above, which this Diagnosis was not asked to run.'),
     true,
   );
 });
@@ -273,7 +286,7 @@ test('stage 1b began but did not complete: no finding, and the reading says so',
     stoppedReason: 'stopped by a failure',
     reachedStage: '1b',
     reverify: { flakyVerifier: false, unstableRuns: [], rechecked: 2 },
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.equal(diagnosis.replays, null);
@@ -295,7 +308,7 @@ test('an incomplete Diagnosis keeps its numbers and names why it stopped', () =>
     stoppedReason: 'budget',
     reachedStage: '0',
     reverify: null,
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.equal(diagnosis.completeness.complete, false);
@@ -317,7 +330,7 @@ test('a budget Void is not a replaced Void, and with no Run at all no rate is in
     stoppedReason: 'budget',
     reachedStage: '0',
     reverify: null,
-    replays: null,
+    replays: null, probe: null,
   });
 
   assert.equal(diagnosis.stage0.voids, 0);

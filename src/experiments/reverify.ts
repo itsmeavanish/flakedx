@@ -6,11 +6,11 @@ import {
   snapshotWithContents,
   type ReadBlob,
   type Snapshot,
-  type SnapshotFile,
 } from '../sandbox/index.ts';
 import type { LoadedTask } from '../task/index.ts';
 import { hostPlanOptions, isChildError, launchChild, planChild } from '../tools/index.ts';
 import { readTape, type Outcome, type TapeReadResult } from '../tape/index.ts';
+import { checkedSnapshot } from './snapshot-event.ts';
 
 /**
  * Verifier replay, Stage 1a's experiment (spec sections H and J; ADR-0001: a
@@ -174,35 +174,9 @@ function finalSnapshot(read: TapeReadResult, sampleId: string): Snapshot {
   for (let index = read.events.length - 1; index >= 0; index -= 1) {
     const event = read.events[index];
     if (event.kind !== 'snapshot') continue;
-    return checkedSnapshot(event.data, sampleId);
+    return checkedSnapshot(event.data, `the final snapshot of Run ${sampleId}`);
   }
   throw new ApparatusError(`the Tape of Run ${sampleId} holds no snapshot event; its final workspace is not recorded`);
-}
-
-/** A snapshot event's payload, checked against the shape `restore` needs. */
-function checkedSnapshot(data: unknown, sampleId: string): Snapshot {
-  const bad = (why: string): ApparatusError =>
-    new ApparatusError(`the final snapshot of Run ${sampleId} is not a well-formed snapshot: ${why}`);
-  if (typeof data !== 'object' || data === null) throw bad('not an object');
-  const record = data as Record<string, unknown>;
-  if (typeof record['digest'] !== 'string' || !/^[0-9a-f]{64}$/.test(record['digest'])) {
-    throw bad('digest is not a sha256');
-  }
-  if (!Array.isArray(record['files'])) throw bad('files is not an array');
-  const files: SnapshotFile[] = [];
-  for (const file of record['files']) {
-    if (typeof file !== 'object' || file === null) throw bad('a file entry is not an object');
-    const entry = file as Record<string, unknown>;
-    if (typeof entry['path'] !== 'string' || entry['path'] === '') throw bad('a file path is not a string');
-    if (typeof entry['sha256'] !== 'string' || !/^[0-9a-f]{64}$/.test(entry['sha256'])) {
-      throw bad('a file hash is not a sha256');
-    }
-    if (typeof entry['size'] !== 'number' || !Number.isInteger(entry['size']) || entry['size'] < 0) {
-      throw bad('a file size is not a non-negative integer');
-    }
-    files.push({ path: entry['path'], sha256: entry['sha256'], size: entry['size'] });
-  }
-  return { digest: record['digest'], files };
 }
 
 /** Every content-addressed byte the kept sandbox still holds. */

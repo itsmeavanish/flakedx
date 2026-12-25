@@ -153,17 +153,19 @@ function byFinishThenId(a: SampleSummary, b: SampleSummary): number {
 }
 
 /**
- * The `state.json` value: the stages' statuses and their Samples. Stages 1a
- * and 1b list no Samples: their executions create none under `samples/` — the
- * record of 1a is `experiments/reverify.json`, of 1b `experiments/replays.json`
- * (whose replay Samples live beside it under `experiments/`) — and the Runs
- * they covered are Stage 0's.
+ * The `state.json` value: the stages' statuses and their Samples. Stages 1a,
+ * 1b and 2 list no Samples: their executions create none under `samples/` —
+ * the record of 1a is `experiments/reverify.json`, of 1b
+ * `experiments/replays.json` (whose replay Samples live beside it under
+ * `experiments/`), of 2 `experiments/probe.json` — and the Runs they covered
+ * are Stage 0's.
  */
 export function buildStateFile(
   state: DerivedState,
   stage0: StageStatus,
   stage1a: StageStatus = 'pending',
   stage1b: StageStatus = 'pending',
+  stage2: StageStatus = 'pending',
 ): JsonValue {
   const stage0Samples: JsonValue[] = state.samples.map((sample) => sampleSummaryJson(sample));
   const stages: Record<string, JsonValue> = {};
@@ -175,7 +177,7 @@ export function buildStateFile(
           ? { status: stage1a, samples: [] }
           : stage === '1b'
             ? { status: stage1b, samples: [] }
-            : { status: 'pending', samples: [] };
+            : { status: stage2, samples: [] };
   }
   return { schemaVersion: 1, stages };
 }
