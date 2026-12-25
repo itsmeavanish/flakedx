@@ -370,8 +370,8 @@ It receives the full message history in each request, so it can act on the last 
 flakedx diagnose <task-dir>  [--k N] [--max-stage 0|1a|1b|2] [--provider NAME] [--model ID]
                              [--max-requests N] [--out DIR] [--resume <diagnosis-dir>]
 flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]
-flakedx bench live <task-dir>... [--k N] [--max-requests N] [--resume <result-dir>]
-flakedx bench report <result-file>...
+flakedx bench live <task-dir>... [--k N] [--max-requests N] [--resume <result-dir>]     (ticket 16)
+flakedx bench report <result-file>... [--markdown]
 flakedx replay <diagnosis-dir> --sample <id> --mode scripted    (later tier)
 flakedx show <diagnosis-dir>
 ```
@@ -381,6 +381,8 @@ flakedx show <diagnosis-dir>
 - Exit codes: 0 complete, 1 usage error, 2 apparatus or configuration failure, 3 incomplete.
 - Progress is printed per Sample: kind, outcome, requests used, and the budget if one is set.
 - `show` prints the artifact paths and opens the HTML report unless told not to.
+- `bench offline` defaults: `--tasks tasks/`, `--replicates 10`, `--out runs/bench/offline`. Every replicate is a Diagnosis at the `diagnose` defaults above (k 10, max-stage 2, no cap) on the Task's own Policy Model. Exit 0 when every replicate is complete; 3 when some stopped by the budget or the allowance; 2 when a replicate failed, a Task under the directory could not be read, or no seeded Task was found. The result directory is locked while the benchmark runs, as a Diagnosis directory is.
+- `bench report` prints the score table from result files alone (section 22); `--markdown` prints the same table as Markdown. It exits 1, scoring nothing, for files it must not pool: the same Task twice, or a live result file, which this version does not score (ticket 16 builds it).
 
 ## 21. Report contracts
 
@@ -402,6 +404,41 @@ flakedx show <diagnosis-dir>
 - Offline: every seeded task, its Policy Model, N replicates over fresh draw seeds. The score table reports a confusion matrix of expected against actual Attribution with intervals, and never calls itself an accuracy on real Models.
 - Live: the named tasks with the live Model, as many replicates as the budget allows.
 - Both are resumable: a replicate is one Diagnosis directory; a result file lists the replicates it already has.
+
+### As built in ticket 15: the offline result file
+
+The shape above leaves four things open. The smallest faithful reading of each is recorded here; the module interface is `bench` in section 23.
+
+**One result file per Task.** `taskId` and `taskHash` are singular, so a benchmark run has a result directory (`--out DIR`) holding, per Task, a result file and its replicates:
+
+```
+<result-dir>/<taskId>/result.json                     the result file
+<result-dir>/<taskId>/<diagnosisId>/                  one replicate: a Diagnosis directory (section 17)
+```
+
+A directory that holds no `request.json` is not a replicate (a crash can leave an empty one).
+
+**The fields, as written to disk** (the shape above, then what the ticket adds):
+
+```
+{
+  schemaVersion: 1, taskId, taskHash, mode: "offline",
+  provider, model, flakedxVersion,
+  replicates: [{ diagnosisId, attribution, expected, correct, decidingExpected, decidingActual, decidingRank, cost,
+                 complete, stopped, decidingNamed, voids }],
+  scored: { attributionCorrect: n, attributionTotal: n, decidingCorrect: n, decidingTotal: n },
+  label, note, config
+}
+```
+
+- `provider` and `model` are `null` offline: the Task's own Policy Model, exactly as every Diagnosis of it records the ask in `request.config`. `config` is that ask, the `DiagnoseConfig` every replicate of this file ran under, so a reader knows what one replicate was.
+- `label` is exactly `simulation against each Task's Policy Model`. `note` is the sentence beside it: that the result measures the procedure against each Task's stated model of behaviour and is not an accuracy on real Models. `bench report` prints both, and refuses an offline file whose `label` is anything else.
+- A replicate is `complete` when its Diagnosis reached the stage it was asked for. Only complete replicates are scored. `attribution` is the Diagnosis's `attribution.value` (`null` when it never had one); `expected` is the manifest's; `correct` is `attribution === expected`, and `null` when the replicate is not scored. An incomplete replicate is never dropped: `stopped` says why it stopped, in the Diagnosis's own words (`budget`, `daily-limit`, `three consecutive Voids`), or as `a failure: <class>: <message>` when an error aborted it. `cost` is the Diagnosis's cost, all zeros when it wrote none; `voids` is its `stage0.voids`, the Samples that were Void and replaced.
+- **Deciding step.** `decidingExpected` is the manifest's `expected.decidingStep`. The Diagnosis's named steps are the `actions` of every `decidingSteps` entry that names any, one list per entry in the Diagnosis's order. `decidingNamed` says whether there is at least one. `decidingActual` is that Action when every list is the same single Action, and `null` otherwise: so `null` means either that nothing was named or that no single step was (the failing Runs disagree, or a Step names several Actions). `decidingRank` is the 1-based position of the expected step among the lists that contain it, or `null` when none is expected or none contains it. For a replicate that is not scored all three are `false` or `null`.
+- **`scored`.** `attributionTotal` is the number of complete replicates and `attributionCorrect` those whose `correct` is `true`. `decidingTotal` counts the complete replicates in which the expectation or the Diagnosis names a Deciding step; `decidingCorrect` those whose `decidingActual` equals `decidingExpected`. A replicate where neither side names one is a trivial match and counts in neither.
+- **Resume.** The result file is rewritten after every replicate and lists every replicate the Task has, finished or not. On resume the directories are the truth: a replicate whose Diagnosis is complete is never run again; one stopped by the budget or the allowance, or left without a `diagnosis.json` by an interruption, is resumed where it stopped; one that failed is kept as it is and is never run again by the benchmark (resuming it by hand is a person's decision, and the next run scores what that left on disk). A record whose directory is gone is dropped.
+- **Seeded Task.** For the benchmark a Task is seeded when its manifest holds both an `expected` Diagnosis and a `policy`. Tasks are found by walking `--tasks DIR`, not descending into a Task once found; any other Task found there is skipped and said so.
+- **`bench report`** prints, from `replicates` alone: per Task, the replicates, how many are scored, Attribution correct with its n and Wilson interval, and cost; the confusion matrix pooled over the files (rows expected, columns actual, counts in the cells, the correct proportion of each row and of all with n and interval); every off-diagonal cell with its share of the row, n and interval; the Deciding step in four counts that together are every scored replicate (both sides name a step, with the agreement over exactly those and its n; a step expected and none named; none expected and one named; neither), and the cost. Every proportion carries its n; where n is 0 no proportion is printed. A cell is never a percentage without its n.
 
 ## 23. As-built module interfaces
 
@@ -447,6 +484,22 @@ Constants `ALPHA = 0.05` and `CONFIDENCE_LEVEL = 1 - ALPHA`. `rate(passes, n): {
 - Reference outputs: `rate(7, 10)` = [0.39678, 0.89221]; `failureBound(0, 12)` = 0.22092; `failureBound(3, 12)` = 0.52733 (an earlier note saying 0.5403 was wrong: exact summation gives P(Bin(12, 0.5403) ≤ 3) = 0.0413); `detectionLimit(20)` = {0.03406, 0.13911}.
 - Inputs out of range throw `RangeError`.
 
+### `bench` (ticket 15)
+
+`runOfflineBenchmark(options): Promise<OfflineBenchOutcome>`, with `OfflineBenchOptions = { services, tasksDir?, replicates?, outDir?, ask?, onProgress? }` and `OfflineBenchOutcome = { exitCode: 0 | 2 | 3, resultDir, tasks, skipped }`. A `BenchTaskOutcome` is `{ taskId, resultFile, replicates, complete, incomplete, failed, scored, attributionCorrect }`; a `SkippedTask` is `{ dir, reason, unreadable }`. An `ask` is a `ReplicateAsk = { k, maxStage, scriptedReplays, probeFailingReps, probeOtherReps, probeOtherKeys }`, and `DEFAULT_ASK` is the `diagnose` defaults. Constants: `DEFAULT_REPLICATES` (10), `DEFAULT_BENCH_OUT_DIR` (`runs/bench/offline`), `DEFAULT_TASKS_DIR` (`tasks`), `RESULT_FILE` (`result.json`), `SIMULATION_LABEL`, `SIMULATION_NOTE`, `BENCH_SCHEMA_VERSION` (1).
+
+`discoverTasks(dir, services): Promise<DiscoveredTask[]>`, a `DiscoveredTask` being `{ dir, loaded: LoadedTask | null, seeded, reason }`.
+
+The result file: `offlineResult({ taskId, taskHash, config, replicates }, flakedxVersion): BenchResult`; `parseResult(value, file): BenchResult`; `saveResult(services, resultDir, result): Promise<string>`; `loadResult(services, resultDir, taskId): Promise<BenchResult | null>`; `taskResultDir(resultDir, taskId)`; `readReport(files, services): Promise<ReportReading>`. Types: `BenchResult`, `BenchReplicate`, `BenchScored`, `BenchCost`, `ReportReading`.
+
+Scoring, all pure: `factsOf(diagnosis): DiagnosisFacts`; `scoreDiagnosis({ diagnosisId, facts, expected, failure? }): BenchReplicate`; `scoreTotals(replicates): BenchScored`; `proportion(k, n): Proportion`; `aggregateResults(results): BenchAggregate`; `scoreTable(results): string`; `scoreMarkdown(results): string`. Types: `DiagnosisFacts`, `ScoreInput`, `Proportion`, `DecidingCounts`, `Tally`, `TaskTally`, `ConfusionMatrix`, `BenchAggregate`.
+
+- Dependencies: `core`, `task`, `diagnose` (`runDiagnose`, `readJsonFile`, `writeJsonAtomic`, `acquireLock`, `FLAKEDX_VERSION` and types) and `stats` (`rate`). Nothing imports `bench` but `cli`. A replicate is made only through `runDiagnose`, with `provider`, `model` and `maxRequests` null. The seam for `bench live` is those three values in `diagnose` and `configOf` (`offline.ts`), the `mode` that `offlineResult` writes, the label a live file states, and the one branch of `readReport` that refuses a live file; none of it is built.
+- Reading is strict everywhere a file meets the module. `parseResult` names the file and the field of anything missing, unknown or self-contradictory, and checks `scored` against the replicates it was computed from; an offline file must carry `SIMULATION_LABEL` verbatim and a live file may not. `diagnosis.json` is read through the same kind of check for the few fields scoring needs (`factsFromJson` in `offline.ts`).
+- `proportion(k, n)` is `rate(k, n)` of `stats` with `k` and `n` beside it; over `n` 0 the proportion and the interval are null, and the table prints "no proportion" rather than a number.
+- Every export is from `src/bench/index.ts`. The tests are `score`, `results`, `table`, `discover`, `offline` and `benchmark` `.test.ts` beside the code; `benchmark.test.ts` is the whole benchmark at N of 1 over the committed Tasks, with no network, in seconds.
+
+- Amended 2026-12-25 when ticket 27 landed: a replicate’s `cost` is `{ requests, tokens, durationMs }`, and carries `timeIncomplete: true` only when its Diagnosis says its time leaves out Samples that ran (its `uncounted`). The reader takes the field as `true` or absent, nothing else, so every result file from before reads as whole. Each Cost line of the table and the Markdown says so beside the time when any replicate is marked.
 
 ### `evidence` (ticket 16, 2026-12-25)
 

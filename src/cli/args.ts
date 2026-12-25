@@ -3,9 +3,10 @@ import type { Stage } from '../diagnose/state.ts';
 /**
  * The command line's grammar (contracts section 20), as a pure function:
  * `flakedx diagnose <task-dir> [--k N] [--max-stage 0|1a|1b|2] [--provider NAME] [--model ID]
- * [--max-requests N] [--out DIR] [--resume <diagnosis-dir>] [--force]`
- * and `flakedx show <diagnosis-dir>`. A usage error is a value, not a thrown
- * error: the caller prints it and exits 1.
+ * [--max-requests N] [--out DIR] [--resume <diagnosis-dir>] [--force]`,
+ * `flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]`,
+ * `flakedx bench report <result-file>... [--markdown]` and `flakedx show <diagnosis-dir>`.
+ * A usage error is a value, not a thrown error: the caller prints it and exits 1.
  */
 
 /** The `diagnose` command's options; each is undefined when the flag is absent. */
@@ -32,13 +33,36 @@ export interface ShowArgs {
   readonly diagnosisDir: string;
 }
 
+/** `flakedx bench offline`; each option is undefined when the flag is absent. */
+export interface BenchOfflineArgs {
+  readonly kind: 'bench-offline';
+  readonly tasksDir?: string;
+  readonly replicates?: number;
+  readonly outDir?: string;
+}
+
+/** `flakedx bench report <result-file>...`. */
+export interface BenchReportArgs {
+  readonly kind: 'bench-report';
+  readonly files: readonly string[];
+  /** Print the table as Markdown instead of text. */
+  readonly markdown?: boolean;
+}
+
 /** What a command line parses to. */
-export type ParsedCommand = DiagnoseArgs | ShowArgs | { readonly kind: 'usage-error'; readonly message: string };
+export type ParsedCommand =
+  | DiagnoseArgs
+  | ShowArgs
+  | BenchOfflineArgs
+  | BenchReportArgs
+  | { readonly kind: 'usage-error'; readonly message: string };
 
 /** The whole grammar, printed beside every usage error. */
 export const USAGE = [
   'usage: flakedx diagnose <task-dir> [--k N] [--max-stage 0|1a|1b|2] [--provider NAME] [--model ID]',
   '                   [--max-requests N] [--out DIR] [--resume <diagnosis-dir>] [--force]',
+  '       flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]',
+  '       flakedx bench report <result-file>... [--markdown]',
   '       flakedx show <diagnosis-dir>',
 ].join('\n');
 
@@ -61,6 +85,7 @@ export function parseArgs(argv: readonly string[]): ParsedCommand {
     return usage('a command is required');
   }
   const command = argv[0];
+  if (command === 'bench') return parseBench(argv.slice(1));
   if (command !== 'diagnose' && command !== 'show') {
     return usage(`unknown command "${command}"`);
   }
@@ -130,6 +155,63 @@ export function parseArgs(argv: readonly string[]): ParsedCommand {
     baseUrl: text('--base-url'),
     ledgerPath: text('--ledger-path'),
   };
+}
+
+/** The flags of each `bench` subcommand that take a value; anything else is not its flag. */
+const BENCH_VALUE_FLAGS: Readonly<Record<'offline' | 'report', readonly string[]>> = {
+  offline: ['--tasks', '--replicates', '--out'],
+  report: [],
+};
+
+/** Parses what follows `bench`. */
+function parseBench(args: readonly string[]): ParsedCommand {
+  const sub = args[0];
+  if (sub === undefined) return usage('bench needs a subcommand: offline or report');
+  // Ticket 16 builds it; until then the grammar says so rather than guessing.
+  if (sub === 'live') return usage('bench live is not built in this version (ticket 16)');
+  if (sub !== 'offline' && sub !== 'report') {
+    return usage(`unknown bench subcommand "${sub}"`);
+  }
+
+  const positional: string[] = [];
+  const flags = new Map<string, string>();
+  let markdown = false;
+  for (let index = 1; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('--')) {
+      positional.push(arg);
+      continue;
+    }
+    if (sub === 'report' && arg === '--markdown') {
+      markdown = true;
+      continue;
+    }
+    if (!BENCH_VALUE_FLAGS[sub].includes(arg)) return usage(`unknown flag "${arg}" for bench ${sub}`);
+    const value = args[index + 1];
+    if (value === undefined || value.startsWith('--')) return usage(`${arg} needs a value`);
+    flags.set(arg, value);
+    index += 1;
+  }
+
+  if (sub === 'offline') {
+    if (positional.length > 0) {
+      return usage(`unexpected argument "${positional[0]}": bench offline takes no positional argument`);
+    }
+    let replicates: number | undefined;
+    const given = flags.get('--replicates');
+    if (given !== undefined) {
+      const parsed = Number(given);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        return usage(`--replicates must be an integer of at least 1, got "${given}"`);
+      }
+      replicates = parsed;
+    }
+    const text = (flag: string): string | undefined => flags.get(flag);
+    return { kind: 'bench-offline', tasksDir: text('--tasks'), replicates, outDir: text('--out') };
+  }
+
+  if (positional.length === 0) return usage('bench report needs at least one result file');
+  return { kind: 'bench-report', files: positional, markdown: markdown ? true : undefined };
 }
 
 function usage(message: string): { kind: 'usage-error'; message: string } {

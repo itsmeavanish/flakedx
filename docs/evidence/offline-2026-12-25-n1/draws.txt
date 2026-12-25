@@ -1,0 +1,14 @@
+# The offline benchmark's N = 1 run of 2026-12-25 (ticket 15): every Sample of every replicate, read from its Tape.
+# `flakedx bench offline --replicates 1` with every default (k = 10, max-stage 2, 12 scripted replays, 20 and 5 Probe
+# repetitions, 30 other keys at most), on the system rng. Simulation against each Task's Policy Model: not an accuracy on
+# real Models. The score table is `flakedx bench report docs/evidence/offline-2026-12-25-n1/*/result.json`.
+#
+# One line per replicate: Task, Diagnosis id, Attribution (and what the manifest expected), whether it was correct, Stage
+# 0's counts, then each Sample as outcome@drawSeed in the Diagnosis's own order. A Void that was replaced would read
+# void(reason). drawSeed is the seed the Policy Model was given (the Tape's sample_started event). The seed a named
+# command or a task tool ran under is drawn separately for each call and is not listed here.
+# The four Diagnosis directories were not kept (3.2 MB, 956 files, most of it sandbox copies).
+flaky-verifier-a     d-02ae428199d6 environment-direct (expected environment-direct)     correct   stage0 8 passed 2 failed, 0 Voids replaced; pass@3812414441 pass@4083914449 fail@77721360 fail@4011601311 pass@978560495 pass@4191836943 pass@1591562078 pass@1342406515 pass@1963276278 pass@1899001541
+intermittent-tool-a  d-37ef97f984c0 environment-direct (expected environment-direct)     correct   stage0 6 passed 4 failed, 0 Voids replaced; pass@3664989874 fail@1666828299 pass@2131624990 fail@1724700739 fail@1855383893 pass@2610755243 pass@376855447 pass@179102270 fail@3495265772 pass@3888506535
+model-stochastic-a   d-f843df041ceb model (expected model)                               correct   stage0 6 passed 4 failed, 0 Voids replaced; pass@1044454134 fail@3017709688 fail@3753143462 pass@4278674391 pass@2302404783 pass@2183055865 pass@2626905683 fail@180844156 pass@817795961 fail@2656816311
+volatile-steering-a  d-86ee8a6e706b environment-indirect (expected environment-indirect) correct   stage0 7 passed 3 failed, 0 Voids replaced; pass@2057560646 pass@1207200210 fail@860138559 pass@916045804 fail@3451833349 pass@2304816404 pass@1684412425 pass@3022096880 fail@2992649328 pass@3034185511
