@@ -3,7 +3,6 @@ import { compareTexts } from '../canon/index.ts';
 import {
   isMaterial,
   requestKey,
-  type KeyClassification,
   type ProbeEntry,
   type ProbeProblem,
   type ReverifyEntry,
@@ -19,7 +18,6 @@ import type {
   DiagnosisRun,
   DetectionLimitTrials,
   NextActionView,
-  RunVerdict,
   StepSeparation,
   TapeAnswer,
   Verdict,
@@ -81,13 +79,16 @@ export interface ProcedureInput {
 
 /** The Diagnosis fields the procedure owns (contracts section 18). */
 export interface ProcedureResult {
-  readonly attribution: DiagnosisAttribution;
+  /** Null when no valid Run completed: there is nothing to attribute. */
+  readonly attribution: DiagnosisAttribution | null;
   readonly decidingSteps: readonly DiagnosisDecidingStep[];
   readonly caveats: readonly string[];
   readonly detectionLimit: DetectionLimitTrials | null;
 }
 
+/** A failing Run with everything the procedure decided about it. */
 interface RunDecision {
+  readonly run: DiagnosisRun;
   readonly verdict: Verdict | null;
   readonly basis: string[];
   readonly detectionLimit: DetectionLimitTrials | null;
@@ -100,23 +101,144 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
   const failing = input.runs.filter((run) => run.outcome === 'fail');
   const decided = failing.map((run) => decideRun(run, input));
   const verdicts = decided.map((one) => one.verdict);
-  const perRun: RunVerdict[] = decided.map((one, index) => ({
-    sampleId: failing[index]!.sampleId,
-    verdict: one.verdict,
-    basis: [...one.basis],
-    detectionLimit: one.detectionLimit,
-    caveats: [...one.caveats],
-  }));
+  const value = attributionFor(input.runs.length, verdicts);
+  const n = input.runs.length;
   return {
-    attribution: {
-      value: attributionFor(input.runs.length, verdicts),
-      perRun,
-      counts: tally(verdicts),
-    },
+    attribution:
+      n === 0
+        ? null
+        : {
+            value,
+            perRun: decided.map((one) => ({
+              sampleId: one.run.sampleId,
+              verdict: one.verdict,
+              basis: [...one.basis],
+              detectionLimit: one.detectionLimit,
+              caveats: [...one.caveats],
+            })),
+            counts: tally(verdicts),
+          },
     decidingSteps: decided.flatMap((one) => one.decidingSteps),
-    caveats: [...decided.flatMap((one, index) => one.caveats.map((caveat) => `Run ${failing[index]!.sampleId}: ${caveat}`)), ...methodLimits(decided, input)],
-    detectionLimit: weakestLimit(decided) ?? (input.runs.length > 0 ? { trials: input.runs.length, ...detectionLimit(input.runs.length) } : null),
+    caveats: caveatsOf(input, decided, value),
+    detectionLimit: weakestLimit(decided) ?? (n > 0 ? { trials: n, ...detectionLimit(n) } : null),
   };
+}
+
+/** The Agent caveat every report carries (ADR-0002). */
+const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a1), not any other agent.";
+
+/** Every caveat of the Diagnosis, in reading order: what is not known, what each Model verdict does not rule out, and the experiments' own gaps. */
+function caveatsOf(
+  input: ProcedureInput,
+  decided: readonly RunDecision[],
+  value: DiagnosisAttribution['value'],
+): string[] {
+  const n = input.runs.length;
+  const f = decided.length;
+  const out: string[] = [];
+  if (n === 0) out.push('No valid Run completed, so no pass rate or bound is computed.');
+  if (value === 'undetermined') {
+    out.push(f === n ? `All ${n} Runs failed.` : `Flaky: ${f} of ${n} Runs failed.`);
+    const undecided = decided.filter((one) => one.verdict === null);
+    const settled = decided.filter((one) => one.verdict !== null);
+    out.push(
+      `Attribution undetermined: ${undecided.length} of ${f} failing Run${f === 1 ? '' : 's'} ` +
+        `${undecided.length === 1 ? 'has' : 'have'} no verdict (${undecided.map((one) => one.run.sampleId).join(', ')})` +
+        (settled.length > 0
+          ? `; ${settled.map((one) => `${one.run.sampleId} is ${one.verdict}`).join('; ')}`
+          : '') +
+        '.',
+    );
+  }
+  out.push(...stageGaps(input));
+  if (input.reverify !== null) {
+    const skipped = input.reverify.filter((entry) => entry.repeats.length === 0).length;
+    if (skipped > 0) {
+      out.push(
+        `${skipped} of ${n} Runs could not be re-checked: their final workspace could not be restored ` +
+          'from what the Verifier left behind.',
+      );
+    }
+  }
+  if (input.probe !== null) {
+    const unprobed = input.probe.entries.filter((entry) => entry.classification === 'unprobed').length;
+    if (unprobed > 0) {
+      out.push(
+        `${unprobed} of ${input.probe.entries.length} Request keys were not probed: at most ` +
+          `${input.config.probeOtherKeys} keys off the failing paths are taken, and a key whose pre-state ` +
+          'survives nowhere is skipped. An unprobed key is never reported as stable.',
+      );
+    }
+    for (const problem of input.probe.problems) {
+      const tool = input.probe.entries.find((entry) => entry.requestKey === problem.requestKey)?.tool ?? 'a tool';
+      out.push(`The recorded question to "${tool}" could not be probed: ${problem.reason}.`);
+    }
+  }
+  out.push(
+    ...decided.flatMap((one) => one.caveats.map((caveat) => `Run ${one.run.sampleId}: ${caveat}`)),
+    ...methodLimits(decided, input),
+  );
+  if (!input.completeness.complete) out.push(stoppedCaveat(input.completeness.reason));
+  out.push(AGENT_CAVEAT);
+  return out;
+}
+
+function stoppedCaveat(reason: string | null): string {
+  if (reason === 'budget') {
+    return 'Incomplete: the request budget ran out before Stage 0 could finish.';
+  }
+  if (reason === 'daily-limit') {
+    return 'Incomplete: the provider daily allowance ran out before Stage 0 could finish.';
+  }
+  if (reason === 'three consecutive Voids') {
+    return 'Incomplete: three consecutive Voids aborted the collection.';
+  }
+  return `Incomplete: ${reason ?? 'stopped'}.`;
+}
+
+/** How a stage is named in a sentence. */
+const STAGE_NAMES = { '1a': '1a (Verifier replay)', '1b': '1b (Scripted replay)', '2': '2 (Probe)' } as const;
+
+type LaterStage = '1a' | '1b' | '2';
+
+/** The stages after Stage 0 whose evidence is missing, earliest first. */
+function missingStages(input: ProcedureInput): LaterStage[] {
+  const later: readonly LaterStage[] = ['1a', '1b', '2'];
+  return later.filter(
+    (stage) => (stage === '1a' ? input.reverify : stage === '1b' ? input.replays : input.probe) === null,
+  );
+}
+
+/** The stages by name: "stage 2 (Probe)", or "stages 1a (…), 1b (…) and 2 (…)" for several. */
+function namedStages(stages: readonly LaterStage[]): string {
+  const names = stages.map((stage) => STAGE_NAMES[stage]);
+  if (names.length === 1) return `stage ${names[0]}`;
+  return `stages ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The caveat that marks a Diagnosis which did not run every stage while
+ * failing Runs existed: which stages are missing, and whether the ask stopped
+ * there or the Diagnosis did. A stage that began and died is named as such,
+ * and stands for the stages after it, which could not start.
+ */
+function stageGaps(input: ProcedureInput): string[] {
+  const missing = missingStages(input);
+  if (missing.length === 0 || !input.runs.some((run) => run.outcome === 'fail')) return [];
+  const { complete, reachedStage } = input.completeness;
+  const died = missing.filter((stage) => !complete && reachedStage === stage);
+  if (died.length > 0) {
+    return died.map(
+      (stage) => `Stage ${STAGE_NAMES[stage]} began but did not complete; none of its evidence is available.`,
+    );
+  }
+  const named = namedStages(missing);
+  return [
+    `${named.charAt(0).toUpperCase()}${named.slice(1)} did not run: ` +
+      (complete
+        ? `this Diagnosis was not asked to run ${missing.length === 1 ? 'it' : 'them'}.`
+        : 'the Diagnosis stopped before them.'),
+  ];
 }
 
 /**
@@ -185,9 +307,11 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   if (reverify !== null) {
     const differed = reverify.repeats.filter((outcome) => outcome !== reverify.originalOutcome).length;
     basis.push(
-      reverify.unstable
-        ? `verifier verdict did not reproduce (${differed} of ${reverify.repeats.length} repeats differed)`
-        : `verifier verdict reproduced (${differed} of ${reverify.repeats.length} repeats differed)`,
+      reverify.repeats.length === 0
+        ? 'the Verifier could not be re-checked on this workspace'
+        : reverify.unstable
+          ? `verifier verdict did not reproduce (${differed} of ${reverify.repeats.length} repeats differed)`
+          : `verifier verdict reproduced (${differed} of ${reverify.repeats.length} repeats differed)`,
     );
   }
   if (replays !== null) {
@@ -204,6 +328,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   const anyPass = replays?.anyPass === true;
   if (unstable || anyPass) {
     return {
+      run,
       verdict: 'environment-direct',
       basis,
       detectionLimit: null,
@@ -227,7 +352,8 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   // Neither route to Environment (direct) held. The rows below need every
   // experiment's answer, so a stage that did not run leaves the Run undecided.
   if (reverify === null || replays === null || input.probe === null) {
-    return { verdict: null, basis, detectionLimit: null, caveats: [], decidingSteps: [] };
+    basis.push(`no verdict: ${namedStages(missingStages(input))} did not run`);
+    return { run, verdict: null, basis, detectionLimit: null, caveats: [], decidingSteps: [] };
   }
 
   const keys = pathKeys(run, input);
@@ -239,6 +365,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
         'answer split and reaction split',
     );
     return {
+      run,
       verdict: 'environment-indirect',
       basis,
       detectionLimit: null,
@@ -248,6 +375,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   }
   basis.push('no material key on the path steered the Model');
   return {
+    run,
     verdict: 'model',
     basis,
     detectionLimit: modelLimit(replays, keys),

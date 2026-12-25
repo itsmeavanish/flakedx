@@ -17,6 +17,7 @@ import {
   type NextActionView,
   type ProcedureInput,
   type ReplayFindingEntry,
+  type Stage,
   type Verdict,
 } from './index.ts';
 
@@ -332,7 +333,7 @@ test('steering evidence: the table, as data', () => {
   ];
   for (const one of cases) {
     const result = decideProcedure(one.input);
-    assert.equal(result.attribution.perRun[0]?.verdict, one.verdict, one.name);
+    assert.equal(result.attribution?.perRun[0]?.verdict, one.verdict, one.name);
     if (one.why === 'steered') continue;
     assert.equal(
       result.caveats.some((caveat) => caveat.includes(one.why)),
@@ -355,7 +356,7 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
   // ended: no Answer split of its own, and its next Action (none) differs
   // from the failing Run's like every other passing Run's does.
   assert.deepEqual(
-    result.attribution.perRun[0]?.basis,
+    result.attribution?.perRun[0]?.basis,
     [
       'verifier verdict reproduced (0 of 5 repeats differed)',
       '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)',
@@ -428,28 +429,32 @@ test('a Model verdict carries the caveats the spec lists, each with its reason, 
     }),
   );
 
-  assert.equal(result.attribution.perRun[0]?.verdict, 'model');
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
   // 12 replays, plus every answer at the keys on this Run's path: fetch
   // (20 live + 12 recorded), ping (5 + 3), lookup (0 + 2). The oracle key is
   // not on this path.
-  const limit = result.attribution.perRun[0]?.detectionLimit;
+  const limit = result.attribution?.perRun[0]?.detectionLimit;
   assert.equal(limit?.trials, 54);
   assert.ok(limit !== undefined && limit !== null);
   assert.ok(Math.abs(limit.at50 - limitOver(54).at50) < 1e-12, `at50 ${limit.at50}`);
   assert.ok(Math.abs(limit.at95 - limitOver(54).at95) < 1e-12, `at95 ${limit.at95}`);
   assert.deepEqual(result.detectionLimit, limit, "the one Model verdict's limit is the Diagnosis's");
   assert.deepEqual(
-    result.attribution.perRun[0]?.caveats.map((caveat) => result.caveats.includes(`Run s-f: ${caveat}`)),
+    result.attribution?.perRun[0]?.caveats.map((caveat) => result.caveats.includes(`Run s-f: ${caveat}`)),
     [true, true, true],
     "the Run's caveats are its own, and reach the Diagnosis's list beside its name",
   );
+  // In reading order: what the experiments left out, what this verdict does
+  // not rule out, the method's own limits, and the Agent every report names.
   assert.deepEqual(result.caveats, [
+    '1 of 4 Request keys were not probed: at most 30 keys off the failing paths are taken, and a key whose pre-state survives nowhere is skipped. An unprobed key is never reported as stable.',
     "Run s-f: Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no comparison (no passing Run asked the same Request key).",
     'Run s-f: Step 2: cosmetic key ping (call 1): its answers differ only in volatile parts, but a language model may still react to variation that carries no information.',
     'Run s-f: Step 3: key lookup (call 1) was not probed: its pre-state could not be reconstructed, so its volatility is unknown.',
     'Material keys seen only on passing paths, so no failing Run was compared against them: oracle.',
     "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
     'State outside the sandbox and the time of day are never tested.',
+    "Results describe FlakeDx's reference Agent (profile a1), not any other agent.",
   ]);
 });
 
@@ -470,11 +475,11 @@ test('the Detection limit counts a key asked at two Steps once, and the Diagnosi
 
   // Two material occurrences, one per Step, each without a comparison.
   assert.deepEqual(
-    result.attribution.perRun[0]?.caveats.map((caveat) => caveat.slice(0, 8)),
+    result.attribution?.perRun[0]?.caveats.map((caveat) => caveat.slice(0, 8)),
     ['Step 1: ', 'Step 2: '],
   );
   assert.deepEqual(
-    result.attribution.perRun.map((one) => one.detectionLimit?.trials),
+    result.attribution?.perRun.map((one) => one.detectionLimit?.trials),
     [44, 12], // 12 replays + 32 answers at the one key; then 12 replays and no key
   );
   assert.equal(result.detectionLimit?.trials, 12);
@@ -513,9 +518,9 @@ test('a replay passed: the Deciding step is the earliest Step that differs in ev
     }),
   );
 
-  assert.equal(result.attribution.perRun[0]?.verdict, 'environment-direct');
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-direct');
   assert.deepEqual(
-    result.attribution.perRun[0]?.basis,
+    result.attribution?.perRun[0]?.basis,
     ['verifier verdict reproduced (0 of 5 repeats differed)', '2 of 3 scripted replays passed'],
   );
   assert.deepEqual(result.decidingSteps, [
@@ -613,7 +618,7 @@ test('a replay that answers every Action as the Run did, yet passed, names no St
     inputOf({ runs: [failing], replays: replaysOf([failing], { 's-f': [{ outcome: 'pass' }] }, 1) }),
   );
 
-  assert.equal(result.attribution.perRun[0]?.verdict, 'environment-direct');
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-direct');
   assert.deepEqual(result.decidingSteps, [
     {
       sampleId: 's-f',
@@ -634,9 +639,9 @@ test('a Run that is both verifier-unstable and replay-passing reports both route
     }),
   );
 
-  assert.equal(result.attribution.perRun[0]?.verdict, 'environment-direct');
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-direct');
   assert.deepEqual(
-    result.attribution.perRun[0]?.basis,
+    result.attribution?.perRun[0]?.basis,
     ['verifier verdict did not reproduce (2 of 5 repeats differed)', '2 of 3 scripted replays passed'],
   );
   // The Verifier route names no Step; the replay route found no Step whose
@@ -752,14 +757,199 @@ test('the Attribution table: every row, as data', () => {
   ];
   for (const one of cases) {
     const result = decideProcedure(one.input);
-    assert.equal(result.attribution.value, one.value, one.name);
-    assert.deepEqual(result.attribution.perRun.map((entry) => entry.verdict), [...one.verdicts], one.name);
-    assert.deepEqual(result.attribution.counts, one.counts, one.name);
+    assert.equal(result.attribution?.value, one.value, one.name);
+    assert.deepEqual(result.attribution?.perRun.map((entry) => entry.verdict), [...one.verdicts], one.name);
+    assert.deepEqual(result.attribution?.counts, one.counts, one.name);
     // The per-Run list names the failing Runs, in collection order, and nothing else.
     assert.deepEqual(
-      result.attribution.perRun.map((entry) => entry.sampleId),
+      result.attribution?.perRun.map((entry) => entry.sampleId),
       one.input.runs.filter((run) => run.outcome === 'fail').map((run) => run.sampleId),
       one.name,
     );
   }
+});
+
+// ---- incomplete Diagnoses, and the caveats of what did not run --------------
+
+const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a1), not any other agent.";
+
+/** A complete Diagnosis whose ask stopped at `stage`: the stages up to it ran (with nothing found), nothing after it. */
+function askedUpTo(runs: readonly DiagnosisRun[], stage: Stage): ProcedureInput {
+  const input = inputOf({ runs });
+  return {
+    ...input,
+    reverify: stage === '0' ? null : input.reverify,
+    replays: stage === '0' || stage === '1a' ? null : input.replays,
+    probe: null,
+    config: { ...input.config, maxStage: stage },
+    completeness: { complete: true, reachedStage: stage, reason: null },
+  };
+}
+
+test('incomplete Diagnoses: the Attribution is given only where the evidence is decisive, and the caveats name what did not run', () => {
+  const runs = [writingRun('s-p', 'pass'), writingRun('s-f1', 'fail'), writingRun('s-f2', 'fail')];
+  const f1Unstable = reverifyOf(runs, ['s-f1']);
+  const allStable = reverifyOf(runs);
+  const died = { complete: false, reachedStage: '1b' as const, reason: 'stopped by a failure' };
+  const cases: readonly {
+    name: string;
+    input: ProcedureInput;
+    value: DiagnosisAttribution['value'] | null;
+    verdicts: readonly (Verdict | null)[];
+    basis?: readonly string[];
+    caveats: readonly string[];
+  }[] = [
+    {
+      name: 'asked for stage 0 only: undetermined, and the reading says flaky',
+      input: askedUpTo(runs, '0'),
+      value: 'undetermined',
+      verdicts: [null, null],
+      basis: ['no verdict: stages 1a (Verifier replay), 1b (Scripted replay) and 2 (Probe) did not run'],
+      caveats: [
+        'Flaky: 2 of 3 Runs failed.',
+        'Attribution undetermined: 2 of 2 failing Runs have no verdict (s-f1, s-f2).',
+        'Stages 1a (Verifier replay), 1b (Scripted replay) and 2 (Probe) did not run: this Diagnosis was not asked to run them.',
+        AGENT_CAVEAT,
+      ],
+    },
+    {
+      name: 'asked for stage 1a, one Run unstable: that Run is decided, the Task is undetermined',
+      input: { ...askedUpTo(runs, '1a'), reverify: f1Unstable },
+      value: 'undetermined',
+      verdicts: ['environment-direct', null],
+      caveats: [
+        'Flaky: 2 of 3 Runs failed.',
+        'Attribution undetermined: 1 of 2 failing Runs has no verdict (s-f2); s-f1 is environment-direct.',
+        'Stages 1b (Scripted replay) and 2 (Probe) did not run: this Diagnosis was not asked to run them.',
+        AGENT_CAVEAT,
+      ],
+    },
+    {
+      name: 'asked for stage 1a, every failing Run unstable: decisive, and still marked',
+      input: { ...askedUpTo(runs, '1a'), reverify: reverifyOf(runs, ['s-f1', 's-f2']) },
+      value: 'environment-direct',
+      verdicts: ['environment-direct', 'environment-direct'],
+      caveats: [
+        'Stages 1b (Scripted replay) and 2 (Probe) did not run: this Diagnosis was not asked to run them.',
+        AGENT_CAVEAT,
+      ],
+    },
+    {
+      name: 'asked for stage 1b on an all-fail Task, nothing unstable and no passing replay: systematic is not pronounced',
+      input: askedUpTo([runs[1]!, runs[2]!], '1b'),
+      value: 'undetermined',
+      verdicts: [null, null],
+      caveats: [
+        'All 2 Runs failed.',
+        'Attribution undetermined: 2 of 2 failing Runs have no verdict (s-f1, s-f2).',
+        'Stage 2 (Probe) did not run: this Diagnosis was not asked to run it.',
+        AGENT_CAVEAT,
+      ],
+    },
+    {
+      name: 'stage 1b began but died: its evidence is missing, the earlier finding stands',
+      input: { ...askedUpTo(runs, '2'), reverify: f1Unstable, replays: null, completeness: died },
+      value: 'undetermined',
+      verdicts: ['environment-direct', null],
+      caveats: [
+        'Flaky: 2 of 3 Runs failed.',
+        'Attribution undetermined: 1 of 2 failing Runs has no verdict (s-f2); s-f1 is environment-direct.',
+        'Stage 1b (Scripted replay) began but did not complete; none of its evidence is available.',
+        'Incomplete: stopped by a failure.',
+        AGENT_CAVEAT,
+      ],
+    },
+    {
+      name: 'stage 2 began but died: a stable Verifier and failing replays decide nothing without the Probe',
+      input: {
+        ...askedUpTo(runs, '2'),
+        reverify: allStable,
+        replays: replaysOf(runs),
+        completeness: { complete: false, reachedStage: '2', reason: 'stopped by a failure' },
+      },
+      value: 'undetermined',
+      verdicts: [null, null],
+      basis: ['verifier verdict reproduced (0 of 5 repeats differed)', '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)', 'no verdict: stage 2 (Probe) did not run'],
+      caveats: [
+        'Flaky: 2 of 3 Runs failed.',
+        'Attribution undetermined: 2 of 2 failing Runs have no verdict (s-f1, s-f2).',
+        'Stage 2 (Probe) began but did not complete; none of its evidence is available.',
+        'Incomplete: stopped by a failure.',
+        AGENT_CAVEAT,
+      ],
+    },
+    {
+      name: 'the budget stopped Stage 0 with a failing Run among the valid ones',
+      input: {
+        ...askedUpTo(runs.slice(0, 2), '0'),
+        completeness: { complete: false, reachedStage: '0', reason: 'budget' },
+      },
+      value: 'undetermined',
+      verdicts: [null],
+      caveats: [
+        'Flaky: 1 of 2 Runs failed.',
+        'Attribution undetermined: 1 of 1 failing Run has no verdict (s-f1).',
+        'Stages 1a (Verifier replay), 1b (Scripted replay) and 2 (Probe) did not run: the Diagnosis stopped before them.',
+        'Incomplete: the request budget ran out before Stage 0 could finish.',
+        AGENT_CAVEAT,
+      ],
+    },
+    {
+      name: 'no valid Run at all: nothing to attribute',
+      input: {
+        ...askedUpTo([], '0'),
+        completeness: { complete: false, reachedStage: '0', reason: 'three consecutive Voids' },
+      },
+      value: null,
+      verdicts: [],
+      caveats: [
+        'No valid Run completed, so no pass rate or bound is computed.',
+        'Incomplete: three consecutive Voids aborted the collection.',
+        AGENT_CAVEAT,
+      ],
+    },
+    {
+      name: 'the experiments\u2019 own gaps are caveats: a Run not re-checked, keys not probed',
+      input: {
+        ...inputOf({
+          runs: [runs[0]!, runs[1]!],
+          reverify: [{ sampleId: 's-p', originalOutcome: 'pass', repeats: ['pass', 'pass', 'pass', 'pass', 'pass'], unstable: false }, { sampleId: 's-f1', originalOutcome: 'fail', repeats: [], unstable: false }],
+          probe: {
+            entries: [key({ tool: 'oracle', classification: 'unprobed', onFailingPaths: false })],
+            problems: [{ requestKey: keyOf('oracle'), reason: 'the pre-state of tool "oracle" could not be reconstructed' }],
+          },
+        }),
+      },
+      value: 'model',
+      verdicts: ['model'],
+      basis: ['the Verifier could not be re-checked on this workspace', '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)', 'no material key on the path steered the Model'],
+      caveats: [
+        '1 of 2 Runs could not be re-checked: their final workspace could not be restored from what the Verifier left behind.',
+        '1 of 1 Request keys were not probed: at most 30 keys off the failing paths are taken, and a key whose pre-state survives nowhere is skipped. An unprobed key is never reported as stable.',
+        'The recorded question to "oracle" could not be probed: the pre-state of tool "oracle" could not be reconstructed.',
+        "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
+        'State outside the sandbox and the time of day are never tested.',
+        AGENT_CAVEAT,
+      ],
+    },
+  ];
+  for (const one of cases) {
+    const result = decideProcedure(one.input);
+    assert.equal(result.attribution?.value ?? null, one.value, one.name);
+    assert.deepEqual(result.attribution?.perRun.map((entry) => entry.verdict) ?? [], [...one.verdicts], one.name);
+    if (one.basis !== undefined) assert.deepEqual(result.attribution?.perRun[0]?.basis, [...one.basis], one.name);
+    assert.deepEqual(result.caveats, [...one.caveats], one.name);
+    if (one.value === 'undetermined' || one.value === null) {
+      assert.deepEqual(
+        result.decidingSteps.filter((entry) => entry.kind !== 'verifier'),
+        [],
+        `${one.name}: an undecided Run has no Deciding step`,
+      );
+    }
+  }
+  assert.deepEqual(
+    decideProcedure(askedUpTo([writingRun('s-p', 'pass')], '0')).caveats,
+    [AGENT_CAVEAT],
+    'a not-flaky Diagnosis ran everything it needed',
+  );
 });
