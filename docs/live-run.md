@@ -53,3 +53,57 @@ agent session.
 Commit nothing from `runs/` (it is gitignored evidence for ticket 16/23 to
 redact and submit). Record in the devlog: the date, k, the request count the
 ledger shows, and anything the provider did that the stub did not.
+
+## The live pass, step by step (ticket 16)
+
+The commands and the decision rule, written down so they are the same whoever
+runs them. All from the repository root. The key is in `.env` and is never
+printed. Every request is charged to `~/.flakedx/ledger.json`, which stops a
+run at the day's limit.
+
+### Order of work
+
+1. **Measure a setting before recording it.** A tuning look is Stage 0 only,
+   about five requests a Run:
+
+   ```
+   node --env-file=.env bin/flakedx.ts diagnose <task-dir> --k 6 --max-stage 0 --provider groq --max-requests 36
+   ```
+
+2. **Record at k = 8, every stage**, on the setting whose pass rate sits
+   nearest the middle:
+
+   ```
+   node --env-file=.env bin/flakedx.ts diagnose <task-dir> --k 8 --provider groq --max-requests 60 --out runs/live-<date>-<task>
+   ```
+
+   Only Stage 0 spends requests. Stages 1a, 1b and 2 run on the Tapes.
+3. **If it stops early** (exit 3), run the printed resume command. A finished
+   Run is never repeated.
+4. **Commit the evidence.** Copy the Diagnosis directory to
+   `docs/evidence/`, scan it for the key's prefix, and record the numbers in
+   `docs/honest-numbers.md`.
+
+### The control's difficulty knob
+
+Each setting of `live-tasks/control-live-a` adds rules, and each was measured
+before the next was written. Earlier settings stay in the history.
+
+| Setting | What the rules add | Measured | Reading |
+| --- | --- | --- | --- |
+| 1 | a backordered line, a repeated SKU, a discount just missed, waived shipping | 6 of 6 passed (profile a1) | too easy |
+| 2 | prices per pack, a partial pack billed whole, a note line, the discount crossed | 4 of 5 passed (profile a2) | thin: about one Diagnosis in six would see no failure |
+| 3 | shipping per pack, and a second required file | not yet measured | |
+
+### Decision rule
+
+A control is recorded only if its k = 8 pass rate is strictly between zero
+and one. Otherwise the attempt and the adjustment go in the devlog, and the
+next setting is measured.
+
+### A second Task to record again
+
+`tasks/flaky-verifier-a` was recorded under profile a1. Its Attribution does
+not depend on the profile, but the evidence should describe the Agent the
+repository ships, so it is recorded again under a2: about 16 requests at
+k = 8.
