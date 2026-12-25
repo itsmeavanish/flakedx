@@ -1,4 +1,5 @@
 import { canonicalJson, sha256Hex, type JsonValue } from '../core/index.ts';
+import { canonicalForm } from '../canon/index.ts';
 
 /**
  * The Probe, Stage 2's experiment (spec sections H and J; ADR-0001: a claim
@@ -41,4 +42,52 @@ export function questionKey(tool: string, args: Record<string, unknown>): string
  */
 export function requestKey(tool: string, args: Record<string, unknown>, preStateDigest: string): string {
   return sha256Hex(`${questionKey(tool, args)}\n${preStateDigest}`);
+}
+
+/** What one answer to a question carries, for pooling (contracts section 17). */
+export interface PooledAnswer {
+  readonly text: string;
+  /** The digest of the workspace state the answer produced (post-state). */
+  readonly stateDigest: string;
+  readonly isError: boolean;
+}
+
+/** How a Request key is classified (spec section J's stage 2). */
+export type KeyClassification = 'intermittent' | 'semantic' | 'cosmetic' | 'stable' | 'unprobed';
+
+/**
+ * Classifies one Request key over its pooled answers — the recorded answers of
+ * every Run and replay, plus the Probe's live ones — as a pure function, so
+ * every row is unit-tested without running anything:
+ *
+ * - `unprobed` when there are no live answers (the key was beyond the cap, or
+ *   its pre-state could not be restored). Never reported as stable.
+ * - `intermittent` when the pool holds both an error and a success — whatever
+ *   the live repetitions alone would say (a rare failure recorded once on any
+ *   Tape is recognised).
+ * - `semantic` when the canonical texts differ, OR the post-state digests
+ *   differ while the canonical texts agree: the tool did something different.
+ *   Material.
+ * - `cosmetic` when the canonical texts and the post-state digests agree but
+ *   the raw texts differ: no new information.
+ * - `stable` when everything agrees.
+ */
+export function classifyKey(
+  recorded: readonly PooledAnswer[],
+  live: readonly PooledAnswer[],
+  volatileFields: readonly string[],
+): KeyClassification {
+  if (live.length === 0) return 'unprobed';
+  const pooled = [...recorded, ...live];
+  const errored = pooled.some((one) => one.isError);
+  const succeeded = pooled.some((one) => !one.isError);
+  if (errored && succeeded) return 'intermittent';
+  const canonical = pooled.map((one) => canonicalForm(one.text, volatileFields));
+  if (!allEqual(canonical)) return 'semantic';
+  if (!allEqual(pooled.map((one) => one.stateDigest))) return 'semantic';
+  return allEqual(pooled.map((one) => one.text)) ? 'stable' : 'cosmetic';
+}
+
+function allEqual(values: readonly string[]): boolean {
+  return values.every((value) => value === values[0]);
 }

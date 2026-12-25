@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fc from 'fast-check';
-import { questionKey, requestKey } from './index.ts';
+import { classifyKey, questionKey, requestKey, type PooledAnswer } from './index.ts';
 
 // The Probe's identities (CONTEXT.md): a Question key is which Tool was
 // asked, with what arguments; a Request key is the Question key together with
@@ -54,4 +54,78 @@ test('keys are lowercase sha256 hex', () => {
   for (const key of [questionKey('build_report', {}), requestKey('build_report', {}, 'a'.repeat(64))]) {
     assert.match(key, /^[0-9a-f]{64}$/);
   }
+});
+
+// ---- classification (a pure function over the pooled answers) --------------
+
+/** One pooled answer, built small for the test. */
+function answer(text: string, stateDigest: string, isError: boolean): PooledAnswer {
+  return { text, stateDigest, isError };
+}
+
+test('a key probed once with the same answer everywhere is stable', () => {
+  const recorded = [answer('exit code 0', 'digest-a', false)];
+  const live = [answer('exit code 0', 'digest-a', false), answer('exit code 0', 'digest-a', false)];
+  assert.equal(classifyKey(recorded, live, []), 'stable');
+});
+
+test('an all-error key whose answers agree is stable too', () => {
+  const recorded = [answer('exit code 1', 'digest-a', true)];
+  const live = [answer('exit code 1', 'digest-a', true)];
+  assert.equal(classifyKey(recorded, live, []), 'stable');
+});
+
+test('a pooled mix of errors and successes is intermittent, whatever the texts', () => {
+  const recorded = [answer('exit code 1', 'digest-a', true)];
+  const live = [
+    answer('exit code 0', 'digest-a', false),
+    answer('exit code 0', 'digest-a', false),
+  ];
+  // The texts also differ materially here; the error/success mix decides.
+  assert.equal(classifyKey(recorded, live, []), 'intermittent');
+});
+
+test('an error recorded on any Tape makes the key intermittent even when every live answer succeeds', () => {
+  const recorded = [
+    answer('exit code 0', 'digest-a', false),
+    answer('build failed: timeout', 'digest-a', true),
+  ];
+  const live = Array.from({ length: 20 }, () => answer('exit code 0', 'digest-a', false));
+  assert.equal(classifyKey(recorded, live, []), 'intermittent');
+});
+
+test('canonical differences are semantic', () => {
+  const recorded = [answer('report ready', 'digest-a', false)];
+  const live = [answer('report missing', 'digest-a', false)];
+  assert.equal(classifyKey(recorded, live, []), 'semantic');
+});
+
+test('differing post-state digests are material even when the canonical text is equal', () => {
+  // The tool did something different to the workspace: that is a semantic
+  // difference, not a cosmetic one (the ticket's CAREFUL rule).
+  const recorded = [answer('exit code 0', 'digest-a', false)];
+  const live = [answer('exit code 0', 'digest-b', false)];
+  assert.equal(classifyKey(recorded, live, []), 'semantic');
+});
+
+test('a difference that vanishes in canonical form is cosmetic', () => {
+  const recorded = [answer('built at 2026-12-25T10:00:00Z', 'digest-a', false)];
+  const live = [answer('built at 2026-12-25T10:00:01Z', 'digest-a', false)];
+  assert.equal(classifyKey(recorded, live, []), 'cosmetic');
+});
+
+test('a declared volatile field makes differing answers cosmetic', () => {
+  const recorded = [answer('{"elapsedMs":342}', 'digest-a', false)];
+  const live = [answer('{"elapsedMs":351}', 'digest-a', false)];
+  assert.equal(classifyKey(recorded, live, ['elapsedMs']), 'cosmetic');
+  // Without the declaration the numbers differ materially.
+  assert.equal(classifyKey(recorded, live, []), 'semantic');
+});
+
+test('a key with no live answers is unprobed, whatever the Tapes said', () => {
+  const recorded = [
+    answer('report ready', 'digest-a', false),
+    answer('report missing', 'digest-b', true),
+  ];
+  assert.equal(classifyKey(recorded, [], []), 'unprobed');
 });
