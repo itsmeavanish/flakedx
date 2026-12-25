@@ -544,6 +544,30 @@ test('a Model verdict beside a Verifier that could not be re-checked says what t
   );
 });
 
+test('the basis of a Model verdict says when the path holds no Request key at all', () => {
+  // A Run that asked only a workspace tool: nothing opaque, so no key exists
+  // and nothing was examined for steering. The basis says that, rather than
+  // implying keys were looked at and found harmless.
+  const noKey = decideProcedure(inputOf({ runs: [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')] }));
+  assert.equal(noKey.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(noKey.attribution?.perRun[0]?.basis, [
+    'verifier verdict reproduced (0 of 5 repeats differed)',
+    '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)',
+    'no Request key on the path: no opaque tool was asked, so no answer could steer the Model',
+  ]);
+
+  // Keys on the path, none shown to steer: the row of the verdict table that
+  // actually decided, named as such.
+  const unsteered = decideProcedure(
+    inputOf({
+      runs: [consultingRun('s-p', 'pass', FETCHED, WROTE_SEVEN), consultingRun('s-f', 'fail', FETCHED, WROTE_SEVEN)],
+      probe: { entries: [key({ tool: 'fetch', classification: 'semantic' })], problems: [] },
+    }),
+  );
+  assert.equal(unsteered.attribution?.perRun[0]?.verdict, 'model');
+  assert.equal(unsteered.attribution?.perRun[0]?.basis[2], 'no material key on the path steered the Model');
+});
+
 test('the Detection limit counts a key asked at two Steps once, and the Diagnosis carries the weakest Model verdict\u2019s', () => {
   const twice = run(
     's-f1',
@@ -1009,7 +1033,7 @@ test('incomplete Diagnoses: the Attribution is given only where the evidence is 
       },
       value: 'model',
       verdicts: ['model'],
-      basis: ['the Verifier could not be re-checked on this workspace', '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)', 'no material key on the path steered the Model'],
+      basis: ['the Verifier could not be re-checked on this workspace', '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)', 'no Request key on the path: no opaque tool was asked, so no answer could steer the Model'],
       caveats: [
         '1 of 2 Runs could not be re-checked: their final workspace could not be restored from what the Verifier left behind.',
         '1 of 1 Request keys were not probed: at most 30 keys off the failing paths are taken, and a key whose pre-state survives nowhere is skipped. An unprobed key is never reported as stable.',

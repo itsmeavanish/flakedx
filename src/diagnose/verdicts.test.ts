@@ -279,7 +279,7 @@ test('a Task flaky purely because of the Model: Model, with its Detection limit 
     assert.deepEqual(one.basis, [
       'verifier verdict reproduced (0 of 5 repeats differed)',
       '0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)',
-      'no material key on the path steered the Model',
+      'no Request key on the path: no opaque tool was asked, so no answer could steer the Model',
     ]);
     // The only tool is a workspace tool, so no Request key sits on the path:
     // the trials are the replays alone.
