@@ -147,12 +147,15 @@ const BASE: Diagnosis = {
   tapes: ['s-p1', 's-f1'],
 };
 
-/** What a reader sees: the markup stripped, block ends turned into line breaks, and the page's own entities decoded. */
+/** What a reader sees: the bars and the style gone, the markup stripped, block ends turned into line breaks, and the page's own entities decoded. */
 function textOf(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/g, '')
-    .replace(/<\/(?:p|li|h[1-4]|dt|dd|tr|summary|div|section|article|pre)>|<br\s*\/?>/g, '\n')
+    .replace(/<svg[\s\S]*?<\/svg>/g, '')
+    .replace(/<\/(?:p|li|h[1-4]|dt|dd|th|td|tr|summary|div|section|article|pre)>|<br\s*\/?>/g, '\n')
     .replace(/<[^>]+>/g, '')
+    .replace(/[ \t]*\n[ \t]*/g, '\n')
+    .replace(/\n+/g, '\n')
     .replace(/&(amp|lt|gt|quot|#39|#96|#61);/g, (whole, name: string) =>
       ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#96': '`', '#61': '=' })[name] ?? whole,
     );
@@ -282,4 +285,84 @@ test('every section sits under one heading, and a table of contents links to eac
   assert.equal(html.indexOf('<nav'), html.lastIndexOf('<nav'), 'one table of contents');
   // Each section has one heading of its own.
   for (const id of SECTION_IDS) assert.match(sectionOf(html, id), new RegExp(`^<section id="${id}">\\s*<h2>`));
+});
+
+// ---- the headline ------------------------------------------------------------
+
+/** A Diagnosis with the top-level fields replaced; nested shapes are the caller's to build. */
+function diagnosisOf(override: Partial<Diagnosis>): Diagnosis {
+  return { ...BASE, ...override };
+}
+
+/** The diagnosis `BASE` would be with none of its Runs failing: Stage 0 alone, nothing to attribute. */
+const NOT_FLAKY: Diagnosis = diagnosisOf({
+  completeness: { complete: true, reachedStage: '0', reason: null },
+  stage0: { k: 2, passes: 2, fails: 0, voids: 0, rate: { proportion: 1, lower: 0.3424, upper: 1 }, failureBound: 0.7764 },
+  reverify: { flakyVerifier: false, unstableRuns: [] },
+  replays: null,
+  probe: null,
+  runs: [runOf('s-p1', 'pass', BUILD_PASSED, false), runOf('s-p2', 'pass', BUILD_PASSED, false)],
+  attribution: { value: 'not-flaky', perRun: [], counts: { 'environment-direct': 0, 'environment-indirect': 0, model: 0 } },
+  decidingSteps: [],
+  detectionLimit: { trials: 2, at50: 0.2929, at95: 0.7764 },
+});
+
+test('the headline shows the reading, the pass rate with its interval, the Attribution and whether the failing Runs agree', () => {
+  const html = diagnosisToHtml(BASE);
+  const section = sectionOf(html, 'headline');
+  const text = textOf(section);
+
+  // The sentence both reports say, first.
+  assert.ok(
+    text.includes(
+      'Flaky: 1 of 4 Runs failed. The Verifier is flaky: 2 of 4 verdicts did not reproduce. Attribution: Environment (direct) — 1 of 1 failing Run.',
+    ),
+  );
+  // The rate beside its interval, in text: the bar only repeats what the text says.
+  assert.match(text, /Pass rate[\s\S]*0\.7500[\s\S]*95% Wilson interval 0\.3009 to 0\.9544/);
+  assert.match(section, /<svg class="rate"[^>]*aria-hidden="true"/);
+  // The exact bounds in both directions, as Stage 0 states them: 3 passes in
+  // 4 bound the unseen pass rate at 0.95^(1/4).
+  assert.match(
+    text,
+    /With 95% confidence \(one-sided\), the unseen failure rate is at most 0\.6576 and the unseen pass rate is at most 0\.9873\./,
+  );
+  assert.match(text, /Attribution\nEnvironment \(direct\) — 1 of 1 failing Run\./);
+  assert.match(text, /Deciding steps\nThe failing Runs agree on the Deciding step: build_report \(call 1\)\./);
+  // Complete: nothing to warn about.
+  assert.equal(section.includes('Incomplete'), false);
+});
+
+test('a Diagnosis that is not flaky says so, with the bound on what it did not see', () => {
+  const text = textOf(sectionOf(diagnosisToHtml(NOT_FLAKY), 'headline'));
+  assert.ok(text.includes('Not flaky: 0 of 2 Runs failed. The unseen failure rate is at most 0.7764 (95%, one-sided).'));
+  assert.match(text, /Attribution\nnot-flaky/);
+  assert.match(text, /Deciding steps\nNo Run failed, so there is none\./);
+});
+
+test('an incomplete Diagnosis says so at the top, with why and where it stopped', () => {
+  const html = diagnosisToHtml(diagnosisOf({ completeness: { complete: false, reachedStage: '1a', reason: 'budget' } }));
+  const section = sectionOf(html, 'headline');
+  assert.match(section, /<p class="notice">Incomplete: stopped by budget at stage 1a\. What follows is only what was established\.<\/p>/);
+});
+
+test('a Diagnosis with no valid Run shows no rate at all', () => {
+  const html = diagnosisToHtml(
+    diagnosisOf({
+      completeness: { complete: false, reachedStage: '0', reason: 'budget' },
+      stage0: { k: 3, passes: 0, fails: 0, voids: 0, rate: null, failureBound: null },
+      reverify: { flakyVerifier: false, unstableRuns: [] },
+      replays: null,
+      probe: null,
+      runs: [],
+      attribution: null,
+      decidingSteps: [],
+      detectionLimit: null,
+      tapes: [],
+    }),
+  );
+  const section = sectionOf(html, 'headline');
+  const text = textOf(section);
+  assert.match(text, /No valid Run completed\./);
+  assert.equal(/Wilson interval|one-sided|<svg/.test(section), false, 'no rate, no bound, no bar');
 });

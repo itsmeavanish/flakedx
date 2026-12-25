@@ -1,6 +1,7 @@
+import { failureBound, type Rate } from '../stats/index.ts';
 import type { Diagnosis } from '../diagnose/index.ts';
 import { escapeAttribute, escapeText } from './escape.ts';
-import { modelName } from './wording.ts';
+import { agreementText, attributionText, fixed, headlineText, modelName } from './wording.ts';
 
 /**
  * The HTML report (contracts section 21): one file, rendered on the server
@@ -55,9 +56,8 @@ function attr(name: string, value: string): string {
 
 /** The sections in the order the report reads, each left out when it has nothing to show. */
 function sectionsOf(diagnosis: Diagnosis): Section[] {
-  void diagnosis;
   return [
-    { id: 'headline', title: 'Headline', html: '' },
+    { id: 'headline', title: 'Headline', html: headlineSection(diagnosis) },
     { id: 'stages', title: 'Experiments', html: '' },
     { id: 'verdicts', title: 'Verdicts', html: '' },
     { id: 'deciding-steps', title: 'Deciding steps', html: '' },
@@ -67,6 +67,91 @@ function sectionsOf(diagnosis: Diagnosis): Section[] {
     { id: 'cost', title: 'Cost', html: '' },
     { id: 'not-shown', title: 'What this does not show', html: '' },
   ];
+}
+
+// ---- the headline ------------------------------------------------------------
+
+/** The headline: the reading, the pass rate with its interval, the Attribution, and whether the failing Runs agree. */
+function headlineSection(diagnosis: Diagnosis): string {
+  const { stage0, completeness } = diagnosis;
+  const n = stage0.passes + stage0.fails;
+  const rows: string[] = [];
+  if (n > 0) {
+    rows.push(statHtml('Pass rate', rateFigure(stage0.rate, `${stage0.passes} of ${n} valid Runs passed`)));
+    // The exact upper bound on the unseen Outcome's rate, in both directions.
+    rows.push(
+      stat(
+        'Exact bounds',
+        `With 95% confidence (one-sided), the unseen failure rate is at most ${fixed(stage0.failureBound)} ` +
+          `and the unseen pass rate is at most ${fixed(failureBound(stage0.passes, n))}.`,
+      ),
+    );
+  }
+  if (diagnosis.attribution !== null) rows.push(stat('Attribution', `${attributionText(diagnosis)}.`));
+  rows.push(
+    stat('Deciding steps', stage0.fails === 0 ? 'No Run failed, so there is none.' : agreementText(diagnosis)),
+  );
+  return [
+    `<p class="lead">${escapeText(headlineText(diagnosis))}</p>`,
+    completeness.complete
+      ? ''
+      : `<p class="notice">${escapeText(`Incomplete: stopped by ${completeness.reason ?? 'the unknown'} at stage ${completeness.reachedStage}. What follows is only what was established.`)}</p>`,
+    statsTable(rows),
+  ].filter((line) => line !== '').join('\n');
+}
+
+/**
+ * One named figure of the headline, its value as plain text — so a sentence
+ * that quotes a Run's id or a tool's name is escaped on its way in. A value
+ * that is markup of the page's own making goes through `statHtml`.
+ */
+function stat(label: string, value: string): string {
+  return statHtml(label, escapeText(value));
+}
+
+/** One named figure whose value is already markup: only the page's own bars and figures, never raw Model or tool text. */
+function statHtml(label: string, html: string): string {
+  return [
+    '  <tr>',
+    `    <th scope="row">${escapeText(label)}</th>`,
+    `    <td>${html}</td>`,
+    '  </tr>',
+  ].join('\n');
+}
+
+/** A table of named figures, one row each. */
+function statsTable(rows: readonly string[]): string {
+  return `<table class="stats">\n${rows.join('\n')}\n</table>`;
+}
+
+/** A rate with its interval: the bar first, then the numbers in text, since the bar only repeats what they say. */
+function rateFigure(value: Rate | null, note: string): string {
+  if (value === null) return escapeText('— (no valid Run)');
+  const words = `${fixed(value.proportion)} (95% Wilson interval ${fixed(value.lower)} to ${fixed(value.upper)})`;
+  const text =
+    `<strong>${escapeText(words)}</strong>` +
+    (note === '' ? '' : ` <span class="legend">${escapeText(note)}</span>`);
+  return rateBar(value, words) + text;
+}
+
+/**
+ * A rate drawn on a 0-to-1 track: the 95% interval as a band and the rate
+ * itself as a tick. Server-rendered SVG with no script; the numbers it shows
+ * are always in the text beside it.
+ */
+function rateBar(value: Rate, words: string): string {
+  const at = (proportion: number): string => (Math.min(1, Math.max(0, proportion)) * 100).toFixed(2);
+  const left = Math.max(0, Math.min(1, value.lower));
+  const width = Math.max(0.6, (Math.min(1, Math.max(0, value.upper)) - left) * 100);
+  const tick = Math.min(99, Math.max(0, Math.min(1, value.proportion) * 100 - 0.5));
+  return (
+    `<svg class="rate" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">` +
+    `<title>${escapeText(words)}</title>` +
+    `<rect class="track" x="0" y="4" width="100" height="2"></rect>` +
+    `<rect class="interval" x="${at(left)}" y="2" width="${width.toFixed(2)}" height="6" rx="1"></rect>` +
+    `<rect class="point" x="${tick.toFixed(2)}" y="0" width="1" height="10"></rect>` +
+    '</svg>'
+  );
 }
 
 function header(diagnosis: Diagnosis, sections: readonly Section[]): string {
