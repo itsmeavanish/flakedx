@@ -31,3 +31,18 @@ export type {
 export { loadResult, offlineResult, parseResult, saveResult, taskResultDir } from './results.ts';
 export type { OfflineResultParts } from './results.ts';
 export { scoreMarkdown, scoreTable } from './table.ts';
+export { DEFAULT_TASKS_DIR, discoverTasks } from './discover.ts';
+export type { DiscoveredTask } from './discover.ts';
+export {
+  DEFAULT_ASK,
+  DEFAULT_BENCH_OUT_DIR,
+  DEFAULT_REPLICATES,
+  runOfflineBenchmark,
+} from './offline.ts';
+export type {
+  BenchTaskOutcome,
+  OfflineBenchOptions,
+  OfflineBenchOutcome,
+  ReplicateAsk,
+  SkippedTask,
+} from './offline.ts';

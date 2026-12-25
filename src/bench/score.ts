@@ -2,6 +2,7 @@ import type { Diagnosis } from '../diagnose/index.ts';
 import { rate } from '../stats/index.ts';
 import type { Attribution, TaskDecidingStep, TaskExpected } from '../task/index.ts';
 import type { BenchCost, BenchReplicate, BenchResult, BenchScored } from './types.ts';
+import { ATTRIBUTIONS } from './types.ts';
 
 /**
  * Scoring (contracts section 22): pure functions from a Diagnosis to its
@@ -212,17 +213,6 @@ export interface BenchAggregate {
   readonly all: Tally;
 }
 
-/** The Attribution values in the order contracts section 18 lists them; the matrix's rows and columns follow it. */
-const ATTRIBUTION_ORDER: readonly Attribution[] = [
-  'not-flaky',
-  'systematic',
-  'environment-direct',
-  'environment-indirect',
-  'model',
-  'mixed',
-  'undetermined',
-];
-
 /** Counts replicates: per Task in `results`, then all of them pooled, with the confusion matrix. */
 export function aggregateResults(results: readonly BenchResult[]): BenchAggregate {
   return {
@@ -289,8 +279,9 @@ function countBy(reasons: readonly string[]): { reason: string; count: number }[
 
 function matrixOf(results: readonly BenchResult[]): ConfusionMatrix {
   const scored = results.flatMap((result) => result.replicates).filter((one) => one.correct !== null);
-  const expected = ATTRIBUTION_ORDER.filter((value) => scored.some((one) => one.expected === value));
-  const actual = ATTRIBUTION_ORDER.filter((value) => scored.some((one) => one.attribution === value));
+  // Both follow the order contracts section 18 lists the values in.
+  const expected = ATTRIBUTIONS.filter((value) => scored.some((one) => one.expected === value));
+  const actual = ATTRIBUTIONS.filter((value) => scored.some((one) => one.attribution === value));
   return {
     expected,
     actual,

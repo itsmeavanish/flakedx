@@ -25,6 +25,17 @@ export const SIMULATION_NOTE =
 /** The file name of a Task's result file, inside its directory under the result directory. */
 export const RESULT_FILE = 'result.json';
 
+/** The Attribution values of contracts section 18, in the order it lists them; the confusion matrix's rows and columns follow it. */
+export const ATTRIBUTIONS: readonly Attribution[] = [
+  'not-flaky',
+  'systematic',
+  'environment-direct',
+  'environment-indirect',
+  'model',
+  'mixed',
+  'undetermined',
+];
+
 /** What one replicate cost, as its Diagnosis recorded it. */
 export interface BenchCost {
   readonly requests: number;

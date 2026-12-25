@@ -316,9 +316,10 @@ function count(n: number, noun: string): string {
 
 function notScoredLines(all: Tally): string[] {
   // Always "0 of n", never a bare count: a zero is a proportion over n too.
-  if (all.notScored === 0) return [`Not scored: 0 of ${count(all.replicates, 'replicate')}`];
+  const noun = all.replicates === 1 ? 'replicate' : 'replicates';
+  if (all.notScored === 0) return [`Not scored: 0 of ${all.replicates} ${noun}`];
   return [
-    `Not scored: ${share(proportion(all.notScored, all.replicates), 'replicates')}`,
+    `Not scored: ${share(proportion(all.notScored, all.replicates), noun)}`,
     ...all.stopped.map((one) => `${one.reason}: ${one.count}`),
   ];
 }

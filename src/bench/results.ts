@@ -12,6 +12,7 @@ import { readJsonFile, writeJsonAtomic, type DiagnoseConfig } from '../diagnose/
 import type { Attribution, TaskDecidingStep } from '../task/index.ts';
 import { scoreTotals } from './score.ts';
 import {
+  ATTRIBUTIONS,
   BENCH_SCHEMA_VERSION,
   RESULT_FILE,
   SIMULATION_LABEL,
@@ -103,9 +104,6 @@ const CONFIG_FIELDS = [
   'scriptedReplays', 'probeFailingReps', 'probeOtherReps', 'probeOtherKeys',
 ] as const;
 
-const ATTRIBUTIONS: readonly string[] = [
-  'not-flaky', 'systematic', 'environment-direct', 'environment-indirect', 'model', 'mixed', 'undetermined',
-];
 const STAGES: readonly string[] = ['0', '1a', '1b', '2'];
 const TASK_ID = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const HASH = /^[0-9a-f]{64}$/;
