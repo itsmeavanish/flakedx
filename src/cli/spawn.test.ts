@@ -15,6 +15,7 @@ type T = import('node:test').TestContext;
 const BIN = path.resolve(import.meta.dirname, '../../bin/flakedx.ts');
 const SEEDED_TASK = path.resolve(import.meta.dirname, '../../tasks/flaky-verifier-a');
 const INTERMITTENT_TASK = path.resolve(import.meta.dirname, '../../tasks/intermittent-tool-a');
+const CONTROL_TASK = path.resolve(import.meta.dirname, '../../tasks/model-stochastic-a');
 
 interface Spawned {
   code: number | null;
@@ -498,4 +499,103 @@ test('the default ask on intermittent-tool-a: a full Diagnosis with the command\
   assert.match(markdown, /## Verdicts\n\nAttribution: Environment \(direct\) — \d of \d failing Runs?\./);
   assert.match(markdown, /## Deciding steps\n\n- Run s-[0-9a-f]{12} — replay: Step 1 — build_report \(call 1\)\./);
   assert.match(markdown, /The failing Runs agree on the Deciding step: build_report \(call 1\)\./);
+});
+
+test('the default ask on model-stochastic-a: the control through the CLI, with the default Detection limit and no provider key in reach', async (t) => {
+  // The CLI runs on the system's own rng. The Model is wrong on three draw
+  // seeds in ten, so k = 8 draws at least one failing Run about 17 times in
+  // 18; a draw without one is honestly not-flaky and stops at Stage 0. No
+  // provider is named, so the Task's own Policy Model answers, and no key the
+  // parent holds is passed where a live path could find one.
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (/API_KEY|SECRET|TOKEN/.test(name)) delete env[name];
+  }
+  const outDir = makeOutDir(t);
+  const run = await runCli(['diagnose', CONTROL_TASK, '--k', '8', '--out', outDir], env);
+
+  assert.equal(run.code, 0, `stderr: ${run.stderr}`);
+  const dir = path.join(outDir, fs.readdirSync(outDir)[0] as string);
+  const diagnosis = JSON.parse(fs.readFileSync(path.join(dir, 'diagnosis.json'), 'utf8')) as {
+    completeness: { complete: boolean; reachedStage: string; reason: string | null };
+    stage0: { passes: number; fails: number };
+    reverify: { flakyVerifier: boolean; unstableRuns: string[] };
+    probe: { keys: number };
+    attribution: {
+      value: string;
+      counts: Record<string, number>;
+      perRun: { sampleId: string; verdict: string; trials: Record<string, number>; detectionLimit: { trials: number; at50: number; at95: number }; caveats: string[] }[];
+    };
+    decidingSteps: { kind: string; actions: unknown[] }[];
+    cost: { requests: number };
+  };
+  // The recorded ask is the default one, on the Task's own Policy Model.
+  const request = JSON.parse(fs.readFileSync(path.join(dir, 'request.json'), 'utf8')) as { config: Record<string, unknown> };
+  assert.deepEqual(request.config, {
+    k: 8,
+    maxStage: '2',
+    provider: null,
+    model: null,
+    maxRequests: null,
+    scriptedReplays: 12,
+    probeFailingReps: 20,
+    probeOtherReps: 5,
+    probeOtherKeys: 30,
+  });
+  assert.match(run.stdout, /collecting 8 valid Runs of model-stochastic-a \(policy Model\)/);
+  assert.equal(diagnosis.stage0.passes + diagnosis.stage0.fails, 8);
+  const fails = diagnosis.stage0.fails;
+  if (fails === 0) {
+    assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '0', reason: null });
+    assert.equal(diagnosis.attribution.value, 'not-flaky');
+    return;
+  }
+
+  assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '2', reason: null });
+  // Never Environment, whatever the draw: every failing Run is Model, and
+  // the Attribution is Model unless every Run failed.
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.equal(diagnosis.probe.keys, 0);
+  assert.equal(diagnosis.attribution.perRun.length, fails);
+  for (const one of diagnosis.attribution.perRun) {
+    assert.equal(one.verdict, 'model', `Run ${one.sampleId}`);
+    // At the default twelve replays, the limit is the contract's for 12 trials.
+    assert.deepEqual(one.trials, { replays: 12, liveProbes: 0, recordedAnswers: 0 });
+    assert.deepEqual(
+      [one.detectionLimit.trials, one.detectionLimit.at50.toFixed(4), one.detectionLimit.at95.toFixed(4)],
+      [12, '0.0561', '0.2209'],
+    );
+    assert.deepEqual(one.caveats, []);
+  }
+  assert.equal(diagnosis.attribution.value, fails === 8 ? 'systematic' : 'model');
+  assert.deepEqual(diagnosis.attribution.counts, { 'environment-direct': 0, 'environment-indirect': 0, model: fails });
+  assert.deepEqual(
+    diagnosis.decidingSteps.map((entry) => [entry.kind, entry.actions]),
+    diagnosis.attribution.perRun.map(() => ['none', []]),
+  );
+  // Eight Runs of three Model calls: nothing after Stage 0 cost a request.
+  assert.equal(diagnosis.cost.requests, 24);
+
+  const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.match(markdown, /A Model verdict names what varies; it does not assign blame\./);
+  for (const one of diagnosis.attribution.perRun) {
+    assert.ok(markdown.includes(`- Run ${one.sampleId} — model\n`));
+  }
+  assert.match(
+    markdown,
+    / {2}- Detection limit over 12 trials \(12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path\): a misbehaviour rate of 0\.0561 would still be missed half the time, 0\.2209 in 19 of 20 diagnoses\./,
+  );
+  assert.match(
+    markdown,
+    /No opaque tool was asked in any Run or replay, so there was no question to put to the Environment again\. Nothing was probed\./,
+  );
+  assert.match(markdown, /## Caveats\n\n- Timing is untested: the replays ran back to back, without the Model's original pauses/);
+  assert.match(run.stdout, /stage 1a: the Verifier is stable; 0 of 8 Runs unstable/);
+  assert.match(run.stdout, /stage 2: 0 Request key\(s\) classified; 0 material on failing paths, 0 unprobed/);
+  assert.match(
+    run.stdout,
+    new RegExp(
+      `attribution: ${fails === 8 ? 'systematic' : 'model'} \\(0 environment-direct, 0 environment-indirect, ${fails} model of ${fails} failing Run\\(s\\)\\)`,
+    ),
+  );
 });
