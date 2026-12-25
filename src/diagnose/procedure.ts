@@ -393,7 +393,13 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       decidingSteps: [steeredStep(run, earliest)],
     };
   }
-  basis.push('no material key on the path steered the Model');
+  // The row of the verdict table that decided, in words: keys on the path,
+  // none of them shown to steer, or no key to examine at all.
+  basis.push(
+    keys.length === 0
+      ? 'no Request key on the path: no opaque tool was asked, so no answer could steer the Model'
+      : 'no material key on the path steered the Model',
+  );
   return {
     run,
     verdict: 'model',

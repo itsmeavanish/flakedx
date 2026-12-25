@@ -286,10 +286,18 @@ function stage2(diagnosis: Diagnosis): string[] {
     return lines;
   }
   const probe = diagnosis.probe;
+  // With no Request key the stage had nothing to ask: it restored nothing and
+  // executed nothing, so the section says that instead of describing an
+  // experiment that did not happen, and prints no limit over live repetitions
+  // that never ran.
+  const nothingToAsk = probe.keys === 0;
   lines.push(
-    'Every recorded question to an opaque tool was asked of the Environment again — the pre-state ' +
-      'restored, the tool executed live, a fresh restore and a fresh draw seed each time — and the ' +
-      'answers were pooled with every answer the Tapes already held.',
+    nothingToAsk
+      ? 'No opaque tool was asked in any Run or replay, so there was no question to put to the ' +
+          'Environment again. Nothing was probed.'
+      : 'Every recorded question to an opaque tool was asked of the Environment again — the pre-state ' +
+          'restored, the tool executed live, a fresh restore and a fresh draw seed each time — and the ' +
+          'answers were pooled with every answer the Tapes already held.',
     '',
   );
   const byClass = probe.byClass;
@@ -316,12 +324,14 @@ function stage2(diagnosis: Diagnosis): string[] {
   } else {
     lines.push('No material key sat on a failing path.', '');
   }
-  const limit = probe.detectionLimit;
-  lines.push(
-    `Detection limit over ${limit.trials} live repetitions per failing-path key: a misbehaviour rate of ` +
-      `${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`,
-    '',
-  );
+  if (!nothingToAsk) {
+    const limit = probe.detectionLimit;
+    lines.push(
+      `Detection limit over ${limit.trials} live repetitions per failing-path key: a misbehaviour rate of ` +
+        `${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`,
+      '',
+    );
+  }
   if (byClass.unprobed > 0) {
     lines.push(
       `${byClass.unprobed} key(s) were not probed; an unprobed key is never reported as stable.`,

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRng, createVirtualTime } from '../core/index.ts';
-import type { TaskManifest } from '../task/index.ts';
-import { loadPolicyModel } from './index.ts';
+import { loadTask, type LoadedTask, type TaskManifest } from '../task/index.ts';
+import { loadPolicyModel, nextMessages, startMessages } from './index.ts';
 import type { PolicyContext } from './index.ts';
 
 type T = import('node:test').TestContext;
@@ -149,4 +149,102 @@ test('a factory that does not return a ModelPort is refused, naming the file and
       name,
     );
   }
+});
+
+// ---- the committed control Task's Policy Model --------------------------------
+
+/** The committed control Task (spec section K), loaded as a Diagnosis loads it. */
+async function controlTask(): Promise<LoadedTask> {
+  const time = createVirtualTime();
+  return loadTask(fileURLToPath(new URL('../../tasks/model-stochastic-a', import.meta.url)), {
+    clock: time.clock,
+    rng: createRng(1),
+    sleeper: time.sleeper,
+  });
+}
+
+/**
+ * Drives the control Task's policy through the conversation its Task creates:
+ * the Model asks for its reads, the workspace answers each with the file it
+ * named (the template's real content, unless `files` overrides it), and the
+ * Model writes the total. Returns what it wrote and the Actions it asked for
+ * at each call.
+ */
+async function conversation(
+  task: LoadedTask,
+  drawSeed: number,
+  files: Readonly<Record<string, string>> = {},
+): Promise<{ readonly total: string | undefined; readonly asks: readonly (readonly string[])[] }> {
+  // The ctx a Sample gives its policy: the Sample's own stream, forked under
+  // the runner's label, so a draw seed means here what it means in a Run.
+  const model = await loadPolicyModel(task.dir, task.manifest, {
+    rng: createRng(drawSeed).fork('flakedx-policy'),
+    clock: createVirtualTime().clock,
+    drawSeed,
+  });
+  let messages = startMessages(task.manifest.instruction);
+  const opening = await model.complete({ messages, tools: [] });
+  const workspace = path.join(task.dir, ...task.manifest.workspace.split('/'));
+  const reads = opening.decision.actions.map((action) => {
+    const name = String(action.args['path']);
+    return {
+      toolCallId: action.id,
+      name: action.name,
+      content: files[name] ?? fs.readFileSync(path.join(workspace, name), 'utf8'),
+      isError: false,
+    };
+  });
+  messages = nextMessages(messages, opening, reads);
+  const second = await model.complete({ messages, tools: [] });
+  messages = nextMessages(
+    messages,
+    second,
+    second.decision.actions.map((action) => ({ toolCallId: action.id, name: action.name, content: 'wrote 3 bytes', isError: false })),
+  );
+  const closing = await model.complete({ messages, tools: [] });
+  const write = second.decision.actions.find((action) => action.name === 'write_file');
+  const names = (response: typeof opening): string[] => response.decision.actions.map((action) => action.name);
+  return {
+    total: write === undefined ? undefined : String(write.args['content']),
+    asks: [names(opening), names(second), names(closing)],
+  };
+}
+
+test('the control Task’s Policy Model is right about 70% of the time by its draw seed, from the facts the workspace gave', async () => {
+  const task = await controlTask();
+
+  // Three Model calls: both facts read first, then the total written, then a
+  // final answer with no Action.
+  const right = await conversation(task, 1);
+  assert.deepEqual(right.asks, [
+    ['read_file', 'read_file'],
+    ['write_file'],
+    [],
+  ]);
+  // Pinned draw seeds: 1 is a right draw and 2 a wrong one. The wrong answer is
+  // a plausible total built from the workspace's own numbers (the order's 3
+  // items at the first rate listed, 40), not noise.
+  assert.equal(right.total, '210');
+  assert.equal((await conversation(task, 2)).total, '120');
+  // By its draw seed: the same seed, asked again, gives the same answer.
+  assert.equal((await conversation(task, 1)).total, '210');
+  assert.equal((await conversation(task, 2)).total, '120');
+
+  // The answer is worked out from what the tools answered, not remembered:
+  // other rates and another order give other totals, right and wrong alike.
+  const other = {
+    'rates.txt': 'standard: 40\ntracked: 55\nexpress: 90\n',
+    'order.txt': 'method: express\nitems: 5\n',
+  };
+  assert.equal((await conversation(task, 1, other)).total, '450');
+  assert.equal((await conversation(task, 2, other)).total, '200');
+
+  // About seven draw seeds in ten are right ones. Over 300 consecutive seeds a
+  // true rate of 70% lands inside 60% to 80% far more often than 19 times in 20,
+  // so the band is generous on purpose: it says "about", and cannot flake.
+  let rights = 0;
+  for (let drawSeed = 1; drawSeed <= 300; drawSeed += 1) {
+    if ((await conversation(task, drawSeed)).total === '210') rights += 1;
+  }
+  assert.ok(rights >= 180 && rights <= 240, `right on ${rights} of 300 draw seeds`);
 });
