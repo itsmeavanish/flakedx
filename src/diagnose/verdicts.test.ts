@@ -44,6 +44,11 @@ function makeOutDir(t: T): string {
   return dir;
 }
 
+/** Reads one JSON file of a Diagnosis or a Task. */
+function readJsonFile(file: string): unknown {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
 /**
  * Makes "needs no network" a checked claim rather than a hope. While the test
  * runs, any attempt to open a socket fails on the spot and is remembered:
@@ -56,8 +61,9 @@ function forbidSockets(t: T): void {
   const attempts: string[] = [];
   prototype.connect = function (this: unknown, ...args: unknown[]): never {
     const described = args.map((arg) => (typeof arg === 'object' && arg !== null ? '{…}' : String(arg)));
-    attempts.push(`connect(${described.join(', ')})`);
-    throw new Error(`a test that needs no network tried to open a socket: ${attempts[attempts.length - 1]}`);
+    const attempt = `connect(${described.join(', ')})`;
+    attempts.push(attempt);
+    throw new Error(`a test that needs no network tried to open a socket: ${attempt}`);
   };
   t.after(() => {
     prototype.connect = original;
@@ -65,18 +71,15 @@ function forbidSockets(t: T): void {
   });
 }
 
-/** What the manifest's `expected` declares the correct Diagnosis to be. */
+/** What the manifest's `expected` declares the correct Diagnosis to be. `via` names an Environment route only, so a Model expectation omits it. */
 interface Expected {
   readonly attribution: string;
   readonly decidingStep: { readonly tool: string; readonly occurrence: number } | null;
-  readonly via: string | null;
+  readonly via?: string;
 }
 
 function expectedOf(taskDir: string): Expected {
-  const manifest = JSON.parse(fs.readFileSync(path.join(taskDir, 'flakedx.task.json'), 'utf8')) as {
-    expected: Expected;
-  };
-  return manifest.expected;
+  return (readJsonFile(path.join(taskDir, 'flakedx.task.json')) as { expected: Expected }).expected;
 }
 
 /**
@@ -148,10 +151,11 @@ function assertSection18Shape(diagnosisDir: string): void {
   );
   assert.deepEqual(keysOf(diagnosis['reverify'], 'reverify'), ['flakyVerifier', 'unstableRuns']);
 
+  const verdicts = ['environment-direct', 'environment-indirect', 'model'];
   for (const run of diagnosis['runs'] as Record<string, unknown>[]) {
     assert.deepEqual(keysOf(run, 'a Run'), ['outcome', 'sampleId', 'steps', 'verdict']);
     assert.ok(run['outcome'] === 'pass' || run['outcome'] === 'fail');
-    assert.ok(run['verdict'] === null || ['environment-direct', 'environment-indirect', 'model'].includes(String(run['verdict'])));
+    assert.ok(run['verdict'] === null || verdicts.includes(String(run['verdict'])), 'a Run carries a verdict of the section\'s three, or none');
     for (const step of run['steps'] as Record<string, unknown>[]) {
       // Section 18 names step, actions, observations and isError. An Action
       // carries its name, args and occurrence as the section says, and the
@@ -178,6 +182,7 @@ function assertSection18Shape(diagnosisDir: string): void {
   ]);
   for (const one of attribution?.['perRun'] as Record<string, unknown>[]) {
     for (const field of ['sampleId', 'verdict', 'basis']) assert.ok(field in one, `a verdict has "${field}"`);
+    assert.ok(one['verdict'] === null || verdicts.includes(String(one['verdict'])), 'a failing Run is decided by one of the section\'s three verdicts, or not yet');
     assert.ok(Array.isArray(one['basis']));
   }
   for (const entry of diagnosis['decidingSteps'] as Record<string, unknown>[]) {
@@ -221,8 +226,14 @@ function assertReportPresents(diagnosis: Diagnosis, markdown: string): void {
     const block = `- Run ${one.sampleId} — ${one.verdict ?? 'no verdict'}\n${one.basis.map((basis) => `  - basis: ${basis}\n`).join('')}`;
     assert.ok(markdown.includes(block), `Run ${one.sampleId}'s verdict is presented beside its basis`);
   }
+  // Only the section itself counts: a line under Verdicts names the Run too.
+  const decidingAt = markdown.indexOf('\n## Deciding steps\n');
+  const decidingStepsSection = markdown.slice(decidingAt + 1, markdown.indexOf('\n## ', decidingAt + 1));
   for (const entry of diagnosis.decidingSteps) {
-    assert.ok(markdown.includes(`- Run ${entry.sampleId} — `), `Run ${entry.sampleId} is under Deciding steps`);
+    assert.ok(
+      decidingStepsSection.includes(`- Run ${entry.sampleId} — `),
+      `Run ${entry.sampleId} is under Deciding steps`,
+    );
   }
   for (const caveat of diagnosis.caveats) {
     assert.ok(markdown.includes(`\n- ${caveat}\n`), `the caveat "${caveat}" is presented`);
@@ -500,11 +511,6 @@ test('a Task flaky purely because of the Model: Model, with its Detection limit 
 
 // ---- the control: a Task flaky purely because of the Model -------------------
 
-/** Reads one of a Diagnosis's JSON files. */
-function readJsonFile(file: string): unknown {
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
-}
-
 /** The string value of `key` in an Action's JSON arguments, or undefined when the arguments hold no such string. */
 function stringArg(args: JsonValue, key: string): string | undefined {
   const value: JsonValue | undefined =
@@ -535,12 +541,14 @@ function assertLimit(
   assert.ok(Math.abs(limit.at95 - wanted.at95) < 1e-12, `${what}: at95 is ${limit.at95}`);
 }
 
-/** The limits of the method a Model verdict is read with (spec section J), then the Agent every report names. */
+/** The limits of the method a Model verdict is read with (spec section J), said once in a Diagnosis that has a Model verdict. */
 const METHOD_LIMITS = [
   "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
   'State outside the sandbox and the time of day are never tested.',
-  "Results describe FlakeDx's reference Agent (profile a1), not any other agent.",
 ];
+
+/** The caveat every report carries, whatever its verdicts (ADR-0002). */
+const AGENT_CAVEAT = "Results describe FlakeDx's reference Agent (profile a1), not any other agent.";
 
 test('model-stochastic-a, a fixed seed: Model and never Environment, with no Deciding step, its Detection limit and every caveat the spec requires', async (t) => {
   forbidSockets(t);
@@ -657,8 +665,9 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
     // left open for this Run.
     assert.deepEqual(one.caveats, []);
   }
-  // The limits of the method, said once beside the verdicts, and nothing else.
-  assert.deepEqual(diagnosis.caveats, [...METHOD_LIMITS]);
+  // The limits of the method, said once beside the verdicts; the Agent every
+  // report names; and nothing else.
+  assert.deepEqual(diagnosis.caveats, [...METHOD_LIMITS, AGENT_CAVEAT]);
   // The Diagnosis's Detection limit is the weakest Model verdict's.
   assertLimit(diagnosis.detectionLimit, 3, 'the Diagnosis');
 
@@ -713,7 +722,7 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
   }
   assert.match(markdown, /The failing Runs agree: none has a Deciding step\./);
   assert.ok(
-    markdown.includes(`## Caveats\n\n${METHOD_LIMITS.map((caveat) => `- ${caveat}`).join('\n')}\n`),
+    markdown.includes(`## Caveats\n\n${[...METHOD_LIMITS, AGENT_CAVEAT].map((caveat) => `- ${caveat}`).join('\n')}\n`),
     'every caveat, each with its reason',
   );
 });
@@ -755,7 +764,7 @@ test('model-stochastic-a on the other draws a fixed seed can give: every Run fai
     ['none', []],
     ['none', []],
   ]);
-  assert.deepEqual(failed.caveats, [...METHOD_LIMITS]);
+  assert.deepEqual(failed.caveats, [...METHOD_LIMITS, AGENT_CAVEAT]);
   assertSection18Shape(allFail.diagnosisDir);
   const failedReport = fs.readFileSync(path.join(allFail.diagnosisDir, 'report.md'), 'utf8');
   assertReportPresents(failed, failedReport);
@@ -789,7 +798,7 @@ test('model-stochastic-a on the other draws a fixed seed can give: every Run fai
   assert.equal(passed.replays, null);
   assert.equal(passed.probe, null);
   assert.deepEqual(passed.decidingSteps, []);
-  assert.deepEqual(passed.caveats, [METHOD_LIMITS[2]]);
+  assert.deepEqual(passed.caveats, [AGENT_CAVEAT]);
   assertSection18Shape(allPass.diagnosisDir);
   const passedReport = fs.readFileSync(path.join(allPass.diagnosisDir, 'report.md'), 'utf8');
   assertReportPresents(passed, passedReport);
