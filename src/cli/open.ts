@@ -32,13 +32,13 @@ export function openerFor(platform: NodeJS.Platform, file: string): Opener {
   return { command: 'xdg-open', args: [file], verbatim: false };
 }
 
-/** Opens a file with whatever the platform opens it with by default. Never throws, and answers only whether the opener launched. */
-export function openWithDefaultApp(file: string, platform: NodeJS.Platform = process.platform): Promise<LaunchResult> {
-  return launch(openerFor(platform, file));
-}
-
 /** Whether a program was started, and if not, why not. */
 export type LaunchResult = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+
+/** Opens a file with whatever this platform opens it with by default. Never throws, and answers only whether the opener launched. */
+export function openWithDefaultApp(file: string): Promise<LaunchResult> {
+  return launch(openerFor(process.platform, file));
+}
 
 /**
  * Starts a program and reports whether it launched. It never throws, and it
