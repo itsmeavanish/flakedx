@@ -4,12 +4,12 @@
 
 **Blocked by:** 13 — The control task, end to end
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The report is one file with no external assets and no `<script>` element; Steps are collapsible without scripting
-- [ ] Text from a Model or a tool is escaped for its context: a `</details>` tag, a quote inside an attribute, and an angle-bracket payload all render as text
-- [ ] Every rate carries its interval; every verdict shows its basis; the Detection limit and caveats are on the page
-- [ ] A Deciding step shows the failing Run's Observation beside the passing one
-- [ ] The per-Step message shown is that Step's own Model message and Observation, not the whole history, so the page stays small
-- [ ] `flakedx show <diagnosis-dir>` prints the artifact paths and opens the report unless told not to
-- [ ] The page is opened once by hand in a browser and the result is recorded in the devlog
+- [x] The report is one file with no external assets and no `<script>` element; Steps are collapsible without scripting
+- [x] Text from a Model or a tool is escaped for its context: a `</details>` tag, a quote inside an attribute, and an angle-bracket payload all render as text
+- [x] Every rate carries its interval; every verdict shows its basis; the Detection limit and caveats are on the page
+- [x] A Deciding step shows the failing Run's Observation beside the passing one
+- [x] The per-Step message shown is that Step's own Model message and Observation, not the whole history, so the page stays small
+- [x] `flakedx show <diagnosis-dir>` prints the artifact paths and opens the report unless told not to
+- [x] The page is opened once by hand in a browser and the result is recorded in the devlog

@@ -464,3 +464,32 @@ Intermittent tool, instance A`.
 
 Not checked from here, because it cannot be seen in a screenshot: the hover
 title on a folded Step, focus rings for keyboard use, and how the page prints.
+
+### Looked at again
+
+A second pair of eyes, after the implementing agent was cut off mid-review:
+`runs/d-5064e7501342/report.html`, the control Task `model-stochastic-a`
+under its Policy Model (k = 6), rendered by headless Edge
+(`--headless=new --screenshot`) and read as the image.
+
+What was seen, top to bottom: the byline (Task, hash, what was asked, that it
+is complete); a contents box of nine links; the headline — "Flaky: 1 of 6
+Runs failed. Attribution: Model" — with the pass rate beside its bar and its
+interval, and the one-sided bounds under it; the Experiments table, each stage
+with its counts, its rate and interval on a bar, and what it shows; Verdicts;
+Deciding steps; the start of the Runs.
+
+The Verdicts table is where the page earns its keep. The failing Run's
+Model verdict carries its basis, its Detection limit, and then, in words:
+"Where it differed: at Step 2 this Run took a different Action from every
+passing Run that reached it (5 passing Runs)." Beside it, in two boxes, this
+Run wrote `total.txt` with `126` and the passing Runs wrote it with `210`.
+The report says in a sentence that it is a difference and not a demonstrated
+cause. Nothing had to be opened but the one file.
+
+One cosmetic thing, not changed: in a narrow window the Run column of that
+table breaks the sample id across two lines.
+
+Still not checked from here: the hover title on a folded Step, focus rings,
+and how the page prints. And still no human has looked at it: both looks were
+an agent reading a screenshot.
