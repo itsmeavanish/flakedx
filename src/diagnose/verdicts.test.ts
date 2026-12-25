@@ -57,6 +57,160 @@ function expectedOf(taskDir: string): Expected {
   return manifest.expected;
 }
 
+/**
+ * The Diagnosis says what the manifest declares it should (scoring's rule):
+ * the expected Attribution, and the expected Deciding step for every failing
+ * Run, identified by tool name and occurrence. `null` means no Deciding step.
+ */
+function assertMatchesManifest(diagnosis: Diagnosis, taskDir: string): void {
+  const expected = expectedOf(taskDir);
+  assert.equal(diagnosis.attribution?.value, expected.attribution, 'the Attribution is the expected one');
+  const failing = diagnosis.runs.filter((run) => run.outcome === 'fail').map((run) => run.sampleId);
+  assert.ok(failing.length > 0, 'the Task is flaky on this draw, so there is a failing Run to attribute');
+  const summary = decidingStepsSummary(diagnosis.decidingSteps, failing);
+  assert.equal(summary.agree, true, 'the failing Runs agree on their Deciding step');
+  assert.deepEqual(
+    summary.perRun.map((one) => one.actions),
+    failing.map(() => (expected.decidingStep === null ? [] : [expected.decidingStep])),
+    'every failing Run names the expected Deciding step, and none other',
+  );
+}
+
+/** The keys of an object read from JSON, sorted; fails when `value` is not a plain object. */
+function keysOf(value: unknown, what: string): string[] {
+  assert.ok(typeof value === 'object' && value !== null && !Array.isArray(value), `${what} is an object`);
+  return Object.keys(value as Record<string, unknown>).sort();
+}
+
+const SECTION_18_FIELDS = [
+  'schemaVersion',
+  'diagnosisId',
+  'task',
+  'request',
+  'completeness',
+  'stage0',
+  'reverify',
+  'runs',
+  'attribution',
+  'decidingSteps',
+  'caveats',
+  'detectionLimit',
+  'cost',
+  'tapes',
+];
+
+/** The fields tickets 10 and 11 added to section 18's shape and recorded: stage 1b's and stage 2's findings. */
+const SECTION_18_ADDITIONS = ['replays', 'probe'];
+
+/**
+ * The Diagnosis on disk has the shape of contracts section 18: every field it
+ * names is there and nothing unnamed sits at the top level, and each leaf has
+ * the keys and the vocabulary the section gives it.
+ */
+function assertSection18Shape(diagnosisDir: string): void {
+  const diagnosis = readJsonFile(path.join(diagnosisDir, 'diagnosis.json')) as Record<string, unknown>;
+  assert.deepEqual(
+    keysOf(diagnosis, 'the Diagnosis'),
+    [...SECTION_18_FIELDS, ...SECTION_18_ADDITIONS].sort(),
+  );
+  assert.equal(diagnosis['schemaVersion'], 1);
+  assert.match(String(diagnosis['diagnosisId']), /^d-[0-9a-f]{12}$/);
+
+  assert.deepEqual(keysOf(diagnosis['task'], 'task'), ['hash', 'id', 'title']);
+  assert.deepEqual(keysOf(diagnosis['request'], 'request'), ['config']);
+  assert.deepEqual(keysOf(diagnosis['completeness'], 'completeness'), ['complete', 'reachedStage', 'reason']);
+  assert.ok(['0', '1a', '1b', '2'].includes(String((diagnosis['completeness'] as Record<string, unknown>)['reachedStage'])));
+  assert.deepEqual(
+    keysOf(diagnosis['stage0'], 'stage0'),
+    ['k', 'passes', 'fails', 'voids', 'rate', 'failureBound'].sort(),
+  );
+  assert.deepEqual(keysOf(diagnosis['reverify'], 'reverify'), ['flakyVerifier', 'unstableRuns']);
+
+  for (const run of diagnosis['runs'] as Record<string, unknown>[]) {
+    assert.deepEqual(keysOf(run, 'a Run'), ['outcome', 'sampleId', 'steps', 'verdict']);
+    assert.ok(run['outcome'] === 'pass' || run['outcome'] === 'fail');
+    assert.ok(run['verdict'] === null || ['environment-direct', 'environment-indirect', 'model'].includes(String(run['verdict'])));
+    for (const step of run['steps'] as Record<string, unknown>[]) {
+      // Section 18 names step, actions, observations and isError. An Action
+      // carries its name, args and occurrence as the section says, and the
+      // answer it got beside them (ticket 12: the procedure compares answers).
+      for (const field of ['step', 'actions', 'observations', 'isError']) assert.ok(field in step, `a Step has "${field}"`);
+      for (const action of step['actions'] as Record<string, unknown>[]) {
+        for (const field of ['name', 'args', 'occurrence']) assert.ok(field in action, `an Action has "${field}"`);
+      }
+      assert.ok(Array.isArray(step['observations']));
+    }
+  }
+
+  const attribution = diagnosis['attribution'] as Record<string, unknown> | null;
+  assert.deepEqual(keysOf(attribution, 'attribution'), ['counts', 'perRun', 'value']);
+  assert.ok(
+    ['not-flaky', 'systematic', 'environment-direct', 'environment-indirect', 'model', 'mixed', 'undetermined'].includes(
+      String(attribution?.['value']),
+    ),
+  );
+  assert.deepEqual(keysOf(attribution?.['counts'], 'attribution.counts'), [
+    'environment-direct',
+    'environment-indirect',
+    'model',
+  ]);
+  for (const one of attribution?.['perRun'] as Record<string, unknown>[]) {
+    for (const field of ['sampleId', 'verdict', 'basis']) assert.ok(field in one, `a verdict has "${field}"`);
+    assert.ok(Array.isArray(one['basis']));
+  }
+  for (const entry of diagnosis['decidingSteps'] as Record<string, unknown>[]) {
+    for (const field of ['sampleId', 'kind', 'actions', 'evidence']) assert.ok(field in entry, `a Deciding step has "${field}"`);
+    assert.ok(['verifier', 'replay', 'steered', 'none', 'separating-set'].includes(String(entry['kind'])));
+    for (const action of entry['actions'] as Record<string, unknown>[]) {
+      assert.deepEqual(keysOf(action, 'a Deciding step Action'), ['occurrence', 'tool']);
+    }
+  }
+
+  assert.ok(Array.isArray(diagnosis['caveats']));
+  assert.deepEqual(keysOf(diagnosis['detectionLimit'], 'detectionLimit'), ['at50', 'at95', 'trials']);
+  assert.deepEqual(keysOf(diagnosis['cost'], 'cost'), ['durationMs', 'requests', 'tokens']);
+  assert.ok(Array.isArray(diagnosis['tapes']));
+}
+
+/** The order the report's sections come in (contracts section 21). */
+const REPORT_SECTIONS = ['## Stage 0 — Runs', '## Verdicts', '## Deciding steps', '## Cost', '## Caveats'];
+
+/**
+ * The report presents what contracts section 21 asks of it, generated from the
+ * Diagnosis as written: every verdict beside its basis, each failing Run under
+ * Deciding steps, every caveat, and the cost. A Diagnosis without a failing
+ * Run has no verdict and no Deciding step to present, and presents neither.
+ */
+function assertReportPresents(diagnosis: Diagnosis, markdown: string): void {
+  const failing = diagnosis.runs.some((run) => run.outcome === 'fail');
+  const sections = failing ? REPORT_SECTIONS : ['## Stage 0 — Runs', '## Cost', '## Caveats'];
+  let after = -1;
+  for (const section of sections) {
+    const at = markdown.indexOf(`\n${section}\n`);
+    assert.ok(at > after, `"${section}" is in the report, in order`);
+    after = at;
+  }
+  if (!failing) {
+    assert.equal(markdown.includes('\n## Verdicts\n'), false, 'no failing Run: no verdict to present');
+    assert.equal(markdown.includes('\n## Deciding steps\n'), false, 'no failing Run: no Deciding step to present');
+  }
+  assert.ok(diagnosis.attribution !== null);
+  for (const one of diagnosis.attribution.perRun) {
+    const block = `- Run ${one.sampleId} — ${one.verdict ?? 'no verdict'}\n${one.basis.map((basis) => `  - basis: ${basis}\n`).join('')}`;
+    assert.ok(markdown.includes(block), `Run ${one.sampleId}'s verdict is presented beside its basis`);
+  }
+  for (const entry of diagnosis.decidingSteps) {
+    assert.ok(markdown.includes(`- Run ${entry.sampleId} — `), `Run ${entry.sampleId} is under Deciding steps`);
+  }
+  for (const caveat of diagnosis.caveats) {
+    assert.ok(markdown.includes(`\n- ${caveat}\n`), `the caveat "${caveat}" is presented`);
+  }
+  assert.ok(
+    markdown.includes(`- requests: ${diagnosis.cost.requests}\n- tokens: ${diagnosis.cost.tokens}\n`),
+    'the cost is presented',
+  );
+}
+
 test('flaky-verifier-a at the default ask: Environment (direct) by the Verifier, with no Deciding step', async (t) => {
   const taskDir = seededTaskDir('flaky-verifier-a');
   const outDir = makeOutDir(t);
@@ -72,10 +226,6 @@ test('flaky-verifier-a at the default ask: Environment (direct) by the Verifier,
   assert.equal(outcome.exitCode, 0);
   const diagnosis = outcome.diagnosis;
   assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '2', reason: null });
-  const expected = expectedOf(taskDir);
-  assert.equal(expected.attribution, 'environment-direct');
-  assert.equal(expected.decidingStep, null);
-  assert.equal(diagnosis.attribution?.value, expected.attribution);
   // The pinned draw: 3 of 4 passed; the failing Run's verdict did not reproduce.
   assert.equal(diagnosis.stage0.fails, 1);
   const verdict = diagnosis.attribution?.perRun[0];
@@ -100,9 +250,11 @@ test('flaky-verifier-a at the default ask: Environment (direct) by the Verifier,
     diagnosis.decidingSteps[1]?.evidence.kind === 'none' ? diagnosis.decidingSteps[1].evidence.note : '',
     /^\d of 3 replays passed, but no Step of the Run differs in every passing replay\.$/,
   );
-  const summary = decidingStepsSummary(diagnosis.decidingSteps, [verdict?.sampleId ?? '']);
-  assert.deepEqual(summary.perRun[0]?.actions, []);
-  assert.equal(summary.agree, true);
+  // The manifest expects Environment (direct) and no Deciding step; the
+  // Diagnosis on disk and the report have the shapes the contracts give them.
+  assertMatchesManifest(diagnosis, taskDir);
+  assertSection18Shape(outcome.diagnosisDir);
+  assertReportPresents(diagnosis, fs.readFileSync(path.join(outcome.diagnosisDir, 'report.md'), 'utf8'));
 });
 
 test('intermittent-tool-a at the default ask: Environment (direct) by the replay, with the command\u2019s call as the Deciding step', async (t) => {
@@ -120,9 +272,7 @@ test('intermittent-tool-a at the default ask: Environment (direct) by the replay
   assert.equal(outcome.exitCode, 0);
   const diagnosis = outcome.diagnosis;
   assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '2', reason: null });
-  const expected = expectedOf(taskDir);
-  assert.deepEqual(expected.decidingStep, { tool: 'build_report', occurrence: 1 });
-  assert.equal(diagnosis.attribution?.value, 'environment-direct');
+  // The pinned draw: 4 of 6 passed, 2 failed.
   assert.equal(diagnosis.stage0.fails, 2);
   const failing = diagnosis.runs.filter((run) => run.outcome === 'fail');
   assert.deepEqual(
@@ -146,13 +296,11 @@ test('intermittent-tool-a at the default ask: Environment (direct) by the replay
     assert.equal(entries[0]?.evidence.kind === 'replay' && entries[0].evidence.steps[0]?.step, 1);
   }
   // Scoring needs nothing beyond the Diagnosis: the manifest's expected
-  // Deciding step is the first Actions any entry names, and the Runs agree.
-  const summary = decidingStepsSummary(
-    diagnosis.decidingSteps,
-    failing.map((run) => run.sampleId),
-  );
-  assert.equal(summary.agree, true);
-  assert.deepEqual(summary.perRun[0]?.actions, [expected.decidingStep]);
+  // Attribution and Deciding step are what it says; the Diagnosis on disk and
+  // the report have the shapes the contracts give them.
+  assertMatchesManifest(diagnosis, taskDir);
+  assertSection18Shape(outcome.diagnosisDir);
+  assertReportPresents(diagnosis, fs.readFileSync(path.join(outcome.diagnosisDir, 'report.md'), 'utf8'));
 });
 
 test('the shorter asks apply the procedure to whatever ran, and say what did not', async (t) => {
@@ -455,9 +603,7 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
   assert.deepEqual(readJsonFile(path.join(outcome.diagnosisDir, 'experiments', 'probe.json')), []);
 
   // Never Environment: both failing Runs are Model, and no Run carries another
-  // verdict than that, or none. That is what the manifest declares.
-  const expected = expectedOf(taskDir);
-  assert.deepEqual([expected.attribution, expected.decidingStep], ['model', null]);
+  // verdict than that, or none.
   assert.equal(diagnosis.attribution?.value, 'model');
   assert.deepEqual(diagnosis.attribution?.counts, { 'environment-direct': 0, 'environment-indirect': 0, model: 2 });
   assert.deepEqual(
@@ -502,13 +648,10 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
       evidence: { kind: 'none', route: 'model', note: 'None found in this tier.' },
     })),
   );
-  const summary = decidingStepsSummary(
-    diagnosis.decidingSteps,
-    failing.map((run) => run.sampleId),
-  );
-  assert.deepEqual(summary.perRun.map((one) => one.actions), [[], []]);
-  assert.equal(summary.agree, true);
-  assert.deepEqual(summary.perRun[0]?.actions, expected.decidingStep === null ? [] : [expected.decidingStep]);
+  // Which is what the manifest declares: Model, and no Deciding step. The
+  // Diagnosis on disk has the shape of contracts section 18.
+  assertMatchesManifest(diagnosis, taskDir);
+  assertSection18Shape(outcome.diagnosisDir);
 
   // The whole cost is Stage 0's: six Runs of three Model calls each, and not
   // one request more for the re-checks, the replays or the Probe.
@@ -517,6 +660,7 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
   // The report makes the verdict's honesty visible: the verdict, its basis and
   // its Detection limit together, and each caveat with its reason.
   const markdown = fs.readFileSync(path.join(outcome.diagnosisDir, 'report.md'), 'utf8');
+  assertReportPresents(diagnosis, markdown);
   assert.match(
     markdown,
     /Flaky: 2 of 6 Runs failed\. Attribution: Model — 2 of 2 failing Runs; nothing in the Environment was shown to differ between passing and failing\./,
@@ -586,7 +730,9 @@ test('model-stochastic-a on the other draws a fixed seed can give: every Run fai
     ['none', []],
   ]);
   assert.deepEqual(failed.caveats, [...METHOD_LIMITS]);
+  assertSection18Shape(allFail.diagnosisDir);
   const failedReport = fs.readFileSync(path.join(allFail.diagnosisDir, 'report.md'), 'utf8');
+  assertReportPresents(failed, failedReport);
   assert.match(
     failedReport,
     /All 2 Runs failed\. Systematic: no failing Run has an Environment verdict, and the unseen pass rate is at most 0\.\d{4} \(95%, one-sided\)\./,
@@ -618,8 +764,8 @@ test('model-stochastic-a on the other draws a fixed seed can give: every Run fai
   assert.equal(passed.probe, null);
   assert.deepEqual(passed.decidingSteps, []);
   assert.deepEqual(passed.caveats, [METHOD_LIMITS[2]]);
-  assert.match(
-    fs.readFileSync(path.join(allPass.diagnosisDir, 'report.md'), 'utf8'),
-    /Not flaky: 0 of 6 Runs failed\. The unseen failure rate is at most 0\.\d{4} \(95%, one-sided\)\./,
-  );
+  assertSection18Shape(allPass.diagnosisDir);
+  const passedReport = fs.readFileSync(path.join(allPass.diagnosisDir, 'report.md'), 'utf8');
+  assertReportPresents(passed, passedReport);
+  assert.match(passedReport, /Not flaky: 0 of 6 Runs failed\. The unseen failure rate is at most 0\.\d{4} \(95%, one-sided\)\./);
 });
