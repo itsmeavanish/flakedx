@@ -146,10 +146,11 @@ test('a program that cannot be resolved is a configuration error naming it and t
   }
 });
 
-// The lookup runs against the real filesystem, so a POSIX-style extensionless
-// program can only be found on a POSIX filesystem: the test is POSIX-only.
-test('on POSIX the PATH is split on ":", no extension is appended and no shell route exists', { skip: process.platform === 'win32' }, (t) => {
-  const pathDir = makeDir(t, 'fdx-path-', { tool: '', 'x.cmd': '' });
+// The lookup runs against the real filesystem and the PATH search must be
+// exercised on both platforms, so the fixture directory is rooted beside the
+// working directory: its relative spelling holds no drive colon to split on.
+test('on POSIX the PATH is split on ":", no extension is appended and no shell route exists', (t) => {
+  const pathDir = makeDirBesideCwd(t, 'fdx-path-', { tool: '', 'x.cmd': '' });
   const sandbox = makeDir(t, 'fdx-plan-', {});
   // A relative spelling keeps the string free of ":", which POSIX would split on.
   const relativePathEnv = relativeToCwd(pathDir);
