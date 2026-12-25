@@ -125,3 +125,50 @@ that was a code fault. After `npm ci`, 469 tests passed.
 Lesson recorded for the next cutoff: an empty `node_modules` looks like a
 broken build. Check it before reading a single test failure.
 
+
+## 2026-12-25 — a tool name grew a channel marker
+
+Tuning the live control Task (a pricing task with traps, meant to sit at the
+edge of what gpt-oss-20b can do) stopped the Diagnosis on its second request.
+Groq answered 400:
+
+```
+{"error":{"message":"Tool call validation failed: tool call validation failed: attempted to call tool 'read_file<|channel|>commentary' which was not in request.tools","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"{\"name\": \"read_file<|channel|>commentary\", \"arguments\": {\"path\":\"cart.txt\"}}"}}
+```
+
+The Tape shows what led to it. The first request was fine: the Model called
+`read_file` on `rules.txt` and got the file. On the second request, with one
+tool call and its Observation in the history, the Model generated a tool name
+with a harmony channel marker inside it: `read_file<|channel|>commentary`. The
+provider refused the generation instead of returning it.
+
+FlakeDx filed it as an apparatus failure: "the provider refused a request this
+apparatus built". That was wrong, and wrong in the direction that hides
+things. The request was well formed and was processed; what failed validation
+was what the Model generated. An agent on this stack really does fail this
+way, so the honest filing is the one the error table already has for content
+that is not a usable decision: a Malformed decision, returned to the Model,
+the Step counting. Contracts section 12 said "HTTP 400 → apparatus, abort",
+and this response sat between that row and the malformed-decision row. The
+table had assumed a 400 means our request was bad. It does not always.
+
+Fix, test-first (ticket 24): the exact body is a fixture; a 400 with
+`code: tool_use_failed` and a readable `failed_generation` now parses to a
+decision with no Action and `malformed.reason` `provider-rejected`, carrying
+the provider's message and the generation it refused. The provider reports no
+usage for it. The body is kept as text on the Tape, so it is never resent as
+if it were an assistant message. The Model hears the reason as a user message
+and continues. Any other 400, or one whose generation cannot be read, is
+still an apparatus failure. Suite 480.
+
+What this does not yet say: how often it happens. One occurrence in 24 live
+requests so far is not a rate. If it is intermittent, it is a real cause of
+flakiness on this Model and serving stack, and the live Runs will show it as
+Runs that lose a Step. If a Run fails because of it, the Attribution will
+name the Model, which is right about what varies and says nothing about
+blame between the model's weights and the provider's decoding of its output.
+A follow-up request that carries an empty assistant turn has not been sent
+live yet; the next live Run is its first test.
+
+Cost of the finding: 2 requests (both spent on a Diagnosis that recorded no
+valid Run).

@@ -32,7 +32,9 @@ import type { Action, ModelResponse, StopReason } from '../agent/index.ts';
  *   names a per-day limit.
  * - 404 is a configuration error (the model id does not exist); 400, 413 and
  *   422 are apparatus errors (we built a request the provider could not
- *   process); both print the body.
+ *   process); both print the body. One 400 is not ours: a body that refuses
+ *   the Model's own generation (`tool_use_failed`, with the generation
+ *   attached) is the malformed-decision row — see `parseRefusedGeneration`.
  * - A status the taxonomy does not name is an apparatus error, never a guess.
  */
 
@@ -69,6 +71,10 @@ export function parseResponse(
       `the provider has no such model or route (HTTP 404): ${excerpt(bodyText)}`,
     ));
   }
+  if (status === 400) {
+    const refused = parseRefusedGeneration(bodyText);
+    if (refused !== null) return refused;
+  }
   if (status === 400 || status === 413 || status === 422) {
     return error(new ApparatusError(
       `the provider refused a request this apparatus built (HTTP ${status}): ${excerpt(bodyText)}`,
@@ -81,6 +87,53 @@ export function parseResponse(
   return error(new ApparatusError(
     `HTTP ${status} from the provider is a status the error taxonomy does not name: ${excerpt(bodyText)}`,
   ));
+}
+
+/**
+ * A 400 that is the provider refusing the Model's own generation: Groq's
+ * `tool_use_failed`, with the rejected generation attached. The request was
+ * well formed and the provider processed it — what failed validation is what
+ * the Model generated (observed live on 2026-12-25: gpt-oss-20b put a harmony
+ * channel marker inside a tool name, `read_file<|channel|>commentary`). That
+ * is the malformed-decision row, not the apparatus row: an agent on this stack
+ * really does fail this way, so the Step must count rather than the Diagnosis
+ * stop. Nothing can be executed, so the decision carries the attempt in its
+ * `malformed` detail and no Action; the provider's body is kept as text,
+ * which is never resent as an assistant message. A refused generation reports
+ * no usage. Null when the body is any other 400.
+ */
+function parseRefusedGeneration(bodyText: string): ParsedResponse | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(bodyText);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(body) || !isPlainObject(body['error'])) return null;
+  const failure = body['error'];
+  if (failure['code'] !== 'tool_use_failed' || typeof failure['message'] !== 'string') return null;
+  const generated = failure['failed_generation'];
+  if (typeof generated !== 'string') return null;
+  let attempt: unknown;
+  try {
+    attempt = JSON.parse(generated);
+  } catch {
+    return null;
+  }
+  // Without a tool name there is no decision to describe, and the apparatus
+  // row is the honest one.
+  if (!isPlainObject(attempt) || typeof attempt['name'] !== 'string') return null;
+  const response: ModelResponse = {
+    decision: {
+      text: null,
+      actions: [],
+      malformed: { reason: 'provider-rejected', detail: `${failure['message']}; the generation was: ${generated}` },
+    },
+    raw: bodyText,
+    usage: { inputTokens: 0, outputTokens: 0 },
+    stopReason: 'unknown',
+  };
+  return { kind: 'ok', response };
 }
 
 /** One 429, split into the rate-limit and daily-limit rows. */

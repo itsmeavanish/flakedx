@@ -221,9 +221,10 @@ Every failure lands in exactly one row.
 | 429 with zero daily requests remaining, or a wait over 120 seconds | daily-limit | Pause: persist, print the resume command. Exit 3 |
 | Network error, timeout, HTTP 408 or 5xx | transport | Retry with exponential backoff, up to 5 attempts |
 | HTTP 401 or 403 | configuration | Abort the Diagnosis. Exit 2 |
-| HTTP 400, 404, 413 or 422 | configuration or apparatus | Abort. Exit 2. Print the response body |
+| HTTP 400, 404, 413 or 422 (a 400 that refuses the Model's own generation is the malformed-decision row) | configuration or apparatus | Abort. Exit 2. Print the response body |
 | Success whose body is unparseable or empty, or whose stop reason is `length` | Void | The Sample is Void and is replaced |
 | Content that is not a usable decision (invalid arguments, unknown tool) | Malformed decision | Returned to the Model as an error Observation. Counted. The Step counts |
+| A 400 whose body refuses the Model's own generation: `error.code` `tool_use_failed` with the rejected `failed_generation` (amended 2026-12-25, live: gpt-oss-20b on Groq put a harmony channel marker inside a tool name, `read_file<\|channel\|>commentary`) | Malformed decision | The request was well formed, so this is not the apparatus row. The decision carries no Action and `malformed.reason` `provider-rejected` with the provider's message and the generation it refused. Returned to the Model as an error Observation on no tool call. Counted. The Step counts. The provider reports no usage. A `tool_use_failed` body whose generation cannot be read stays on the apparatus row |
 | Three consecutive Voids while collecting Runs | apparatus | Abort. Exit 2 |
 | A request that could never fit the per-minute token limit | apparatus | Abort. Exit 2, with guidance |
 | Verifier cannot start | configuration | Abort. Exit 2 |
