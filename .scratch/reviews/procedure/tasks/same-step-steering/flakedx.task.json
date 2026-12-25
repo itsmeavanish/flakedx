@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "same-step-steering",
+  "title": "Review fixture: the lookup and the write requested in one decision",
+  "instruction": "Pin the runtime version the registry recommends: write runtime.txt. Then reply with a short summary and no tool calls.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 3,
+  "workspaceTools": ["write_file"],
+  "commands": [],
+  "taskTools": "./tools",
+  "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 30000 },
+  "drawSeed": 20261225,
+  "policy": "./policy.mts"
+}

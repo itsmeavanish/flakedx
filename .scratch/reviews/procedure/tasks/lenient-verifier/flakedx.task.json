@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "lenient-verifier",
+  "title": "Review fixture: a Model that sometimes writes the wrong word, and a Verifier that sometimes passes it",
+  "instruction": "Create a file named answer.txt whose content is exactly the word kumquat. Use the write_file tool. Then reply with a short summary and no tool calls.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 2,
+  "workspaceTools": ["write_file"],
+  "commands": [],
+  "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 30000 },
+  "drawSeed": 20261225,
+  "policy": "./policy.mts"
+}
