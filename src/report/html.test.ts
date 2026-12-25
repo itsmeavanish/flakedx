@@ -2,7 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rate } from '../stats/index.ts';
 import type { JsonValue } from '../core/index.ts';
-import type { Diagnosis, DiagnosisRun, RunVerdict } from '../diagnose/index.ts';
+import type {
+  DecidingStepEvidence,
+  Diagnosis,
+  DiagnosisDecidingStep,
+  DiagnosisRun,
+  RunVerdict,
+} from '../diagnose/index.ts';
 import { diagnosisToHtml } from './index.ts';
 
 // The HTML report (contracts section 21) is generated from the Diagnosis JSON
@@ -149,18 +155,37 @@ const BASE: Diagnosis = {
   tapes: ['s-p1', 's-f1'],
 };
 
-/** What a reader sees: the bars and the style gone, the markup stripped, block ends turned into line breaks, and the page's own entities decoded. */
+/** What a reader sees: the bars and the style gone, the whitespace between tags gone, the markup stripped with a line break at each block's end, and the page's own entities decoded. */
 function textOf(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/g, '')
     .replace(/<svg[\s\S]*?<\/svg>/g, '')
+    .replace(/>\s+</g, '><')
     .replace(/<\/(?:p|li|h[1-4]|dt|dd|th|td|tr|summary|div|section|article|pre)>|<br\s*\/?>/g, '\n')
     .replace(/<[^>]+>/g, '')
-    .replace(/[ \t]*\n[ \t]*/g, '\n')
     .replace(/\n+/g, '\n')
     .replace(/&(amp|lt|gt|quot|#39|#96|#61);/g, (whole, name: string) =>
       ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#96': '`', '#61': '=' })[name] ?? whole,
     );
+}
+
+/** Each side-by-side block in a section, from its opening tag to its matching close. */
+function splitsOf(html: string): string[] {
+  const at = html.indexOf('<div class="split">');
+  if (at < 0) return [];
+  let depth = 0;
+  let end = html.length;
+  for (let index = at; index < html.length; index++) {
+    if (html.startsWith('<div', index)) depth += 1;
+    else if (html.startsWith('</div>', index)) {
+      depth -= 1;
+      if (depth === 0) {
+        end = index + '</div>'.length;
+        break;
+      }
+    }
+  }
+  return [html.slice(at, end), ...splitsOf(html.slice(end))];
 }
 
 /** One titled section of the page: from its heading to the next section's. */
@@ -173,7 +198,7 @@ function sectionOf(html: string, id: string): string {
 }
 
 /** The sections a Diagnosis with failing Runs has, in page order: the order contracts section 21 gives them. */
-const SECTION_IDS = ['headline', 'stages', 'verdicts', 'runs'];
+const SECTION_IDS = ['headline', 'stages', 'verdicts', 'deciding-steps', 'runs'];
 
 // ---- one file that needs nothing else ---------------------------------------
 
@@ -462,7 +487,8 @@ test('the stage table lists every experiment with its counts, its rate beside it
   // answers that differ, side by side, each as the text it is.
   assert.match(text, /Material key on a failing path: build_report — intermittent/);
   assert.match(text, /a recorded answer, an error \(state eeeeeeee\)/);
-  assert.ok(text.includes(BUILD_FAILED), 'the failing answer, as text');
+  // The answer exactly as the tool printed it: no line of it is padded or altered.
+  assert.ok(section.includes(`<pre>${BUILD_FAILED}</pre>`), 'the failing answer, as text');
   assert.match(text, /a live answer \(state ffffffff\)/);
   assert.ok(text.includes(BUILD_PASSED), 'the passing answer, as text');
   assert.ok(section.includes(`title="${'e'.repeat(64)}"`), 'the whole state digest is in the hover text');
@@ -734,4 +760,234 @@ test('every in-page link leads somewhere: each href has an element of that id', 
   const hrefs = [...html.matchAll(/ href="#([^"]+)"/g)].map((match) => match[1]!);
   assert.ok(hrefs.length > 0);
   for (const href of hrefs) assert.ok(ids.has(href), `#${href} is on the page`);
+});
+
+// ---- the Deciding steps ------------------------------------------------------
+
+const POST_ERR = '3'.repeat(64);
+const POST_OK = '2'.repeat(64);
+
+/** Each kind of evidence the procedure records, by the kind name: the shapes of contracts section 18. */
+const EVIDENCE = {
+  verifier: { kind: 'verifier', repeats: ['pass', 'fail', 'fail', 'fail', 'fail'] } as DecidingStepEvidence,
+  replay: {
+    kind: 'replay',
+    passingReplays: 2,
+    failingReplays: 1,
+    steps: [
+      {
+        step: 1,
+        run: [answer(BUILD_FAILED, true, POST_ERR)],
+        replays: [
+          { sampleId: 'r-s-f2-1', outcome: 'pass', answers: [answer(BUILD_PASSED, false, POST_OK)] },
+          { sampleId: 'r-s-f2-2', outcome: 'pass', answers: [answer(BUILD_PASSED, false, POST_OK)] },
+        ],
+      },
+    ],
+  } as DecidingStepEvidence,
+  steered: {
+    kind: 'steered',
+    step: 2,
+    requestKey: 'b'.repeat(64),
+    classification: 'semantic',
+    tool: 'fetch',
+    occurrence: 2,
+    failingAnswer: answer('the index holds 7 entries'),
+    answerSplit: [{ sampleId: 's-p1', answer: answer('the index holds 9 entries') }],
+    failingNextAction: { tool: 'write_file', args: { path: 'out.txt', content: 'seven' } },
+    passingNextActions: [
+      { sampleId: 's-p1', nextAction: { tool: 'write_file', args: { path: 'out.txt', content: 'nine' } } },
+      { sampleId: 's-p2', nextAction: null },
+    ],
+  } as DecidingStepEvidence,
+  set: {
+    kind: 'separating-set',
+    passingReplays: 1,
+    failingReplays: 1,
+    steps: [
+      {
+        step: 1,
+        run: [answer(BUILD_FAILED, true, POST_ERR)],
+        replays: [{ sampleId: 'r-s-f4-1', outcome: 'fail', answers: [answer(BUILD_PASSED)] }],
+      },
+      {
+        step: 2,
+        run: [answer('wrote 5 bytes to notes.txt')],
+        replays: [{ sampleId: 'r-s-f4-1', outcome: 'fail', answers: [answer('the workspace refused: EPERM', true)] }],
+      },
+    ],
+  } as DecidingStepEvidence,
+  none: { kind: 'none', route: 'model', note: 'None found in this tier.' } as DecidingStepEvidence,
+  replayNone: {
+    kind: 'none',
+    route: 'replay',
+    note: '2 of 3 replays passed, but no Step of the Run differs in every passing replay.',
+  } as DecidingStepEvidence,
+};
+
+const DECIDING: readonly DiagnosisDecidingStep[] = [
+  { sampleId: 's-f1', kind: 'verifier', actions: [], evidence: EVIDENCE.verifier },
+  { sampleId: 's-f1', kind: 'none', actions: [], evidence: EVIDENCE.replayNone },
+  { sampleId: 's-f2', kind: 'replay', actions: [{ tool: 'build_report', occurrence: 1 }], evidence: EVIDENCE.replay },
+  { sampleId: 's-f3', kind: 'steered', actions: [{ tool: 'fetch', occurrence: 2 }], evidence: EVIDENCE.steered },
+  {
+    sampleId: 's-f4',
+    kind: 'separating-set',
+    actions: [
+      { tool: 'build_report', occurrence: 1 },
+      { tool: 'write_file', occurrence: 1 },
+    ],
+    evidence: EVIDENCE.set,
+  },
+  { sampleId: 's-f5', kind: 'none', actions: [], evidence: EVIDENCE.none },
+];
+
+/** Six Runs — one passing, five failing, the fifth with three Steps — and a Deciding step of every kind. */
+const THREE_STEPS: DiagnosisRun = {
+  ...runOf('s-f5', 'fail', BUILD_FAILED, true),
+  steps: [
+    ...runOf('s-f5', 'fail', BUILD_FAILED, true).steps,
+    { step: 3, message: 'Fetching.', actions: [], observations: [], isError: false },
+  ],
+};
+const EVERY_ROUTE: Diagnosis = diagnosisOf({
+  runs: [
+    runOf('s-p1', 'pass', BUILD_PASSED, false),
+    runOf('s-f1', 'fail', BUILD_FAILED, true),
+    runOf('s-f2', 'fail', BUILD_FAILED, true),
+    runOf('s-f3', 'fail', BUILD_FAILED, true),
+    runOf('s-f4', 'fail', BUILD_FAILED, true),
+    THREE_STEPS,
+  ],
+  decidingSteps: DECIDING,
+});
+
+/** One Deciding step's block: from its article to the next one's. */
+function decidingBlocks(section: string): string[] {
+  return [...section.matchAll(/<article class="deciding">[\s\S]*?<\/article>/g)].map((match) => match[0]!);
+}
+
+test('a Deciding step by the replay route shows the failing Run\u2019s Observation beside a passing replay\u2019s', () => {
+  const html = diagnosisToHtml(EVERY_ROUTE);
+  const block = decidingBlocks(sectionOf(html, 'deciding-steps'))[2]!;
+  const text = textOf(block);
+
+  assert.match(
+    text,
+    /Run s-f2 — replay: Step 1 — build_report \(call 1\)\.\nThe Step differs from the Run in every passing replay and in no failing replay \(2 passing, 1 failing\)\./,
+  );
+  // The failing answer first, the passing one beside it: two sides of one
+  // comparison, in one block laid out side by side, each as the text it is.
+  assert.match(block, /<h4>The failing Run's answer<\/h4>/);
+  assert.ok(block.includes(`<pre>${BUILD_FAILED}</pre>`));
+  assert.ok(block.indexOf('<h4>The failing Run\'s answer</h4>') < block.indexOf('<h4>A passing replay\'s answer (r-s-f2-1)</h4>'));
+  assert.ok(block.includes(`<pre>${BUILD_PASSED}</pre>`));
+  assert.equal((block.match(/<div class="split">/g) ?? []).length, 1, 'the two answers are one comparison, side by side');
+  // The Step links into the Run's own timeline: Run s-f2 is the third Run.
+  assert.match(block, /<a href="#run-3-step-1">Step 1 — build_report \(call 1\)<\/a>/);
+  assert.match(sectionOf(html, 'runs'), /<details id="run-3-step-1">/);
+});
+
+test('a Deciding step by the Verifier shows the verdict the Run was given beside what the re-checks said', () => {
+  const block = decidingBlocks(sectionOf(diagnosisToHtml(EVERY_ROUTE), 'deciding-steps'))[0]!;
+  const text = textOf(block);
+  assert.match(text, /Run s-f1 — verifier: no Step\. The workspace was not the difference; the Verifier was: its verdict did not reproduce\./);
+  // The Run's own verdict, then each re-check: the words, coloured, so the
+  // Run's "fail" sits beside the re-checks that said "pass".
+  assert.match(block, /<th scope="row">Given at the end of the Run<\/th>\s*<td><span class="fail">fail<\/span><\/td>/);
+  assert.match(
+    block,
+    /<th scope="row">The re-checks, each from a fresh restore<\/th>\s*<td>(<span class="pass">pass<\/span>\s*)?(<span class="fail">fail<\/span>\s*){4}<\/td>/,
+  );
+});
+
+test('a steered Step shows the Answer split and the Reaction split, failing beside passing each time', () => {
+  const block = decidingBlocks(sectionOf(diagnosisToHtml(EVERY_ROUTE), 'deciding-steps'))[3]!;
+  const text = textOf(block);
+  assert.match(block, /<h3>Run s-f3 — steered: <a href="#run-4-step-2">Step 2 — fetch \(call 2\)<\/a>\. An Answer split and a Reaction split both sit here\.<\/h3>/);
+  assert.ok(text.includes('b'.repeat(64)), 'the Request key, in full');
+  assert.match(text, /classified semantic/);
+
+  // The Answer split: the failing Run's answer, then each passing Run's to the same question.
+  const splits = splitsOf(block);
+  const [answerSplit, reactionSplit] = splits;
+  assert.equal(splits.length, 2, 'two comparisons: the answers, then the reactions');
+  assert.match(textOf(answerSplit!), /The failing Run's answer\nthe index holds 7 entries\nA passing Run's answer to the same Request key \(s-p1\)\nthe index holds 9 entries/);
+  // The Reaction split: what the failing Run did next, then what each passing Run did.
+  assert.match(
+    textOf(reactionSplit!),
+    /What the failing Run did next\nwrite_file, arguments:\n\{\n {2}"path": "out.txt",\n {2}"content": "seven"\n\}\nWhat passing Run s-p1 did next\nwrite_file, arguments:\n\{\n {2}"path": "out.txt",\n {2}"content": "nine"\n\}\nWhat passing Run s-p2 did next\nnothing — the Run ended\./,
+  );
+});
+
+test('a separating set names every Step in it, each with the failing answer beside a replay\u2019s, a failing replay named so', () => {
+  const block = decidingBlocks(sectionOf(diagnosisToHtml(EVERY_ROUTE), 'deciding-steps'))[4]!;
+  const text = textOf(block);
+  assert.match(
+    text,
+    /Run s-f4 — separating set: Step 1 — build_report \(call 1\); Step 2 — write_file \(call 1\)\.\nNo single Step differs from the Run in every passing replay and in no failing replay \(1 passing, 1 failing\)\./,
+  );
+  assert.match(block, /<a href="#run-5-step-1">Step 1 — build_report \(call 1\)<\/a>; <a href="#run-5-step-2">Step 2 — write_file \(call 1\)<\/a>/);
+  // In the set the replay that differs is itself a failing one, and is named so.
+  assert.match(text, /A failing replay's answer \(r-s-f4-1\)\nexit code 0\n--- stdout ---\nquarterly revenue: 42 units/);
+  assert.match(text, /A failing replay's answer \(r-s-f4-1\)\nthe workspace refused: EPERM/);
+  assert.equal((block.match(/<div class="split">/g) ?? []).length, 2, 'one comparison per Step in the set');
+});
+
+test('a Run with no Deciding step says so, on each route, and the page says whether the failing Runs agree', () => {
+  const section = sectionOf(diagnosisToHtml(EVERY_ROUTE), 'deciding-steps');
+  const text = textOf(section);
+  assert.match(text, /Run s-f5 — none\nNone found in this tier\./);
+  assert.match(text, /Run s-f1 — replay: no Step\n2 of 3 replays passed, but no Step of the Run differs in every passing replay\./);
+  assert.match(
+    text,
+    /The failing Runs disagree on the Deciding step: Run s-f1 names none; Run s-f2 names build_report \(call 1\); Run s-f3 names fetch \(call 2\); Run s-f4 names build_report \(call 1\), write_file \(call 1\); Run s-f5 names none\./,
+  );
+  // Six entries, one per verdict route of each failing Run, in the order recorded.
+  assert.equal(decidingBlocks(section).length, 6);
+});
+
+test('where both differ, a passing replay is the one shown beside the failing Run; where none is recorded, the failing answer stands alone and says so', () => {
+  const replay = EVIDENCE.replay as Extract<DecidingStepEvidence, { kind: 'replay' | 'separating-set' }>;
+  const both: DecidingStepEvidence = {
+    ...replay,
+    steps: [
+      {
+        step: 1,
+        run: [answer(BUILD_FAILED, true, POST_ERR)],
+        replays: [
+          { sampleId: 'r-fail', outcome: 'fail', answers: [answer('still failed')] },
+          { sampleId: 'r-pass', outcome: 'pass', answers: [answer(BUILD_PASSED)] },
+        ],
+      },
+    ],
+  };
+  const alone: DecidingStepEvidence = {
+    ...replay,
+    passingReplays: 3,
+    failingReplays: 0,
+    steps: [{ step: 1, run: [answer(BUILD_FAILED, true, POST_ERR)], replays: [] }],
+  };
+  const html = diagnosisToHtml(
+    diagnosisOf({
+      runs: [runOf('s-p1', 'pass', BUILD_PASSED, false), runOf('s-f1', 'fail', BUILD_FAILED, true), runOf('s-f2', 'fail', BUILD_FAILED, true)],
+      decidingSteps: [
+        { sampleId: 's-f1', kind: 'replay', actions: [{ tool: 'build_report', occurrence: 1 }], evidence: both },
+        { sampleId: 's-f2', kind: 'replay', actions: [{ tool: 'build_report', occurrence: 1 }], evidence: alone },
+      ],
+    }),
+  );
+  const [first, second] = decidingBlocks(sectionOf(html, 'deciding-steps')) as [string, string];
+  // A passing replay is preferred beside the failing Run, whichever was recorded first.
+  assert.match(first, /<h4>A passing replay's answer \(r-pass\)<\/h4>/);
+  assert.equal(first.includes('still failed'), false, 'one replay is shown beside the Run, as in the Markdown');
+  assert.match(second, /<h4>The failing Run's answer<\/h4>/);
+  assert.equal(/<h4>A (passing|failing) replay/.test(second), false, 'no replay is named when none is recorded');
+  assert.match(textOf(second), /No replay's answer is recorded beside it\./);
+});
+
+test('a Diagnosis with no Deciding step to present has no such section, and the contents do not list it', () => {
+  const html = diagnosisToHtml(NOT_FLAKY);
+  assert.equal(html.includes('id="deciding-steps"'), false);
+  assert.equal(html.includes('href="#deciding-steps"'), false);
 });

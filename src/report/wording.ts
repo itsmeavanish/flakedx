@@ -1,7 +1,13 @@
 import { failureBound } from '../stats/index.ts';
 // Types only: diagnose renders nothing itself, and writes the reports this
 // module produces, so report must not depend on it at run time.
-import type { DecidingAction, Diagnosis, DiagnosisAttribution, ModelTrials } from '../diagnose/index.ts';
+import type {
+  DecidingAction,
+  Diagnosis,
+  DiagnosisAttribution,
+  DiagnosisDecidingStep,
+  ModelTrials,
+} from '../diagnose/index.ts';
 
 /**
  * The sentences both reports say (contracts section 21): the Markdown and the
@@ -151,6 +157,19 @@ export function fixed(value: number | null): string {
 /** Actions as a Deciding step names them: "build_report (call 1), write_file (call 1)". */
 export function named(actions: readonly DecidingAction[]): string {
   return actions.map((action) => `${action.tool} (call ${action.occurrence})`).join(', ');
+}
+
+/** The Steps a Deciding step names, each with its own Actions: the entry's Actions are shared out among the Steps in order, as many as each Step's answers. */
+export function stepsWithActions(
+  entry: DiagnosisDecidingStep,
+  steps: readonly { readonly step: number; readonly count: number }[],
+): { readonly step: number; readonly actions: readonly DecidingAction[] }[] {
+  let cursor = 0;
+  return steps.map(({ step, count }) => {
+    const actions = entry.actions.slice(cursor, cursor + count);
+    cursor += count;
+    return { step, actions };
+  });
 }
 
 function sameActions(a: readonly DecidingAction[], b: readonly DecidingAction[]): boolean {

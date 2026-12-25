@@ -3,7 +3,7 @@ import type { Diagnosis } from '../diagnose/index.ts';
 import { attr, rateFigure, stat, statHtml, statsTable } from './html-parts.ts';
 import { escapeText } from './escape.ts';
 import { stagesSection } from './html-stages.ts';
-import { verdictsSection } from './html-decision.ts';
+import { decidingStepsSection, verdictsSection } from './html-decision.ts';
 import { runsSection } from './html-runs.ts';
 import { agreementText, attributionText, fixed, headlineText, modelName } from './wording.ts';
 
@@ -67,7 +67,7 @@ function sectionsOf(diagnosis: Diagnosis): Section[] {
     { id: 'headline', title: 'Headline', html: headlineSection(diagnosis) },
     { id: 'stages', title: 'Experiments', html: stagesSection(diagnosis) },
     { id: 'verdicts', title: 'Verdicts', html: verdictsSection(diagnosis) },
-    { id: 'deciding-steps', title: 'Deciding steps', html: '' },
+    { id: 'deciding-steps', title: 'Deciding steps', html: decidingStepsSection(diagnosis) },
     { id: 'runs', title: 'Runs', html: runsSection(diagnosis) },
     { id: 'caveats', title: 'Caveats', html: '' },
     { id: 'detection-limit', title: 'Detection limit', html: '' },

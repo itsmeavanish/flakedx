@@ -209,7 +209,7 @@ function probeEvidence(diagnosis: Diagnosis): string[] {
       `  <summary>${escapeText(`Material key on a failing path: ${key.tool} — ${key.classification}`)}</summary>`,
       `  <p class="legend">The pooled answers that differ, each distinct one once, recorded before live. Request key <code>${escapeText(key.requestKey)}</code>.</p>`,
       `  <div class="split">`,
-      key.answers.map((answer) => answerBlock(answer).replace(/^/gm, '    ')).join('\n'),
+      key.answers.map((answer) => answerBlock(answer, '    ')).join('\n'),
       '  </div>',
       '</details>',
     ].join('\n'),

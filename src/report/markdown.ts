@@ -20,6 +20,7 @@ import {
   probeLimitText,
   rateText,
   stageAtLeast,
+  stepsWithActions,
   trialsInWords,
 } from './wording.ts';
 
@@ -300,14 +301,14 @@ function decidingStepLines(entry: DiagnosisDecidingStep): string[] {
         : [`- Run ${entry.sampleId} — none. ${evidence.note}`];
     case 'replay':
       return [
-        `- Run ${entry.sampleId} — replay: ${namedSteps(entry, evidence.steps.map((one) => [one.step, one.run.length] as const))}. ` +
+        `- Run ${entry.sampleId} — replay: ${namedSteps(entry, evidence.steps)}. ` +
           'The Step differs from the Run in every passing replay and in no failing replay ' +
           `(${evidence.passingReplays} passing, ${evidence.failingReplays} failing).`,
         ...separationLines(evidence.steps),
       ];
     case 'separating-set':
       return [
-        `- Run ${entry.sampleId} — separating set: ${namedSteps(entry, evidence.steps.map((one) => [one.step, one.run.length] as const))}. ` +
+        `- Run ${entry.sampleId} — separating set: ${namedSteps(entry, evidence.steps)}. ` +
           'No single Step differs from the Run in every passing replay and in no failing replay ' +
           `(${evidence.passingReplays} passing, ${evidence.failingReplays} failing).`,
         ...separationLines(evidence.steps),
@@ -329,17 +330,12 @@ function decidingStepLines(entry: DiagnosisDecidingStep): string[] {
 }
 
 /** The Steps an entry names, each with its own Actions: "Step 1 — build_report (call 1); Step 2 — write_file (call 1)". */
-function namedSteps(
-  entry: DiagnosisDecidingStep,
-  steps: readonly (readonly [number, number])[],
-): string {
-  let cursor = 0;
-  return steps
-    .map(([step, count]) => {
-      const actions = entry.actions.slice(cursor, cursor + count);
-      cursor += count;
-      return `Step ${step} — ${named(actions)}`;
-    })
+function namedSteps(entry: DiagnosisDecidingStep, steps: readonly StepSeparation[]): string {
+  return stepsWithActions(
+    entry,
+    steps.map((one) => ({ step: one.step, count: one.run.length })),
+  )
+    .map(({ step, actions }) => `Step ${step} — ${named(actions)}`)
     .join('; ');
 }
 

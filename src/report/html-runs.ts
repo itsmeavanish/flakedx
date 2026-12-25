@@ -14,7 +14,7 @@ import { attr, outcome, pre } from './html-parts.ts';
 export function runsSection(diagnosis: Diagnosis): string {
   if (diagnosis.runs.length === 0) return '<p>No valid Run was recorded.</p>';
   return [
-    '<p class="legend">Each Run as a timeline: one entry per Step, folded. Open a Step for what the Model said there, what it asked of each Action, and what each Action was answered. The conversation the Model was shown is on the Run\u2019s Tape, not on this page.</p>',
+    "<p class=\"legend\">Each Run as a timeline: one entry per Step, folded. Open a Step for what the Model said there, what it asked of each Action, and what each Action was answered. The conversation the Model was shown is on the Run's Tape, not on this page.</p>",
     ...diagnosis.runs.map((run, index) => runArticle(run, `run-${index + 1}`, index + 1)),
   ].join('\n');
 }

@@ -113,18 +113,25 @@ export function shortened(shown: string, whole: string): string {
   return `<span${attr('title', whole)}>${escapeText(shown)}</span>`;
 }
 
-/** One recorded answer to an opaque question, as evidence shows it: where it came from, whether it erred, the state it left, and the text itself. */
-export function answerBlock(answer: {
-  readonly text: string;
-  readonly stateDigest: string | null;
-  readonly isError: boolean;
-  readonly origin?: string;
-}): string {
+/**
+ * One recorded answer to an opaque question, as evidence shows it: where it
+ * came from, whether it erred, the state it left, and the text itself. The
+ * indent pads the markup's lines only — never a line of the answer's own text.
+ */
+export function answerBlock(
+  answer: {
+    readonly text: string;
+    readonly stateDigest: string | null;
+    readonly isError: boolean;
+    readonly origin?: string;
+  },
+  indent: string = '',
+): string {
   const where = answer.stateDigest === null ? '' : ` (state ${shortened(answer.stateDigest.slice(0, 8), answer.stateDigest)})`;
   return [
-    '<div>',
-    `  <h4>${escapeText(`a ${answer.origin ?? 'recorded'} answer${answer.isError ? ', an error' : ''}`)}${where}</h4>`,
-    `  ${pre(answer.text)}`,
-    '</div>',
+    `${indent}<div>`,
+    `${indent}  <h4>${escapeText(`a ${answer.origin ?? 'recorded'} answer${answer.isError ? ', an error' : ''}`)}${where}</h4>`,
+    `${indent}  ${pre(answer.text)}`,
+    `${indent}</div>`,
   ].join('\n');
 }
