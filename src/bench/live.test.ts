@@ -4,7 +4,8 @@ import { createServer, type Server } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ConfigurationError, createRng, createVirtualTime, type Services } from '../core/index.ts';
+import { ConfigurationError, createRng, createVirtualTime, type ManualClock, type Services } from '../core/index.ts';
+import { GROQ_PRESET, msUntilUtcMidnight, utcDate, type LedgerFile } from '../providers/index.ts';
 import {
   LIVE_LABEL,
   SIMULATION_LABEL,
@@ -20,20 +21,23 @@ import {
 // that stands for the provider. Nothing here calls a real provider: the key
 // is a placeholder, the ledger is a scratch file, and the server counts.
 
-/** Real time that flows through the injected services (children are real). */
-function realTimeServices(seed: number): Services {
+/** Real time that flows through the injected services (children are real); the clock comes back, so a test can move it. */
+function realTimeServices(seed: number): { services: Services; clock: ManualClock } {
   const time = createVirtualTime();
   return {
     clock: time.clock,
-    rng: createRng(seed),
-    sleeper: {
-      sleep: (ms) =>
-        new Promise<void>((resolve) => {
-          setTimeout(() => {
-            time.clock.advance(ms);
-            resolve();
-          }, ms);
-        }),
+    services: {
+      clock: time.clock,
+      rng: createRng(seed),
+      sleeper: {
+        sleep: (ms) =>
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              time.clock.advance(ms);
+              resolve();
+            }, ms);
+          }),
+      },
     },
   };
 }
@@ -76,6 +80,10 @@ function makeDir(t: TestContext, prefix: string): string {
 
 interface Stub {
   readonly options: Pick<LiveBenchOptions, 'services' | 'baseUrl' | 'ledgerPath'>;
+  /** The clock the services read; a test moves it past a UTC midnight. */
+  readonly clock: ManualClock;
+  /** The scratch ledger's path: never the author's own ledger. */
+  readonly ledgerPath: string;
   /** How many requests reached the server. */
   requests(): number;
 }
@@ -113,12 +121,12 @@ async function stubProvider(t: TestContext, seed: number): Promise<Stub> {
     if (previousKey === undefined) delete process.env['GROQ_API_KEY'];
     else process.env['GROQ_API_KEY'] = previousKey;
   });
+  const time = realTimeServices(seed);
+  const ledgerPath = path.join(scratch, 'ledger.json');
   return {
-    options: {
-      services: realTimeServices(seed),
-      baseUrl: `http://127.0.0.1:${address.port}`,
-      ledgerPath: path.join(scratch, 'ledger.json'),
-    },
+    options: { services: time.services, baseUrl: `http://127.0.0.1:${address.port}`, ledgerPath },
+    clock: time.clock,
+    ledgerPath,
     requests: () => requests,
   };
 }
@@ -209,6 +217,51 @@ test('a Diagnosis stopped by the budget is left as it is with exit 3; the same c
   assert.equal(again.exitCode, 0);
   assert.equal(stub.requests(), 2);
   assert.ok(lines.some((line) => line === 'live-a: 1 of 1 replicates already there; none to run'));
+});
+
+test('a Diagnosis stopped by the day’s allowance is left as it is; after UTC midnight the same command finishes it, and yesterday’s charges are not today’s', async (t) => {
+  const root = makeDir(t, 'tasks');
+  const taskDir = writeTask(path.join(root, 'live-a'));
+  const stub = await stubProvider(t, 11);
+  const outDir = path.join(makeDir(t, 'out'), 'results');
+  const ask = { taskDirs: [taskDir], provider: 'groq', model: 'stub/model', k: 2, outDir, ...stub.options };
+  const chargedToday = (): number | undefined =>
+    (JSON.parse(fs.readFileSync(stub.ledgerPath, 'utf8')) as LedgerFile).counts['groq']?.['stub/model'];
+
+  // The day's allowance is all but spent: one request is left of the preset's rpd.
+  const allowance = GROQ_PRESET.limits.rpd;
+  fs.writeFileSync(
+    stub.ledgerPath,
+    JSON.stringify({
+      schemaVersion: 1,
+      date: utcDate(stub.clock.now()),
+      counts: { groq: { 'stub/model': allowance - 1 } },
+    }),
+  );
+
+  // The first Run spends the last request; the second is not made.
+  const stopped = await runLiveBenchmark(ask);
+  assert.equal(stopped.exitCode, 3);
+  assert.equal(stub.requests(), 1, 'the one request the allowance had left');
+  const afterStop = (await loadResult(stub.options.services, outDir, 'live-a')) as BenchResult;
+  assert.deepEqual(
+    afterStop.replicates.map((one) => [one.complete, one.stopped]),
+    [[false, 'daily-limit']],
+  );
+  assert.equal(chargedToday(), allowance, 'the request that was made was charged');
+
+  // UTC midnight passes. The ledger still says yesterday's count, which is not today's.
+  stub.clock.advance(msUntilUtcMidnight(stub.clock.now()));
+  const resumed = await runLiveBenchmark(ask);
+  assert.equal(resumed.exitCode, 0);
+  assert.equal(stub.requests(), 2, 'the Run that could not start, and nothing repeated');
+  const afterResume = (await loadResult(stub.options.services, outDir, 'live-a')) as BenchResult;
+  assert.deepEqual(
+    afterResume.replicates.map((one) => [one.diagnosisId, one.complete, one.correct]),
+    [[afterStop.replicates[0]!.diagnosisId, true, true]],
+    'the same replicate, finished',
+  );
+  assert.equal(chargedToday(), 1, 'today’s ledger counts today’s one request and no other');
 });
 
 test('a named Task with no expected Diagnosis is a configuration error before anything runs', async (t) => {
