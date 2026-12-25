@@ -14,3 +14,11 @@ export type {
   ReplaySample,
   ReplaysResult,
 } from './replays.ts';
+export {
+  PROBE_FAILING_REPS,
+  PROBE_OTHER_KEYS,
+  PROBE_OTHER_REPS,
+  PROBE_SEED_LABEL,
+  questionKey,
+  requestKey,
+} from './probe.ts';
