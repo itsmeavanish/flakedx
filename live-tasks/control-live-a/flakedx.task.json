@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "id": "control-live-a",
-  "title": "Model stochasticity, live instance: the order total with traps",
-  "instruction": "Read rules.txt, cart.txt and prices.txt in the workspace. Compute the order total exactly as the rules say, and write a file named total.txt whose content is only that amount, with two decimals. Then reply with a short summary and no tool calls.",
+  "title": "Model stochasticity, live instance: the order total with packs, notes and a discount",
+  "instruction": "Read rules.txt, cart.txt and prices.txt in the workspace. Work out the order total exactly as the rules say, and write a file named total.txt whose content is only that amount, with two decimals. Then reply with a short summary and no tool calls.",
   "workspace": "./workspace",
   "ignore": [],
   "maxSteps": 6,
   "workspaceTools": ["read_file", "write_file"],
   "commands": [],
   "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 30000 },
-  "drawSeed": 20261226,
+  "drawSeed": 20261227,
   "expected": { "attribution": "model", "decidingStep": null }
 }
