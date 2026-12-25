@@ -1112,12 +1112,14 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
   const passingSides = markdown.split("  Answer split — a passing Run's answer to the same Request key (").slice(1);
   assert.equal(passingSides.length, failing.length * passing.length);
   for (const rest of passingSides) assert.match(rest, /^s-[0-9a-f]{12}\):\n```text\n\{"registry":"packages\.internal","package":"acme-runtime","recommended":"4\.21\.0"\}\n```\n/);
+  // The stale pin is only ever the failing Run's next Action, and the current
+  // one only ever a passing Run's.
   assert.equal(
-    [...markdown.matchAll(/  Reaction split — what the failing Run did next: `write_file`, args:\n```json\n\{\n  "content": "4\.19\.2"/g)].length,
+    [...markdown.matchAll(/Reaction split — what the failing Run did next: `write_file`, args:\n```json\n\{\n {2}"content": "4\.19\.2"/g)].length,
     failing.length,
   );
   assert.equal(
-    [...markdown.matchAll(/  Reaction split — what passing Run s-[0-9a-f]{12} did next: `write_file`, args:\n```json\n\{\n  "content": "4\.21\.0"/g)].length,
+    [...markdown.matchAll(/Reaction split — what passing Run s-[0-9a-f]{12} did next: `write_file`, args:\n```json\n\{\n {2}"content": "4\.21\.0"/g)].length,
     failing.length * passing.length,
   );
   assert.match(markdown, /The failing Runs agree on the Deciding step: lookup_runtime \(call 1\)\./);
