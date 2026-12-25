@@ -81,8 +81,15 @@ run at the day's limit.
 3. **If it stops early** (exit 3), run the printed resume command. A finished
    Run is never repeated.
 4. **Commit the evidence.** Copy the Diagnosis directory to
-   `docs/evidence/`, scan it for the key's prefix, and record the numbers in
-   `docs/honest-numbers.md`.
+   `docs/evidence/` and scan it. The scanner searches for the real key's
+   value, for any token shaped like a provider key, and for account
+   identifiers; it prints where and what matched, never the value:
+
+   ```
+   node --env-file=.env scripts/scan-evidence.ts docs/evidence
+   ```
+
+   Then record the numbers in `docs/honest-numbers.md`.
 
 ### The control's difficulty knob
 
