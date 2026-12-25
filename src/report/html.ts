@@ -3,6 +3,7 @@ import type { Diagnosis } from '../diagnose/index.ts';
 import { attr, rateFigure, stat, statHtml, statsTable } from './html-parts.ts';
 import { escapeText } from './escape.ts';
 import { stagesSection } from './html-stages.ts';
+import { verdictsSection } from './html-decision.ts';
 import { agreementText, attributionText, fixed, headlineText, modelName } from './wording.ts';
 
 /**
@@ -55,19 +56,23 @@ export function diagnosisToHtml(diagnosis: Diagnosis): string {
   ].join('\n');
 }
 
-/** The sections in the order the report reads. */
+/**
+ * The sections in the order the report reads. A section with nothing to show
+ * is left out, and the contents with it: a Diagnosis with no failing Run has
+ * no verdict and no Deciding step to present, and presents neither.
+ */
 function sectionsOf(diagnosis: Diagnosis): Section[] {
   return [
     { id: 'headline', title: 'Headline', html: headlineSection(diagnosis) },
     { id: 'stages', title: 'Experiments', html: stagesSection(diagnosis) },
-    { id: 'verdicts', title: 'Verdicts', html: '' },
+    { id: 'verdicts', title: 'Verdicts', html: verdictsSection(diagnosis) },
     { id: 'deciding-steps', title: 'Deciding steps', html: '' },
     { id: 'runs', title: 'Runs', html: '' },
     { id: 'caveats', title: 'Caveats', html: '' },
     { id: 'detection-limit', title: 'Detection limit', html: '' },
     { id: 'cost', title: 'Cost', html: '' },
     { id: 'not-shown', title: 'What this does not show', html: '' },
-  ];
+  ].filter((section) => section.html !== '');
 }
 
 // ---- the heading and the contents -------------------------------------------

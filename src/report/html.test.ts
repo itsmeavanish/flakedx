@@ -172,7 +172,8 @@ function sectionOf(html: string, id: string): string {
   return end < 0 ? rest.slice(0, rest.indexOf('</main>')) : rest.slice(0, end);
 }
 
-const SECTION_IDS = ['headline', 'stages', 'verdicts', 'deciding-steps', 'runs', 'caveats', 'detection-limit', 'cost', 'not-shown'];
+/** The sections a Diagnosis with failing Runs has, in page order: the order contracts section 21 gives them. */
+const SECTION_IDS = ['headline', 'stages', 'verdicts'];
 
 // ---- one file that needs nothing else ---------------------------------------
 
@@ -512,4 +513,106 @@ test('a stage that did not run has its row and says why; one that stopped says s
   assert.equal(stopped[1]!.includes('verdicts did not reproduce'), false, 'no finding is invented for a stage that stopped');
   assert.match(stopped[2]!, /Not run: the Diagnosis stopped at stage 1a\./);
   assert.match(stopped[3]!, /Not run: the Diagnosis stopped at stage 1a\./);
+});
+
+// ---- the verdicts ------------------------------------------------------------
+
+/** The Model verdict's bases and limit, as the procedure writes them at its default twelve replays. */
+const MODEL_BASIS = [
+  'verifier verdict reproduced (0 of 5 repeats differed)',
+  '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)',
+  'no Request key on the path: no opaque tool was asked, so no answer could steer the Model',
+];
+const MODEL_CAVEAT = 'Step 1: volatile key build_report (call 1) is intermittent, but was not shown to steer: no Reaction split.';
+
+/** A mixed Attribution: one failing Run by each route, so every kind of verdict is on the page. */
+const MIXED: Diagnosis = diagnosisOf({
+  runs: [
+    runOf('s-p1', 'pass', BUILD_PASSED, false),
+    runOf('s-f1', 'fail', BUILD_FAILED, true),
+    runOf('s-f2', 'fail', BUILD_FAILED, true),
+    runOf('s-f3', 'fail', BUILD_FAILED, true),
+  ],
+  attribution: {
+    value: 'mixed',
+    perRun: [
+      {
+        ...verdictOf('s-f1', 'environment-direct'),
+        basis: ['verifier verdict did not reproduce (2 of 5 repeats differed)', '2 of 12 scripted replays passed'],
+      },
+      {
+        ...verdictOf('s-f2', 'environment-indirect'),
+        basis: ['a material key on the path steered the Model: build_report (call 1) is intermittent'],
+      },
+      {
+        ...verdictOf('s-f3', 'model'),
+        basis: [...MODEL_BASIS],
+        // detectionLimit(12): 1 - 0.5^(1/12) and 1 - 0.05^(1/12).
+        detectionLimit: { trials: 12, at50: 1 - 0.5 ** (1 / 12), at95: 1 - 0.05 ** (1 / 12) },
+        trials: { replays: 12, liveProbes: 0, recordedAnswers: 0 },
+        caveats: [MODEL_CAVEAT],
+      },
+    ],
+    counts: { 'environment-direct': 1, 'environment-indirect': 1, model: 1 },
+  },
+});
+
+test('every verdict sits beside its basis; a Model verdict beside its Detection limit and its caveats too', () => {
+  const html = diagnosisToHtml(MIXED);
+  const section = sectionOf(html, 'verdicts');
+  const text = textOf(section);
+
+  assert.match(text, /Verdicts\nAttribution: mixed — 1 Environment \(direct\), 1 Environment \(indirect\), 1 Model\.\n/);
+  assert.match(text, /A Model verdict names what varies; it does not assign blame\./);
+
+  // One row per failing Run, in collection order, each with its own basis.
+  const rows = rowsOf(section);
+  assert.equal(rows.length, 3);
+  assert.match(rows[0]!, /^s-f1\nenvironment-direct\nverifier verdict did not reproduce \(2 of 5 repeats differed\)\n2 of 12 scripted replays passed$/);
+  assert.match(
+    rows[1]!,
+    /^s-f2\nenvironment-indirect\na material key on the path steered the Model: build_report \(call 1\) is intermittent$/,
+  );
+  assert.match(
+    rows[2]!,
+    new RegExp(
+      `^s-f3\\nmodel\\n${MODEL_BASIS.map((basis) => `${basis.replace(/[.()]/g, '\\$&')}\\n`).join('')}` +
+        'Detection limit over 12 trials \\(12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run\'s path\\): ' +
+        'a misbehaviour rate of 0\\.0561 would still be missed half the time, 0\\.2209 in 19 of 20 diagnoses\\.\\n' +
+        `What this verdict does not rule out:\\n${MODEL_CAVEAT.replace(/[.()]/g, '\\$&')}$`,
+    ),
+  );
+  // Only the Model verdict carries a limit or a caveat.
+  assert.equal(/Detection limit|rule out/.test(rows[0]!), false);
+  assert.equal(/Detection limit|rule out/.test(rows[1]!), false);
+  assert.equal(section.match(/Detection limit over/g)?.length, 1);
+  // The basis is a list, in the order the procedure wrote it.
+  assert.match(section, /<ol class="basis">\s*<li>verifier verdict did not reproduce \(2 of 5 repeats differed\)<\/li>\s*<li>2 of 12 scripted replays passed<\/li>\s*<\/ol>/);
+});
+
+test('a Run the stages could not decide shows no verdict, with the basis it has and what is missing', () => {
+  const undecided: Diagnosis = diagnosisOf({
+    attribution: {
+      value: 'undetermined',
+      perRun: [
+        {
+          ...verdictOf('s-f1', 'model'),
+          verdict: null,
+          basis: ['verifier verdict reproduced (0 of 5 repeats differed)', 'no verdict: stage 2 (Probe) did not run'],
+        },
+      ],
+      counts: { 'environment-direct': 0, 'environment-indirect': 0, model: 0 },
+    },
+  });
+  const section = sectionOf(diagnosisToHtml(undecided), 'verdicts');
+  const [row] = rowsOf(section);
+  assert.match(row!, /^s-f1\nno verdict\n/);
+  assert.ok(row!.endsWith('no verdict: stage 2 (Probe) did not run'));
+  assert.equal(section.includes('Detection limit'), false, 'no verdict, so no limit beside it');
+});
+
+test('a Diagnosis with no verdict to present has no Verdicts section, and the contents do not list it', () => {
+  const html = diagnosisToHtml(NOT_FLAKY);
+  assert.equal(html.includes('id="verdicts"'), false);
+  assert.equal(html.includes('href="#verdicts"'), false);
 });
