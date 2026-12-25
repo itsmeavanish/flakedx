@@ -291,16 +291,24 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
       observations.push(String(await resolveBlobRefs(data.content, (hash) => read.readBlob(hash))));
       if (data.isError === true) isError = true;
     }
-    // A reply's own text is kept for the divergence (ticket 26): only where
-    // the Step made no tool call, since a decision may talk and act at once.
+    // A Step's own words are kept twice, for two readers. `message` is the
+    // Model's text at every Step, for the HTML timeline: only those, since the
+    // request's history stays on the Tape (contracts section 18). `text` is
+    // the reply's, for the divergence (ticket 26): only where the Step made
+    // no tool call, since a decision may talk and act at once. Both are read
+    // through the Tape's blobs, like the Observations above, so a reply too
+    // long to sit inline in a Tape's events is still read as its words.
     const decision = (derived.response.data as { decision?: { text?: unknown; actions?: unknown[] } }).decision;
-    const reply = (decision?.actions?.length ?? 0) === 0 && typeof decision?.text === 'string';
+    const said = await resolveBlobRefs(decision?.text, read.readBlob);
+    const message = typeof said === 'string' ? said : null;
+    const reply = message !== null && (decision?.actions?.length ?? 0) === 0;
     steps.set(derived.step, {
       step: derived.step,
+      message,
       actions: [],
       observations,
       isError,
-      ...(reply ? { text: decision?.text as string } : {}),
+      ...(reply ? { text: message } : {}),
     });
   }
   const occurrences = new Map<string, number>();

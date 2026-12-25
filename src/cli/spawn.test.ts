@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { diagnosisToHtml } from '../report/index.ts';
+import type { Diagnosis } from '../diagnose/index.ts';
 
 type T = import('node:test').TestContext;
 
@@ -131,7 +133,7 @@ test('the CLI collects k Runs through the Policy Model and exits 0', async (t) =
   const diagnosisDirs = fs.readdirSync(outDir);
   assert.equal(diagnosisDirs.length, 1);
   const dir = path.join(outDir, diagnosisDirs[0] as string);
-  for (const name of ['request.json', 'diagnosis.json', 'state.json', 'report.md', 'samples', 'experiments']) {
+  for (const name of ['request.json', 'diagnosis.json', 'state.json', 'report.md', 'report.html', 'samples', 'experiments']) {
     assert.ok(fs.existsSync(path.join(dir, name)), name);
   }
   assert.equal(fs.readdirSync(path.join(dir, 'samples')).length, 2);
@@ -139,6 +141,22 @@ test('the CLI collects k Runs through the Policy Model and exits 0', async (t) =
   const sampleLines = run.stdout.split('\n').filter((line) => line.startsWith('sample '));
   assert.equal(sampleLines.length, 2);
   for (const line of sampleLines) assert.match(line, /sample s-[0-9a-f]{12} \(run\): pass, requests 2/);
+
+  // The page is beside the Markdown report and is the Diagnosis rendered.
+  const diagnosis = JSON.parse(fs.readFileSync(path.join(dir, 'diagnosis.json'), 'utf8')) as Diagnosis;
+  assert.equal(fs.readFileSync(path.join(dir, 'report.html'), 'utf8'), diagnosisToHtml(diagnosis));
+
+  // `flakedx show` as a user runs it, told not to open: the three paths, and
+  // nothing else. (Opening itself is checked by hand: a test must not pop a
+  // browser onto the machine it runs on.)
+  const shown = await runCli(['show', dir, '--no-open']);
+  assert.equal(shown.code, 0, `stderr: ${shown.stderr}`);
+  assert.deepEqual(shown.stdout.trim().split('\n'), [
+    path.join(dir, 'diagnosis.json'),
+    path.join(dir, 'report.md'),
+    path.join(dir, 'report.html'),
+  ]);
+  assert.equal(shown.stderr, '');
 });
 
 test('the CLI accepts --max-stage 1a on the seeded Task and writes the experiment record', async (t) => {

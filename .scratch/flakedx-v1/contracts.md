@@ -295,7 +295,7 @@ Confidence is 95% throughout; alpha is 0.05; stated once in the report.
 
 ## 17. Diagnosis directory
 
-`runs/<diagnosisId>/` holds `request.json`, `diagnosis.json`, `state.json`, `samples/`, `experiments/` and a lock file.
+`runs/<diagnosisId>/` holds `request.json`, `diagnosis.json`, `state.json`, `samples/`, `experiments/` and a lock file. Beside them the diagnose module writes the two reports (section 21), `report.md` and `report.html`, rewritten with `diagnosis.json` after every stage.
 
 - `request.json`: `{ taskId, taskHash, flakedxVersion, config }`.
 - `diagnosis.json`: the Diagnosis (section 18), rewritten after every stage.
@@ -322,7 +322,7 @@ Experiment records:
   completeness: { complete, reachedStage: "0" | "1a" | "1b" | "2", reason },
   stage0: { k, passes, fails, voids, rate, failureBound },
   reverify: { flakyVerifier, unstableRuns: [sampleId] },
-  runs: [{ sampleId, outcome, verdict, stopped: "final" | "step-limit", steps: [{ step, actions: [{ name, args, occurrence }], observations: [text], isError, text? }] }],
+  runs: [{ sampleId, outcome, verdict, stopped: "final" | "step-limit", steps: [{ step, message?, actions: [{ name, args, occurrence }], observations: [text], isError, text? }] }],
   attribution: {
     value: "not-flaky" | "systematic" | "environment-direct" | "environment-indirect" | "model" | "mixed" | "undetermined",
     perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string], caveats: [string], detectionLimit, trials, divergence }],
@@ -337,6 +337,8 @@ Experiment records:
 ```
 
 A verdict's `basis` lists the experiment results that produced it, in words.
+
+A Step's `message` (ticket 14) is the Model's own text for that Step — what it said beside its Actions — never the history it was shown. It is `null` when the Model sent none, and absent in a Diagnosis written before ticket 14 (that Run's Tapes still hold it). It is at every Step; `text` below is the same words at a Step that made no tool call, kept for the divergence. Either is read through the Tape's blobs, so a reply too long to sit inline in a Tape's events is still read as its words.
 
 Amended 2026-12-25 (ticket 26), so that a Model verdict says what the Model did differently:
 
@@ -373,14 +375,14 @@ flakedx bench offline [--tasks DIR] [--replicates N] [--out DIR]
 flakedx bench live <task-dir>... [--k N] [--max-requests N] [--resume <result-dir>]     (ticket 16)
 flakedx bench report <result-file>... [--markdown]
 flakedx replay <diagnosis-dir> --sample <id> --mode scripted    (later tier)
-flakedx show <diagnosis-dir>
+flakedx show <diagnosis-dir> [--no-open]
 ```
 
 - Defaults: `--k 10`, `--max-stage 2`, `--provider groq`, `--out runs/`, no budget cap unless given.
 - A Diagnosis that reached the stage it was asked for is complete (exit 0) whatever that stage was. Exit 3 means it was stopped by the budget or a daily limit before reaching it.
 - Exit codes: 0 complete, 1 usage error, 2 apparatus or configuration failure, 3 incomplete.
 - Progress is printed per Sample: kind, outcome, requests used, and the budget if one is set.
-- `show` prints the artifact paths and opens the HTML report unless told not to.
+- `show` prints the artifact paths and opens the HTML report unless told not to. It prints the paths of the three reports (`diagnosis.json`, `report.md`, `report.html`), then opens `report.html` with the platform's default opener: `start` through `cmd` on Windows, `open` on macOS, `xdg-open` elsewhere. `--no-open` prints and stops. A directory written before ticket 14 has no `report.html`: its path is printed as absent and nothing is opened. Opening is never allowed to throw: what fails to open is said on stderr, and `show` exits 0 whenever the directory holds a `diagnosis.json`.
 - `bench offline` defaults: `--tasks tasks/`, `--replicates 10`, `--out runs/bench/offline`. Every replicate is a Diagnosis at the `diagnose` defaults above (k 10, max-stage 2, no cap) on the Task's own Policy Model. Exit 0 when every replicate is complete; 3 when some stopped by the budget or the allowance; 2 when a replicate failed, a Task under the directory could not be read, or no seeded Task was found. The result directory is locked while the benchmark runs, as a Diagnosis directory is.
 - `bench report` prints the score table from result files alone (section 22); `--markdown` prints the same table as Markdown. It exits 1, scoring nothing, for files it must not pool: the same Task twice, or a live result file, which this version does not score (ticket 16 builds it).
 
@@ -389,6 +391,13 @@ flakedx show <diagnosis-dir>
 - JSON: section 18.
 - Markdown: headline, the stage table, each verdict with its basis, Deciding steps, caveats, detection limit, cost. Every piece of Model or tool text sits in a fenced block.
 - HTML: one file, no external assets, no JavaScript. Steps are `<details>` elements. All text is escaped for its context (text node or attribute value). Nothing is embedded as data; the page is rendered on the server side.
+  - Written as `report.html`, beside the Markdown one, by a pure function of the Diagnosis (ticket 14).
+  - Sections, in order: the headline; the stage table; verdicts; Deciding steps; each Run as a timeline; caveats; the Detection limit; cost; what this does not show. A section with nothing to show is left out, and the table of contents with it.
+  - Model or tool text is escaped by one of two pure functions, never by neither: `escapeText` for a text node (`& < >`) and `escapeAttribute` for an attribute value (those, plus the double quote, the single quote, the backtick and the equals sign). Every attribute is written double-quoted.
+  - A Deciding step shows the failing Run's Observation first and the passing one beside it. A Step's body shows that Step's own Model message (`steps[].message`, section 18) and Observations, never the history the Model was shown.
+  - A Run's heading says when it stopped at its Step limit (`runs[].stopped`, section 18); a Run that ended with the Model's reply says nothing of how it ended.
+  - Beside a Model verdict that carries a `divergence` (section 18, ticket 26) the page says where its Run first differs, in the Markdown report's own sentence, with the Step a link into the Run's timeline; then the Run's own words or Action beside what the passing Runs did there, each as recorded; then that it is a difference, not a demonstrated cause. Where the Run differs nowhere, the sentence alone.
+  - A rate is drawn as server-rendered SVG only with its interval written in text beside it; pass and fail are coloured with the word always present.
 
 ## 22. Benchmark results
 

@@ -38,7 +38,7 @@ import {
   type ReverifyResult,
 } from '../experiments/index.ts';
 import { createBudget, createProviderModel, PRESETS, type Budget } from '../providers/index.ts';
-import { REPORT_FILE, diagnosisToMarkdown } from '../report/index.ts';
+import { HTML_REPORT_FILE, REPORT_FILE, diagnosisToHtml, diagnosisToMarkdown } from '../report/index.ts';
 import { loadTask, type LoadedTask } from '../task/index.ts';
 import { readTape, type Outcome } from '../tape/index.ts';
 import { answeredActions, assembleDiagnosis, summarizeRun } from './assemble.ts';
@@ -545,7 +545,7 @@ interface WriteDiagnosisInput {
   readonly stage2: StageStatus;
 }
 
-/** Writes `diagnosis.json`, `report.md` and the state's final status. */
+/** Writes `diagnosis.json`, the two reports rendered from it (`report.md`, `report.html`) and the state's final status. */
 async function writeDiagnosisFiles(input: WriteDiagnosisInput): Promise<Diagnosis> {
   const { services, diagnosisDir, task, config, state, runs, complete } = input;
   const diagnosis = assembleDiagnosis({
@@ -572,6 +572,13 @@ async function writeDiagnosisFiles(input: WriteDiagnosisInput): Promise<Diagnosi
     services,
     path.join(diagnosisDir, REPORT_FILE),
     diagnosisToMarkdown(diagnosis),
+  );
+  // The JSON is the record; the page is a view of it, written after it so
+  // the two never disagree for longer than one write.
+  await writeTextAtomic(
+    services,
+    path.join(diagnosisDir, HTML_REPORT_FILE),
+    diagnosisToHtml(diagnosis),
   );
   return diagnosis;
 }

@@ -544,3 +544,90 @@ before ticket 27 and count Stage 0's time only.
 The implementing agent built and tested all of this and was cut off by an
 account limit before writing this entry or closing the ticket. The numbers
 are from its runs, re-read from the result files.
+
+## 2026-12-25 — ticket 14: the HTML report, opened in a browser
+
+Ticket 14's last criterion is that the page is opened once by hand and the
+result recorded here. What was opened: `runs/d-c5d6778745bb/report.html`, the
+Diagnosis of the seeded Task `intermittent-tool-a` (k = 6, max-stage 2,
+services seed 1, no provider, so no request and no ledger entry). Attribution
+Environment (direct), 2 of 6 Runs failed. The file is 22 KB, one page, no
+script, nothing loaded from anywhere.
+
+The hand was the implementing agent's, not a person's. No human has looked at
+the page at the time of writing; the window is open on this machine for
+whoever does. Two browsers were used:
+
+| Browser | Version | How |
+| --- | --- | --- |
+| Microsoft Edge | 159.0.4402.78 | headless, screenshot |
+| Brave | 159.1.101.68 | headless, screenshot; then for real, through `flakedx show` |
+
+Brave is this machine's registered default for `.html`. Both are Chromium, so
+their agreement is not evidence about Firefox or Safari.
+
+What was seen:
+
+- The sections in the ticket's order, and a contents box whose nine links
+  each jump to their section.
+- Every rate beside its interval: `0.6667 (95% Wilson interval 0.3000 to
+  0.9032)`, next to a bar with the interval marked on it.
+- Under Deciding steps, the failing Run's answer on the left (`exit code 1`,
+  `build failed: the report compiler timed out`) and a passing replay's on the
+  right (`exit code 0`), with the basis above them: "differs from the Run in
+  every passing replay and in no failing replay (9 passing, 3 failing)".
+- Each Run as a timeline of folded Steps. Opening one shows that Step's own
+  words and that Step's Observation: "What the Model said", the Action, its
+  Arguments, the Observation. Nothing from the Steps before it.
+- At 620 px wide the side-by-side falls into one column and nothing is cut off.
+- A 360-character token with no space in it, put into a Step's Arguments in a
+  scratch copy, wraps inside its box instead of widening the page.
+
+The two headless screenshots of the page's top, Edge's and Brave's, hash the
+same (SHA-256 `020bf723…81e2`): same fonts, same engine, same pixels.
+
+**The check found a bug the tests had passed over.** The first real
+`flakedx show` printed the three paths, said `Opening …`, exited 0, and opened
+nothing. The opener started `cmd` without `detached`, and on Windows a child
+that is not detached is ended with its parent; the CLI exits a moment later,
+before `start` has handed the file to the browser. `launch` had answered
+`ok: true` because it was true: `cmd` had started. It was the wrong thing to
+be sure of.
+
+Fixed with `detached: true`, and a regression test that builds a launcher with
+the CLI's shape, one that exits at once, and waits for the file `start` was
+asked to write. After the fix `node bin/flakedx.ts show runs/d-c5d6778745bb`
+exited 0 and a Brave window opened, titled `FlakeDx Diagnosis d-c5d6778745bb -
+Intermittent tool, instance A`.
+
+Not checked from here, because it cannot be seen in a screenshot: the hover
+title on a folded Step, focus rings for keyboard use, and how the page prints.
+
+### Looked at again
+
+A second pair of eyes, after the implementing agent was cut off mid-review:
+`runs/d-5064e7501342/report.html`, the control Task `model-stochastic-a`
+under its Policy Model (k = 6), rendered by headless Edge
+(`--headless=new --screenshot`) and read as the image.
+
+What was seen, top to bottom: the byline (Task, hash, what was asked, that it
+is complete); a contents box of nine links; the headline — "Flaky: 1 of 6
+Runs failed. Attribution: Model" — with the pass rate beside its bar and its
+interval, and the one-sided bounds under it; the Experiments table, each stage
+with its counts, its rate and interval on a bar, and what it shows; Verdicts;
+Deciding steps; the start of the Runs.
+
+The Verdicts table is where the page earns its keep. The failing Run's
+Model verdict carries its basis, its Detection limit, and then, in words:
+"Where it differed: at Step 2 this Run took a different Action from every
+passing Run that reached it (5 passing Runs)." Beside it, in two boxes, this
+Run wrote `total.txt` with `126` and the passing Runs wrote it with `210`.
+The report says in a sentence that it is a difference and not a demonstrated
+cause. Nothing had to be opened but the one file.
+
+One cosmetic thing, not changed: in a narrow window the Run column of that
+table breaks the sample id across two lines.
+
+Still not checked from here: the hover title on a folded Step, focus rings,
+and how the page prints. And still no human has looked at it: both looks were
+an agent reading a screenshot.

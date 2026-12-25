@@ -4,6 +4,11 @@ import { FlakeDxError, systemServices } from '../core/index.ts';
 import { readReport, runOfflineBenchmark, scoreMarkdown, scoreTable } from '../bench/index.ts';
 import { runDiagnose } from '../diagnose/index.ts';
 import { parseArgs, USAGE, type BenchReportArgs, type ParsedCommand } from './args.ts';
+import { HTML_REPORT_FILE, REPORT_FILE } from '../report/index.ts';
+import { openWithDefaultApp, type LaunchResult } from './open.ts';
+
+export { launch, openWithDefaultApp, openerFor } from './open.ts';
+export type { LaunchResult, Opener } from './open.ts';
 
 /**
  * The command line (contracts section 20): argument parsing and dispatch.
@@ -18,13 +23,21 @@ export interface CliIo {
   err(line: string): void;
 }
 
+/** How the CLI opens a file with the platform's default opener; production asks the platform. */
+export type OpenFile = (file: string) => Promise<LaunchResult>;
+
+/** What `show` needs beyond the console: how to open a file. An edge to the desktop, so a test passes its own rather than opening a window; nothing the measured apparatus consumes is replaced. */
+export interface CliDeps {
+  readonly open?: OpenFile;
+}
+
 const defaultIo: CliIo = {
   out: (line) => console.log(line),
   err: (line) => console.error(line),
 };
 
 /** Runs one invocation and answers its exit code. Never throws. */
-export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Promise<number> {
+export async function runCli(argv: readonly string[], io: CliIo = defaultIo, deps: CliDeps = {}): Promise<number> {
   const parsed: ParsedCommand = parseArgs(argv);
   if (parsed.kind === 'usage-error') {
     io.err(`flakedx: ${parsed.message}`);
@@ -32,7 +45,7 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
     return 1;
   }
   if (parsed.kind === 'show') {
-    return show(parsed.diagnosisDir, io);
+    return show(parsed, io, deps.open ?? openWithDefaultApp);
   }
   if (parsed.kind === 'bench-report') {
     return guarded(io, () => benchReport(parsed, io));
@@ -98,16 +111,30 @@ async function benchReport(parsed: BenchReportArgs, io: CliIo): Promise<number> 
   return 0;
 }
 
-/** `flakedx show`: prints the artifact paths (ticket 14 opens the HTML). */
-function show(diagnosisDir: string, io: CliIo): number {
-  const dir = path.resolve(diagnosisDir);
-  if (!existsSync(path.join(dir, 'diagnosis.json'))) {
+/**
+ * `flakedx show` (contracts section 20): prints the paths of the three
+ * reports, then opens the page with the platform's default opener unless
+ * told not to. It exits 0 whenever the directory holds a Diagnosis: a page
+ * that is absent, or that will not open, is said on stderr and that is all.
+ */
+async function show(parsed: { readonly diagnosisDir: string; readonly open: boolean }, io: CliIo, openFile: OpenFile): Promise<number> {
+  const dir = path.resolve(parsed.diagnosisDir);
+  const json = path.join(dir, 'diagnosis.json');
+  if (!existsSync(json)) {
     io.err(`flakedx: configuration: ${dir} holds no Diagnosis (no diagnosis.json)`);
     return 2;
   }
-  for (const name of ['request.json', 'diagnosis.json', 'state.json', 'report.md', 'samples', 'experiments']) {
-    const file = path.join(dir, name);
+  const page = path.join(dir, HTML_REPORT_FILE);
+  for (const file of [json, path.join(dir, REPORT_FILE), page]) {
     io.out(existsSync(file) ? file : `${file} (absent)`);
   }
+  if (!parsed.open) return 0;
+  if (!existsSync(page)) {
+    io.err(`flakedx: ${page} is absent: this Diagnosis was written before HTML reports existed, so there is nothing to open.`);
+    return 0;
+  }
+  io.err(`Opening ${page} with the platform's default opener.`);
+  const result = await openFile(page);
+  if (!result.ok) io.err(`flakedx: could not open ${page}: ${result.reason}`);
   return 0;
 }

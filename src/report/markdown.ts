@@ -3,32 +3,39 @@ import { failureBound } from '../stats/index.ts';
 // produces, so report must not depend on it at run time.
 import type {
   AnswerView,
-  DecidingAction,
   Diagnosis,
-  DiagnosisAttribution,
   DiagnosisDecidingStep,
   Divergence,
   NextActionView,
   StepSeparation,
 } from '../diagnose/index.ts';
+import {
+  DIVERGENCE_NOTE,
+  agreementText,
+  attributionText,
+  costText,
+  detectionLimitText,
+  divergenceOwn,
+  divergenceSaid,
+  fixed,
+  hasModelVerdict,
+  headlineText,
+  modelName,
+  named,
+  probeLimitText,
+  rateText,
+  stageAtLeast,
+  stepsWithActions,
+  trialsInWords,
+} from './wording.ts';
 
 /**
  * The Markdown report (contracts section 21): generated from the Diagnosis
  * JSON by a pure function, so it is tested without running anything. Every
  * piece of Model or tool text sits in a fenced block whose fence is longer
- * than any run of backticks inside the text.
+ * than any run of backticks inside the text. What it says about the Diagnosis
+ * is `wording.ts`'s, shared with the HTML report.
  */
-
-/** The procedure's stage order, for "is this stage at least that one". */
-const STAGE_ORDER = ['0', '1a', '1b', '2'] as const;
-
-/** Whether `reached` is at least `wanted` in the procedure's order. */
-function stageAtLeast(
-  reached: Diagnosis['completeness']['reachedStage'],
-  wanted: '1a' | '1b' | '2',
-): boolean {
-  return STAGE_ORDER.indexOf(reached) >= STAGE_ORDER.indexOf(wanted);
-}
 
 /** Renders the whole Diagnosis as Markdown. */
 export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
@@ -37,7 +44,7 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
   const lines: string[] = [];
 
   lines.push(`# FlakeDx Diagnosis ${diagnosis.diagnosisId}`, '');
-  lines.push(...headline(diagnosis), '');
+  lines.push(headlineText(diagnosis), '');
   lines.push(
     `- Task: ${diagnosis.task.id} — ${diagnosis.task.title} (hash \`${diagnosis.task.hash}\`)`,
     `- Asked for: k = ${diagnosis.request.config.k}, max-stage ${diagnosis.request.config.maxStage}, ` +
@@ -106,143 +113,23 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** Appends a section's lines and the blank line that ends it; a section with nothing to say adds nothing. */
-function addSection(lines: string[], section: readonly string[]): void {
-  if (section.length > 0) lines.push(...section, '');
-}
-
-function headline(diagnosis: Diagnosis): string[] {
-  const { stage0 } = diagnosis;
-  const n = stage0.passes + stage0.fails;
-  if (n === 0) return ['No valid Run completed.'];
-  if (stage0.fails === 0) {
-    return [
-      `Not flaky: 0 of ${n} Runs failed. The unseen failure rate is at most ${fixed(stage0.failureBound)} (95%, one-sided).`,
-    ];
-  }
-  const f = stage0.fails;
-  const attribution = diagnosis.attribution;
-  const flakyVerifierLine =
-    stageAtLeast(diagnosis.completeness.reachedStage, '1a') && diagnosis.reverify.flakyVerifier
-      ? ` The Verifier is flaky: ${diagnosis.reverify.unstableRuns.length} of ${n} verdicts did not reproduce.`
-      : '';
-  if (f === n) {
-    // Every Run failed. The Attribution says whether that is a systematic
-    // failure or a flaky one every draw of Stage 0 happened to lose.
-    const value = attribution?.value ?? 'undetermined';
-    if (value === 'systematic') {
-      return [
-        `All ${n} Runs failed. Systematic: no failing Run has an Environment verdict, and the unseen pass rate ` +
-          `is at most ${fixed(failureBound(stage0.passes, n))} (95%, one-sided).${flakyVerifierLine}`,
-      ];
-    }
-    const decided = environmentVerdicts(attribution);
-    const reading =
-      value === 'undetermined'
-        ? `All ${n} Runs failed. Not yet called systematic.`
-        : `All ${n} Runs failed, but the failure is not systematic: ${decided} of ${f} failing Runs ` +
-          'have an Environment verdict.';
-    return [`${reading}${flakyVerifierLine} Attribution: ${attributionText(diagnosis)}.`];
-  }
-  return [
-    `Flaky: ${f} of ${n} Runs failed.${flakyVerifierLine} Attribution: ${attributionText(diagnosis)}.`,
-  ];
-}
-
-function environmentVerdicts(attribution: DiagnosisAttribution | null): number {
-  if (attribution === null) return 0;
-  return attribution.counts['environment-direct'] + attribution.counts['environment-indirect'];
-}
-
-/** The Attribution in words: its value, and how the failing Runs divide. */
-function attributionText(diagnosis: Diagnosis): string {
-  const f = diagnosis.stage0.fails;
-  const failing = `of ${f} failing Run${f === 1 ? '' : 's'}`;
-  const attribution = diagnosis.attribution;
-  if (attribution === null) return `undetermined — ${f === 1 ? '1 failing Run has' : `all ${f} failing Runs have`} no verdict`;
-  const { value, counts, perRun } = attribution;
-  switch (value) {
-    case 'not-flaky':
-      return 'not-flaky';
-    case 'environment-direct':
-      return `Environment (direct) — ${counts['environment-direct']} ${failing}`;
-    case 'environment-indirect':
-      return `Environment (indirect) — ${counts['environment-indirect']} ${failing}`;
-    case 'model':
-      return (
-        `Model — ${counts.model} ${failing}; ` +
-        'nothing in the Environment was shown to differ between passing and failing'
-      );
-    case 'mixed':
-      return (
-        `mixed — ${counts['environment-direct']} Environment (direct), ` +
-        `${counts['environment-indirect']} Environment (indirect), ${counts.model} Model`
-      );
-    case 'systematic':
-      return 'systematic';
-    case 'undetermined': {
-      const undecided = perRun.filter((one) => one.verdict === null);
-      const settled = perRun.filter((one) => one.verdict !== null);
-      const decided = settled.map((one) => `${one.sampleId} is ${one.verdict}`).join('; ');
-      return (
-        `undetermined — ${undecided.length} ${failing} ${undecided.length === 1 ? 'has' : 'have'} no verdict` +
-        ` (${undecided.map((one) => one.sampleId).join(', ')})` +
-        (settled.length > 0 ? `; ${decided}` : '')
-      );
-    }
-  }
-}
-
-function hasModelVerdict(diagnosis: Diagnosis): boolean {
-  return diagnosis.attribution?.perRun.some((one) => one.verdict === 'model') === true;
-}
-
-/**
- * The Cost section. The duration line says exactly what it counts: the whole,
- * and the same time stage by stage with how many Samples of each. It is in
- * whole milliseconds, as the Diagnosis holds it, so the parts add up to the
- * whole on the page. While any Sample ran that is not in it, the line does
- * not say "all Samples", and each thing left out is said in words beneath it.
- */
+/** The Cost section: what was spent, and the duration with exactly what it counts (`costText`). */
 function costLines(diagnosis: Diagnosis): string[] {
-  const { cost } = diagnosis;
-  const parts = cost.durationByStage.map(
-    (one) => `stage ${one.stage}'s ${stageSamples(one, diagnosis)} (${milliseconds(one.durationMs)})`,
-  );
-  const scope = cost.uncounted.length === 0 ? 'across all Samples' : 'across the Samples that are recorded';
+  const cost = costText(diagnosis);
   return [
     '## Cost',
     '',
     `- requests: ${cost.requests}`,
     `- tokens: ${cost.tokens}`,
-    `- duration: ${milliseconds(cost.durationMs)} ${scope}${parts.length > 0 ? `: ${parts.join(', ')}` : ''}`,
+    `- duration: ${cost.duration}`,
     ...cost.uncounted.map((sentence) => `- not in that duration: ${sentence}`),
     '',
   ];
 }
 
-/** A stage's Samples by their number and kind: "10 Runs", "1 Run and 1 Void", "50 Verifier re-checks", "12 Scripted replays", "20 live probes". */
-function stageSamples(one: Diagnosis['cost']['durationByStage'][number], diagnosis: Diagnosis): string {
-  const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
-  switch (one.stage) {
-    case '0': {
-      // Stage 0's Samples are its valid Runs and its Voids, a budget Void included.
-      const runs = diagnosis.stage0.passes + diagnosis.stage0.fails;
-      const voids = one.samples - runs;
-      return voids === 0 ? plural(runs, 'Run') : runs === 0 ? plural(voids, 'Void') : `${plural(runs, 'Run')} and ${plural(voids, 'Void')}`;
-    }
-    case '1a':
-      return plural(one.samples, 'Verifier re-check');
-    case '1b':
-      return plural(one.samples, 'Scripted replay');
-    case '2':
-      return plural(one.samples, 'live probe');
-  }
-}
-
-/** A duration in whole milliseconds, as the Diagnosis holds it: no rounding, so the parts of the cost line add up to its whole. */
-function milliseconds(durationMs: number): string {
-  return `${durationMs} ms`;
+/** Appends a section's lines and the blank line that ends it; a section with nothing to say adds nothing. */
+function addSection(lines: string[], section: readonly string[]): void {
+  if (section.length > 0) lines.push(...section, '');
 }
 
 /** The Stage 1a section, when the Diagnosis reached Stage 1a. */
@@ -368,12 +255,7 @@ function stage2(diagnosis: Diagnosis): string[] {
     lines.push('No material key sat on a failing path.', '');
   }
   if (!nothingToAsk) {
-    const limit = probe.detectionLimit;
-    lines.push(
-      `Detection limit over ${limit.trials} live repetitions per failing-path key: a misbehaviour rate of ` +
-        `${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`,
-      '',
-    );
+    lines.push(probeLimitText(probe.detectionLimit), '');
   }
   if (byClass.unprobed > 0) {
     lines.push(
@@ -403,13 +285,7 @@ function verdicts(diagnosis: Diagnosis): string[] {
     lines.push(`- Run ${one.sampleId} — ${one.verdict ?? 'no verdict'}`);
     for (const basis of one.basis) lines.push(`  - basis: ${basis}`);
     if (one.detectionLimit !== null) {
-      const trials = one.trials;
-      const madeOf =
-        trials === null
-          ? ''
-          : ` (${trials.replays} replays, ${trials.liveProbes} live probes, ` +
-            `${trials.recordedAnswers} recorded answers at the Request keys on this Run's path)`;
-      lines.push(`  - ${detectionLimitText(one.detectionLimit, madeOf)}`);
+      lines.push(`  - ${detectionLimitText(one.detectionLimit, trialsInWords(one.trials))}`);
     }
     for (const caveat of one.caveats) lines.push(`  - caveat: ${caveat}`);
     // What the Model did differently: the one thing an Environment verdict has
@@ -422,49 +298,21 @@ function verdicts(diagnosis: Diagnosis): string[] {
 /**
  * Where a Model verdict's Run first differs from every passing Run. The Run's
  * own words and the passing Runs' tool calls are both the Model's text, so
- * they sit in one fence; the sentences around it are the report's own.
+ * they sit in one fence; the sentences around it are the report's own, said
+ * by `wording.ts` so that the HTML report says the same.
  */
 function divergenceLines(divergence: Divergence): string[] {
-  const many = `${divergence.comparedWith} passing Run${divergence.comparedWith === 1 ? '' : 's'}`;
-  const step = divergence.step ?? 0;
-  const lead =
-    divergence.kind === 'none'
-      ? divergence.comparedWith === 0
-        ? 'nowhere. There was no passing Run to compare with.'
-        : `nowhere. No Step separates this Run from every passing Run (${many} compared).`
-      : divergence.kind === 'step-limit'
-        ? `after Step ${step - 1} this Run reached its Step limit and stopped, where every passing Run went on (${many}).`
-        : divergence.kind === 'action'
-          ? `at Step ${step} this Run took a different Action from every passing Run that reached it (${many}).`
-          : divergence.kind === 'malformed'
-            ? `at Step ${step} this Run made ${divergence.run}, where every passing Run that reached it went on (${many}).`
-            : `at Step ${step} this Run ${divergence.run}, where every passing Run that reached it did otherwise (${many}).`;
-  const lines = [`  - where it differed: ${lead}`];
+  const { before, step, after } = divergenceSaid(divergence);
+  const lines = [`  - where it differed: ${before}${step}${after}`];
   if (divergence.kind === 'none') return lines;
   const label = 'passing Runs: ';
-  const own = divergence.text === null ? divergence.run : `${divergence.run} — "${divergence.text}"`;
   const shown = [
-    ...(divergence.kind === 'step-limit' ? [] : [`this Run:     ${own}`]),
+    ...(divergence.kind === 'step-limit' ? [] : [`this Run:     ${divergenceOwn(divergence)}`]),
     ...divergence.passing.map((words, index) => `${index === 0 ? label : ' '.repeat(label.length)}${words}`),
   ];
   lines.push(fence(shown.join('\n'), 'text'));
-  lines.push(
-    'Read from the Tapes: the earliest Step at which the Run differs from every passing Run that reached it. ' +
-      'A difference, not a demonstrated cause.',
-    '',
-  );
+  lines.push(DIVERGENCE_NOTE, '');
   return lines;
-}
-
-/** The Detection limit over a number of trials, as one sentence. */
-function detectionLimitText(
-  limit: { readonly trials: number; readonly at50: number; readonly at95: number },
-  trialsInWords: string,
-): string {
-  return (
-    `Detection limit over ${limit.trials} trials${trialsInWords}: a misbehaviour rate of ${fixed(limit.at50)} ` +
-    `would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`
-  );
 }
 
 /** The Deciding steps of every failing Run that has a verdict, and whether the Runs agree (spec section J). */
@@ -472,7 +320,7 @@ function decidingSteps(diagnosis: Diagnosis): string[] {
   if (diagnosis.decidingSteps.length === 0) return [];
   const lines = ['## Deciding steps', ''];
   for (const entry of diagnosis.decidingSteps) lines.push(...decidingStepLines(entry));
-  return [...lines, ...agreementLines(diagnosis)];
+  return [...lines, '', agreementText(diagnosis)];
 }
 
 function decidingStepLines(entry: DiagnosisDecidingStep): string[] {
@@ -491,14 +339,14 @@ function decidingStepLines(entry: DiagnosisDecidingStep): string[] {
         : [`- Run ${entry.sampleId} — none. ${evidence.note}`];
     case 'replay':
       return [
-        `- Run ${entry.sampleId} — replay: ${namedSteps(entry, evidence.steps.map((one) => [one.step, one.run.length] as const))}. ` +
+        `- Run ${entry.sampleId} — replay: ${namedSteps(entry, evidence.steps)}. ` +
           'The Step differs from the Run in every passing replay and in no failing replay ' +
           `(${evidence.passingReplays} passing, ${evidence.failingReplays} failing).`,
         ...separationLines(evidence.steps),
       ];
     case 'separating-set':
       return [
-        `- Run ${entry.sampleId} — separating set: ${namedSteps(entry, evidence.steps.map((one) => [one.step, one.run.length] as const))}. ` +
+        `- Run ${entry.sampleId} — separating set: ${namedSteps(entry, evidence.steps)}. ` +
           'No single Step differs from the Run in every passing replay and in no failing replay ' +
           `(${evidence.passingReplays} passing, ${evidence.failingReplays} failing).`,
         ...separationLines(evidence.steps),
@@ -523,17 +371,12 @@ function decidingStepLines(entry: DiagnosisDecidingStep): string[] {
 }
 
 /** The Steps an entry names, each with its own Actions: "Step 1 — build_report (call 1); Step 2 — write_file (call 1)". */
-function namedSteps(
-  entry: DiagnosisDecidingStep,
-  steps: readonly (readonly [number, number])[],
-): string {
-  let cursor = 0;
-  return steps
-    .map(([step, count]) => {
-      const actions = entry.actions.slice(cursor, cursor + count);
-      cursor += count;
-      return `Step ${step} — ${named(actions)}`;
-    })
+function namedSteps(entry: DiagnosisDecidingStep, steps: readonly StepSeparation[]): string {
+  return stepsWithActions(
+    entry,
+    steps.map((one) => ({ step: one.step, count: one.run.length })),
+  )
+    .map(({ step, actions }) => `Step ${step} — ${named(actions)}`)
     .join('; ');
 }
 
@@ -547,10 +390,6 @@ function separationLines(steps: readonly StepSeparation[]): string[] {
   ]);
 }
 
-function named(actions: readonly DecidingAction[]): string {
-  return actions.map((action) => `${action.tool} (call ${action.occurrence})`).join(', ');
-}
-
 /** One side's answers, each in its own fence, under a heading. */
 function answerLines(heading: string, answers: readonly AnswerView[]): string[] {
   return answers.flatMap((answer) => [`  ${heading}:`, fence(answer.text, 'text')]);
@@ -560,66 +399,6 @@ function answerLines(heading: string, answers: readonly AnswerView[]): string[] 
 function nextActionText(next: NextActionView | null): string {
   if (next === null) return ' nothing — the Run ended.';
   return ` \`${next.tool}\`, args:\n${fence(JSON.stringify(next.args, null, 2), 'json')}`;
-}
-
-/**
- * Whether the failing Runs agree on their Deciding steps. A local twin of the
- * diagnose module's `decidingStepsSummary`: this module's dependency on
- * `diagnose` is type-only (ticket 07), and `diagnose` imports this one to
- * write the report. To be lifted when a third needs it.
- */
-function agreementLines(diagnosis: Diagnosis): string[] {
-  const failing = diagnosis.runs.filter((run) => run.outcome === 'fail').map((run) => run.sampleId);
-  const decided = failing.filter((sampleId) => diagnosis.decidingSteps.some((entry) => entry.sampleId === sampleId));
-  const perRun = decided.map((sampleId) => ({
-    sampleId,
-    actions: diagnosis.decidingSteps.find((entry) => entry.sampleId === sampleId && entry.actions.length > 0)?.actions ?? [],
-  }));
-  const withSteps = perRun.filter((one) => one.actions.length > 0);
-  const pending = failing.filter((sampleId) => !decided.includes(sampleId));
-  const pendingText =
-    pending.length === 0 ? '' : ` (${pending.map((sampleId) => `Run ${sampleId}`).join(', ')} has no verdict yet.)`;
-  const agree = perRun.every((one) => sameActions(one.actions, perRun[0]?.actions ?? []));
-  if (agree) {
-    return [
-      '',
-      withSteps.length > 0
-        ? `The failing Runs agree on the Deciding step: ${named(withSteps[0]!.actions)}.${pendingText}`
-        : `The failing Runs agree: none has a Deciding step.${pendingText}`,
-    ];
-  }
-  return [
-    '',
-    'The failing Runs disagree on the Deciding step: ' +
-      perRun.map((one) => `Run ${one.sampleId} names ${one.actions.length > 0 ? named(one.actions) : 'none'}`).join('; ') +
-      '.',
-  ];
-}
-
-function sameActions(a: readonly DecidingAction[], b: readonly DecidingAction[]): boolean {
-  return (
-    a.length === b.length &&
-    a.every((action, index) => {
-      const other = b[index];
-      return other !== undefined && other.tool === action.tool && other.occurrence === action.occurrence;
-    })
-  );
-}
-
-
-function modelName(diagnosis: Diagnosis): string {
-  const { provider, model } = diagnosis.request.config;
-  if (provider === null) return 'the Task policy Model';
-  return model === null ? `${provider} (preset default)` : `${provider}/${model}`;
-}
-
-function rateText(proportion: number | undefined, interval: { lower: number; upper: number } | null): string {
-  if (proportion === undefined || interval === null) return '— (no valid Run)';
-  return `${fixed(proportion)} (95% Wilson interval ${fixed(interval.lower)} to ${fixed(interval.upper)})`;
-}
-
-function fixed(value: number | null): string {
-  return value === null ? '—' : value.toFixed(4);
 }
 
 /** A fenced block whose fence cannot occur inside the text it guards. */
