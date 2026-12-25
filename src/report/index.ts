@@ -11,3 +11,5 @@ export { diagnosisToMarkdown } from './markdown.ts';
 
 /** The Markdown report's file name, beside `diagnosis.json`. */
 export const REPORT_FILE = 'report.md';
+
+export { escapeAttribute, escapeText } from './escape.ts';
