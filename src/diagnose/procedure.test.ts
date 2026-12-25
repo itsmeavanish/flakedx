@@ -11,6 +11,7 @@ import type { Outcome } from '../tape/index.ts';
 import {
   decideProcedure,
   type DiagnosisAction,
+  type DiagnosisAttribution,
   type DiagnosisRun,
   type DiagnosisStep,
   type NextActionView,
@@ -654,4 +655,111 @@ test('a Run that is both verifier-unstable and replay-passing reports both route
       ],
     ],
   );
+});
+
+// ---- the Attribution for the Task -------------------------------------------
+
+test('the Attribution table: every row, as data', () => {
+  const noCounts = { 'environment-direct': 0, 'environment-indirect': 0, model: 0 };
+  const steeredProbe = { entries: [key({ tool: 'fetch', classification: 'semantic' })], problems: [] };
+  const steered = consultingRun('s-f3', 'fail', FETCHED, WROTE_SEVEN);
+  const steeredBy = consultingRun('s-p3', 'pass', FETCHED_OTHERWISE, WROTE_NINE);
+  const directByReplay = buildingRun('s-f4', 'fail', BUILD_FAILED, true);
+  const replayPassing = replaysOf([directByReplay], { 's-f4': [{ outcome: 'pass' }, { outcome: 'fail' }] }, 2);
+  const cases: readonly {
+    name: string;
+    input: ProcedureInput;
+    value: DiagnosisAttribution['value'];
+    verdicts: readonly (Verdict | null)[];
+    counts: DiagnosisAttribution['counts'];
+  }[] = [
+    {
+      name: 'f = 0: not-flaky',
+      input: inputOf({ runs: [writingRun('s-a', 'pass'), writingRun('s-b', 'pass')] }),
+      value: 'not-flaky',
+      verdicts: [],
+      counts: noCounts,
+    },
+    {
+      name: 'every failing Run is verifier-unstable: Environment (direct)',
+      input: inputOf({
+        runs: [writingRun('s-p', 'pass'), writingRun('s-f1', 'fail'), writingRun('s-f2', 'fail')],
+        reverify: reverifyOf([writingRun('s-p', 'pass'), writingRun('s-f1', 'fail'), writingRun('s-f2', 'fail')], ['s-f1', 's-f2']),
+      }),
+      value: 'environment-direct',
+      verdicts: ['environment-direct', 'environment-direct'],
+      counts: { 'environment-direct': 2, 'environment-indirect': 0, model: 0 },
+    },
+    {
+      name: 'every failing Run is steered: Environment (indirect)',
+      input: inputOf({ runs: [steeredBy, steered], probe: steeredProbe }),
+      value: 'environment-indirect',
+      verdicts: ['environment-indirect'],
+      counts: { 'environment-direct': 0, 'environment-indirect': 1, model: 0 },
+    },
+    {
+      name: 'no failing Run has an Environment verdict, and some do pass: Model',
+      input: inputOf({ runs: [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')] }),
+      value: 'model',
+      verdicts: ['model'],
+      counts: { 'environment-direct': 0, 'environment-indirect': 0, model: 1 },
+    },
+    {
+      name: 'every Run failed and no failing Run has an Environment verdict: systematic',
+      input: inputOf({ runs: [writingRun('s-f1', 'fail'), writingRun('s-f2', 'fail')] }),
+      value: 'systematic',
+      verdicts: ['model', 'model'],
+      counts: { 'environment-direct': 0, 'environment-indirect': 0, model: 2 },
+    },
+    {
+      name: 'every Run failed, and one Run\u2019s replays passed: not systematic, mixed with the counts',
+      input: inputOf({ runs: [directByReplay, writingRun('s-f2', 'fail')], replays: [...replayPassing, ...replaysOf([writingRun('s-f2', 'fail')])] }),
+      value: 'mixed',
+      verdicts: ['environment-direct', 'model'],
+      counts: { 'environment-direct': 1, 'environment-indirect': 0, model: 1 },
+    },
+    {
+      name: 'every Run failed, and one Run is verifier-unstable: not systematic, mixed with the counts',
+      input: inputOf({
+        runs: [writingRun('s-f1', 'fail'), writingRun('s-f2', 'fail')],
+        reverify: reverifyOf([writingRun('s-f1', 'fail'), writingRun('s-f2', 'fail')], ['s-f1']),
+      }),
+      value: 'mixed',
+      verdicts: ['environment-direct', 'model'],
+      counts: { 'environment-direct': 1, 'environment-indirect': 0, model: 1 },
+    },
+    {
+      name: 'every Run failed, and every Run is verifier-unstable: Environment (direct), not systematic',
+      input: inputOf({
+        runs: [writingRun('s-f1', 'fail'), writingRun('s-f2', 'fail')],
+        reverify: reverifyOf([writingRun('s-f1', 'fail'), writingRun('s-f2', 'fail')], ['s-f1', 's-f2']),
+      }),
+      value: 'environment-direct',
+      verdicts: ['environment-direct', 'environment-direct'],
+      counts: { 'environment-direct': 2, 'environment-indirect': 0, model: 0 },
+    },
+    {
+      name: 'failing Runs with different verdicts: mixed, with the counts',
+      input: inputOf({
+        runs: [steeredBy, steered, directByReplay, writingRun('s-f2', 'fail')],
+        replays: [...replaysOf([steered]), ...replayPassing, ...replaysOf([writingRun('s-f2', 'fail')])],
+        probe: steeredProbe,
+      }),
+      value: 'mixed',
+      verdicts: ['environment-indirect', 'environment-direct', 'model'],
+      counts: { 'environment-direct': 1, 'environment-indirect': 1, model: 1 },
+    },
+  ];
+  for (const one of cases) {
+    const result = decideProcedure(one.input);
+    assert.equal(result.attribution.value, one.value, one.name);
+    assert.deepEqual(result.attribution.perRun.map((entry) => entry.verdict), [...one.verdicts], one.name);
+    assert.deepEqual(result.attribution.counts, one.counts, one.name);
+    // The per-Run list names the failing Runs, in collection order, and nothing else.
+    assert.deepEqual(
+      result.attribution.perRun.map((entry) => entry.sampleId),
+      one.input.runs.filter((run) => run.outcome === 'fail').map((run) => run.sampleId),
+      one.name,
+    );
+  }
 });

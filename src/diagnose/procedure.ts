@@ -100,7 +100,6 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
   const failing = input.runs.filter((run) => run.outcome === 'fail');
   const decided = failing.map((run) => decideRun(run, input));
   const verdicts = decided.map((one) => one.verdict);
-  const first = verdicts[0] ?? null;
   const perRun: RunVerdict[] = decided.map((one, index) => ({
     sampleId: failing[index]!.sampleId,
     verdict: one.verdict,
@@ -110,7 +109,7 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
   }));
   return {
     attribution: {
-      value: first !== null && verdicts.every((verdict) => verdict === first) ? first : 'undetermined',
+      value: attributionFor(input.runs.length, verdicts),
       perRun,
       counts: tally(verdicts),
     },
@@ -150,6 +149,23 @@ function methodLimits(decided: readonly RunDecision[], input: ProcedureInput): s
     "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
     'State outside the sandbox and the time of day are never tested.',
   ];
+}
+
+/**
+ * The Attribution for the Task (spec section J's table, first row to match):
+ * not-flaky at f = 0; undetermined while any failing Run lacks a verdict;
+ * systematic only when every Run failed and no failing Run has an Environment
+ * verdict — so a task whose every Run failed is flaky, not systematic, as soon
+ * as one verdict did not reproduce or one replay passed.
+ */
+function attributionFor(n: number, verdicts: readonly (Verdict | null)[]): DiagnosisAttribution['value'] {
+  const f = verdicts.length;
+  if (f === 0) return 'not-flaky';
+  if (verdicts.some((verdict) => verdict === null)) return 'undetermined';
+  const environment = (verdict: Verdict | null): boolean => verdict === 'environment-direct' || verdict === 'environment-indirect';
+  if (f === n && !verdicts.some(environment)) return 'systematic';
+  const decided = verdicts.filter((verdict): verdict is Verdict => verdict !== null);
+  return decided.every((verdict) => verdict === decided[0]) ? decided[0]! : 'mixed';
 }
 
 function tally(verdicts: readonly (Verdict | null)[]): DiagnosisAttribution['counts'] {
