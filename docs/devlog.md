@@ -228,3 +228,181 @@ per arm is a small sample: the intervals above are wide, and they say the
 arms differ, not by how much.
 
 Cost of the thread: 54 requests of the day's 74 used so far.
+
+## 2026-12-25 — a2 holds, and the control finds its own flake
+
+The second candidate for the live control ran under profile a2: k = 5, Stage
+0 only, 24 requests. Two things came back.
+
+**a2 holds in the real loop.** Not one generation was refused in 24 requests,
+the second turns included. Under a1 the second turn had been refused more than
+half the time.
+
+**The candidate is flaky on its own.** The first one passed 6 of 6, so the
+rules got harder: prices are per pack with a partial pack billed whole, one
+cart line is a note, one is backordered, and the discount threshold is
+crossed. This one passed **4 of 5**.
+
+The Tape says what the one failure was, and it was not arithmetic. All five
+Runs worked out 93.84, packs and skips and discount alike. The failing Run
+read the three files, computed the right total, and then **replied with it as
+text** instead of writing `total.txt`. A Model-side decision in a deterministic
+Environment: the control this Task was meant to be.
+
+What it does not show: the rate. One in five is a small number (the interval
+on the failure rate runs from 0.04 to 0.62), and at one in five a Diagnosis at
+k = 8 sees no failure about once in six. So the k = 8 Diagnosis that gets
+committed will not be recorded on this candidate alone: a harder setting —
+shipping per pack, and a second file the Task requires — is measured first,
+and whichever setting sits nearer the middle is the one recorded. The tuning
+is the difficulty knob ticket 16 asks for; each setting is kept in the
+history.
+
+The day closed at 98 of 100 requests.
+
+## 2026-12-25 — ticket 18: the first Environment (indirect)
+
+`tasks/volatile-steering-a` is the fourth seeded Task and the first whose
+correct answer is Environment (indirect). Its opaque tool is a task tool,
+`tools/lookup_runtime.mts`, standing in for a package registry. On three draw
+seeds in ten a stale replica answers with the previous release. Both answers
+are successes (well-formed JSON, no error) and neither says which it is; only
+`recommended` differs, `4.21.0` against `4.19.2`. The Policy Model has no draw
+of its own: it asks once and writes the version it was told to `runtime.txt`.
+The Verifier is deterministic and wants `4.21.0`.
+
+At services seed 1, k = 6, with the replay and Probe counts shrunk to 3 as the
+spec lets a test do:
+
+| Stage | Result |
+| --- | --- |
+| 0, Reproduce | 4 of 6 Runs passed, 2 failed |
+| 1a, Re-verify | the Verifier is stable: 0 of 6 verdicts moved |
+| 1b, Re-execute | 0 of 3 replays passed, for each failing Run |
+| 2, Probe | 1 Request key, semantic |
+| Attribution | Environment (indirect), 2 of 2 failing Runs |
+| Deciding step | Step 1, `lookup_runtime` (call 1), steered; both Runs agree |
+
+Cost: 18 requests, all Stage 0's. The Deciding step carries both splits. The
+Answer split: the failing Run was told `4.19.2`, every passing Run `4.21.0`.
+The Reaction split: the failing Run then wrote `4.19.2`, every passing Run
+`4.21.0`.
+
+Four things in it are worth more than the headline.
+
+**The failure looks like the Model's mistake.** On a failing workspace the
+Verifier says `expected 4.21.0, found "4.19.2"`. Read the final workspace
+alone and the Model pinned the wrong version. Read the Tape and the Model did
+the right thing with the answer it got. That is the whole class, and it is why
+the verdict asks for both splits: the Answer split shows the Environment spoke
+differently, and only the Reaction split shows that the Model's Action went
+with it.
+
+**No replay can pass, and a replay's Tape says why.** A Scripted replay
+re-issues the recorded Actions with no Model. It asked the registry again, and
+in 3 of the 6 replays the primary answered `4.21.0`. The next Action was still
+the recorded write of `4.19.2`, and all 6 failed: a right answer that arrives
+after the Model has acted cannot undo the Action it caused. That is what
+separates this class from the Intermittent tool, whose failing Actions pass
+when re-issued (on this same services seed and k: 3 of 3 replays for one
+failing Run, 2 of 3 for the other). There the Actions were enough and the
+answer was not. Here the answer got into the Actions.
+
+**The report did not name its own evidence.** The steered Deciding step said
+"An Answer split and a Reaction split both sit here" and then printed the
+answers and the next Actions with no word saying which was which. This Task
+produced the first real steered report, and that is where it showed. Each
+half now carries the split's name. Words only: the same evidence in the same
+order, the Diagnosis JSON unchanged.
+
+**When every Run gets the stale answer, FlakeDx says systematic.** Services
+seed 2, k = 2: both Runs were answered by the replica, both failed. The Probe
+still classified the key semantic, with both answers in its pool (two of the
+six replays were answered by the primary, and failed all the same). But an
+Answer split and a Reaction split are each a comparison against a passing
+Run, and there was none. Each verdict is Model, with the caveat `Step 1:
+volatile key lookup_runtime (call 1) is semantic, but was not shown to steer:
+no comparison (no passing Run asked the same Request key)`. The procedure
+followed its table exactly and I did not bend it: claiming steering with
+nothing to compare against is the kind of claim ADR-0001 refuses. At a 30%
+stale rate this draw has probability 0.3^k: 9 in 100 at k = 2, 7 in 10,000
+at k = 6, 6 in a million at the default k = 10. Both it and the all-pass
+reading are pinned by a test, so the limit is on the record and not in a
+footnote.
+
+What is not shown:
+
+- The steered Step is observed on the Tape, not tested. The Frozen world that
+  would test it is a later tier, and the report carries no caveat saying so:
+  the spec asks for caveats beside Model verdicts, and this is none.
+- The Policy Model never doubts a version and never asks twice, because it was
+  written that way. A real Model might do either. Nothing here is a result
+  about real Models.
+- Through the CLI at the default ask (k = 10, 12 replays, 20 live probes), on
+  the system rng, so one draw and not a fixed seed: 7 of 10 passed, 3 of 3
+  failing Runs steered, 0 of 12 replays each, 30 requests.
+- The steered section of the Markdown report lists every passing Run once in
+  each split. At k = 10 that was 7 answers and 7 next Actions for each of 3
+  failing Runs. Complete, and long.
+
+One thing for whoever writes the next instance: a task tool's randomness is a
+stream forked under the tool's own name, so the name is part of the Task's
+behaviour. Rename `lookup_runtime` and other draw seeds go stale; every pinned
+outcome here would move.
+
+## 2026-12-25 — a Model verdict says what the Model did
+
+The one failure of the day's last measurement was the interesting kind: the
+Model had worked out 93.84, all five Runs had, and this one **said it**
+instead of writing the file. A Model verdict, said plainly, would have read
+"Model, no Deciding step found" — true, and useless to anyone who did not
+open the Tape.
+
+An Environment verdict names its Deciding step. A Model verdict now names the
+earliest Step at which the failing Run differs from every passing Run that
+reached it, and what each side did there:
+
+- a reply where every passing Run acted
+- a different Action
+- a decision that could not be executed
+- the Step limit, where every passing Run went on
+
+For today's Run the report will say: at Step 4 this Run replied with no tool
+call — "The order total is **93.84**." — where every passing Run that reached
+it wrote `total.txt`. The Run's own words and the passing Runs' tool calls
+are both the Model's text, so they sit in a fence.
+
+It describes and does not decide. The sentence beside it says so: the earliest
+difference is read from the Tapes; it is a difference, not a demonstrated
+cause. Steps compare by position, the way a Run's own replays do.
+
+Two things the tests caught while building it. A decision can talk and act at
+once, so "a Step's text" is kept only where the Step made no tool call — the
+contract wording was wrong before the code was. And a spread leaked a helper
+field into a pinned shape; the shapes are pinned so that it would.
+
+## 2026-12-25 — the evidence scanner, and a flaky test of our own
+
+Before evidence is committed it has to be shown free of secrets, and until
+now that was a grep typed by hand. `scripts/scan-evidence.ts` replaces it. It
+searches for the real key's value (read from the environment, never printed),
+for any token shaped like a provider key, and for account identifiers — a
+Groq 429 names the organisation, and a body copied verbatim carries it. A
+finding names the file, the line and what matched, never the value. On the
+156 files committed under `docs/evidence/` it finds nothing, with the real
+key searched for.
+
+The pure part is tested with planted material; the script itself was checked
+the same way, on a scratch directory with a key-shaped token and an
+organisation id in it.
+
+And one for the record. In one full run of the suite on this machine — with
+three agents each running a suite in another worktree at the same time — one
+test failed that had passed on every run before: "a generation the provider
+refuses reaches the loop as the Model's own malformed decision". It passed
+three times alone and in two further full runs. I did not capture which
+assertion failed, so I cannot say what it was: the likeliest cause is a real
+timer in a test that races a local socket under load. It is written down
+because a project about flaky tests should not shrug at one of its own, and
+because "it passed when I ran it again" is exactly the evidence this project
+exists to refuse.

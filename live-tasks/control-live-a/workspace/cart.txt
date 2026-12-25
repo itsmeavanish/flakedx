@@ -1,4 +1,4 @@
-A-17 widget x4
-B-22 gadget x3
-A-17 widget x2
-C-09 doohickey x5 (backordered)
+A-17 widget x13
+B-22 gadget x5
+# D-31 gizmo x2 reserved for another order
+B-22 gadget x4 (backordered)

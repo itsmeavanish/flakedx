@@ -320,10 +320,10 @@ Experiment records:
   completeness: { complete, reachedStage: "0" | "1a" | "1b" | "2", reason },
   stage0: { k, passes, fails, voids, rate, failureBound },
   reverify: { flakyVerifier, unstableRuns: [sampleId] },
-  runs: [{ sampleId, outcome, verdict, steps: [{ step, actions: [{ name, args, occurrence }], observations: [text], isError }] }],
+  runs: [{ sampleId, outcome, verdict, stopped: "final" | "step-limit", steps: [{ step, actions: [{ name, args, occurrence }], observations: [text], isError, text? }] }],
   attribution: {
     value: "not-flaky" | "systematic" | "environment-direct" | "environment-indirect" | "model" | "mixed" | "undetermined",
-    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string] }],
+    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string], divergence }],
     counts: { "environment-direct": n, "environment-indirect": n, model: n }
   },
   decidingSteps: [{ sampleId, kind: "verifier" | "replay" | "steered" | "none" | "separating-set", actions: [{ tool, occurrence }], evidence }],
@@ -335,6 +335,12 @@ Experiment records:
 ```
 
 A verdict's `basis` lists the experiment results that produced it, in words.
+
+Amended 2026-12-25 (ticket 26), so that a Model verdict says what the Model did differently:
+
+- A Run carries `stopped`: `"final"` or `"step-limit"`.
+- A Step that made no tool call and gave text carries it as `text`; a Step that acted carries none.
+- A per-Run verdict carries `divergence`: `{ kind: "reply" | "action" | "malformed" | "step-limit" | "none", step, run, text, passing: [string], comparedWith }` beside a Model verdict, `null` beside every other. It is the earliest Step at which the Run differs from every passing Run that reached it: what the Run did there (`run`), its own words at that Step when it gave any (`text`: a reply, or the error a decision that could not run produced; null otherwise — the report shows them in a fence), and what those passing Runs did (`passing`, each distinct description once). It describes and never decides: it changes no verdict and no Attribution, and it is a difference, not a demonstrated cause. Diagnoses recorded before this amendment have no `divergence` and no `stopped`; a reader treats both as absent.
 
 ## 19. Policy Model
 
@@ -480,3 +486,12 @@ Scoring, all pure: `factsOf(diagnosis): DiagnosisFacts`; `scoreDiagnosis({ diagn
 - Reading is strict everywhere a file meets the module. `parseResult` names the file and the field of anything missing, unknown or self-contradictory, and checks `scored` against the replicates it was computed from; an offline file must carry `SIMULATION_LABEL` verbatim and a live file may not. `diagnosis.json` is read through the same kind of check for the few fields scoring needs (`factsFromJson` in `offline.ts`).
 - `proportion(k, n)` is `rate(k, n)` of `stats` with `k` and `n` beside it; over `n` 0 the proportion and the interval are null, and the table prints "no proportion" rather than a number.
 - Every export is from `src/bench/index.ts`. The tests are `score`, `results`, `table`, `discover`, `offline` and `benchmark` `.test.ts` beside the code; `benchmark.test.ts` is the whole benchmark at N of 1 over the committed Tasks, with no network, in seconds.
+
+### `evidence` (ticket 16, 2026-12-25)
+
+`scanText(text, known: ReadonlyMap<string, string>): Finding[]` (pure). `Finding = { kind: "secret" | "key-shape" | "identifier", line, what }`. The command is `npm run scan:evidence -- <dir>…` (`scripts/scan-evidence.ts`), which reads the known keys from the environment: run it as `npm run scan:evidence -- docs/evidence` after loading `.env` for the command.
+
+- A finding names the file, the line and what matched — a variable's name, a key's shape, an identifier's kind — and never a value. A token that is a known secret is reported once, as that secret.
+- A known value is searched for only when it is at least 8 characters long.
+- Account identifiers that are not credentials are flagged too: a provider's error body carries them, and evidence copied verbatim carries the body.
+- Exit 0 clean, 1 at least one finding, 2 the arguments are wrong or a file cannot be read.

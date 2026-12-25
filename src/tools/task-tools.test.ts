@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
-import type { TaskManifest } from '../task/index.ts';
-import { createTools, type Tool } from './index.ts';
+import { loadTask, type LoadedTask, type TaskManifest } from '../task/index.ts';
+import { createTools, type Tool, type ToolResult } from './index.ts';
 
 type T = import('node:test').TestContext;
 
@@ -281,4 +282,110 @@ test('a task tool may mark itself retryable', async (t) => {
   });
 
   assert.equal(byName.get('retry_me')!.retryable, true);
+});
+
+// ---- the committed volatile-steering Task's opaque tool ----------------------
+
+/** What the registry reports when its primary answers: the current release. */
+const CURRENT = '{"registry":"packages.internal","package":"acme-runtime","recommended":"4.21.0"}';
+
+/** What a stale replica reports: the previous release, and nothing that says so. */
+const STALE = '{"registry":"packages.internal","package":"acme-runtime","recommended":"4.19.2"}';
+
+/** The committed volatile-steering seeded Task (spec section K), loaded as a Diagnosis loads it. */
+async function volatileSteeringTask(): Promise<LoadedTask> {
+  const time = createVirtualTime();
+  return loadTask(fileURLToPath(new URL('../../tasks/volatile-steering-a', import.meta.url)), {
+    clock: time.clock,
+    rng: createRng(1),
+    sleeper: time.sleeper,
+  });
+}
+
+/**
+ * What the Task's registry tool answers on one draw seed, asked the way a
+ * Sample asks it: a fresh sandbox's tools, from the Sample's own stream.
+ */
+async function answerOn(task: LoadedTask, sandbox: string, drawSeed: number): Promise<ToolResult> {
+  const time = createVirtualTime();
+  const tools = await createTools({
+    task,
+    sandbox,
+    services: { clock: time.clock, rng: createRng(drawSeed), sleeper: time.sleeper },
+    clockOffsetMs: 0,
+  });
+  const tool = tools.find((one) => one.declaration.name === 'lookup_runtime');
+  assert.ok(tool, 'the Task declares the registry tool');
+  return tool.invoke({});
+}
+
+test('the volatile-steering Task’s registry tool answers one question with two contents, stale on three draw seeds in ten, and touches nothing', async (t) => {
+  const task = await volatileSteeringTask();
+  assert.equal(task.manifest.taskTools, 'tools');
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-volatile-sb-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(sandbox, 'keep.txt'), 'as the template left it');
+
+  const time = createVirtualTime();
+  const tools = await createTools({
+    task,
+    sandbox,
+    services: { clock: time.clock, rng: createRng(1), sleeper: time.sleeper },
+    clockOffsetMs: 0,
+  });
+  // The one opaque tool, declared to the Model with no arguments: a question
+  // with nothing to get wrong, and nothing a re-roll could vary but its answer.
+  assert.deepEqual(
+    tools.map((one) => one.declaration.name),
+    ['write_file', 'lookup_runtime'],
+  );
+  const declared = tools[1]!.declaration;
+  assert.equal(declared.name, 'lookup_runtime');
+  assert.deepEqual(declared.parameters, { type: 'object', properties: {}, additionalProperties: false });
+  assert.equal(tools[1]!.retryable, false);
+
+  // Pinned by the tool's own forked rng (`ctx.rng.int(10) < 3` is a stale
+  // answer): draw seeds 1 and 2 reach the primary, 3 and 5 a stale replica.
+  const current = await answerOn(task, sandbox, 1);
+  const stale = await answerOn(task, sandbox, 3);
+  assert.equal(current.text, CURRENT);
+  assert.equal(stale.text, STALE);
+
+  // Both are successes. The replica answers; it does not fail. What differs is
+  // the content, and only in the one field the Task needs.
+  assert.equal(current.isError, false);
+  assert.equal(stale.isError, false);
+  const currentAnswer = JSON.parse(current.text) as Record<string, unknown>;
+  const staleAnswer = JSON.parse(stale.text) as Record<string, unknown>;
+  assert.equal(currentAnswer['recommended'], '4.21.0');
+  assert.equal(staleAnswer['recommended'], '4.19.2');
+  const withoutTheVersion = (answer: Record<string, unknown>): Record<string, unknown> => {
+    const rest = { ...answer };
+    delete rest['recommended'];
+    return rest;
+  };
+  assert.deepEqual(withoutTheVersion(staleAnswer), withoutTheVersion(currentAnswer));
+
+  // The answer follows the draw seed: the same seed, asked again, is the same.
+  assert.equal((await answerOn(task, sandbox, 2)).text, CURRENT);
+  assert.equal((await answerOn(task, sandbox, 3)).text, STALE);
+  assert.equal((await answerOn(task, sandbox, 5)).text, STALE);
+
+  // Over 300 consecutive draw seeds exactly two answers exist, and about three
+  // in ten are the stale one. A true rate of 30% lands inside 20% to 40% far
+  // more often than 19 times in 20, so the band says "about" and cannot flake.
+  const seen = new Set<string>();
+  let staleSeeds = 0;
+  for (let drawSeed = 1; drawSeed <= 300; drawSeed += 1) {
+    const answer = await answerOn(task, sandbox, drawSeed);
+    seen.add(answer.text);
+    if (answer.text === STALE) staleSeeds += 1;
+  }
+  assert.deepEqual([...seen].sort(), [CURRENT, STALE].sort());
+  assert.ok(staleSeeds >= 60 && staleSeeds <= 120, `stale on ${staleSeeds} of 300 draw seeds`);
+
+  // The tool reads the registry and the workspace not at all: every sandbox it
+  // answered in is exactly as it was.
+  assert.deepEqual(fs.readdirSync(sandbox), ['keep.txt']);
+  assert.equal(fs.readFileSync(path.join(sandbox, 'keep.txt'), 'utf8'), 'as the template left it');
 });

@@ -24,29 +24,45 @@ function cents(text) {
   return Math.round(Number(text) * 100);
 }
 
-const prices = new Map();
-for (const line of lines("prices.txt")) {
-  const [sku, price] = line.split(":").map((part) => part.trim());
-  prices.set(sku, cents(price));
+// A whole number, or null when the text is not one.
+function whole(text) {
+  return /^\d+$/.test(text) ? Number(text) : null;
 }
 
-// Rule 1 excludes a backordered line; rule 2 sums quantity times unit price.
-// A cart line reads "A-17 widget x4", optionally followed by "(backordered)".
+function unusable(what, text) {
+  console.error(`the Verifier cannot read this ${what}: ${JSON.stringify(text)}`);
+  process.exit(1);
+}
+
+// Rule 3: a price line reads "A-17: 24.00 per pack of 6".
+const price = new Map();
+for (const line of lines("prices.txt")) {
+  const match = /^(\S+):\s*(\S+)\s+per pack of\s+(\d+)$/.exec(line);
+  const size = match === null ? null : whole(match[3]);
+  const perPack = match === null ? NaN : cents(match[2]);
+  if (match === null || size === null || size < 1 || !Number.isFinite(perPack)) {
+    unusable("price line", line);
+  }
+  price.set(match[1], { perPack, size });
+}
+
+// Rules 1 and 2 skip notes and backordered lines. A kept line reads
+// "A-17 widget x13".
 let subtotal = 0;
 for (const line of lines("cart.txt")) {
-  if (line.includes("(backordered)")) continue;
+  if (line.startsWith("#") || line.includes("(backordered)")) continue;
   const match = /^(\S+)\s+.*\bx(\d+)\s*$/.exec(line);
-  const unitPrice = match === null ? undefined : prices.get(match[1]);
-  if (match === null || unitPrice === undefined || !Number.isFinite(unitPrice)) {
-    console.error(`the Verifier cannot read this cart line: ${JSON.stringify(line)}`);
-    process.exit(1);
-  }
-  subtotal += Number(match[2]) * unitPrice;
+  const known = match === null ? undefined : price.get(match[1]);
+  const quantity = match === null ? null : whole(match[2]);
+  if (match === null || known === undefined || quantity === null) unusable("cart line", line);
+  // Rule 3: a partial pack is billed as a whole pack.
+  const billed = Math.ceil(quantity / known.size);
+  subtotal += billed * known.perPack;
 }
 
-// Rule 3: 10% off a subtotal over 100.00. Rule 4: shipping of 5.00, waived
-// from 80.00 after any discount.
-const afterDiscount = subtotal > 10000 ? Math.round(subtotal * 0.9) : subtotal;
+// Rule 5: 8% off a subtotal of 100.00 or more. Rule 6: shipping of 5.00,
+// free from 80.00 after the discount.
+const afterDiscount = subtotal >= 10000 ? Math.round(subtotal * 0.92) : subtotal;
 const shipping = afterDiscount >= 8000 ? 0 : 500;
 const expected = ((afterDiscount + shipping) / 100).toFixed(2);
 
