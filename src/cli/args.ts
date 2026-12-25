@@ -26,10 +26,11 @@ export interface DiagnoseArgs {
   readonly ledgerPath?: string;
 }
 
-/** The `show` command. */
+/** The `show` command: `open` is false only when `--no-open` was given. */
 export interface ShowArgs {
   readonly kind: 'show';
   readonly diagnosisDir: string;
+  readonly open: boolean;
 }
 
 /** What a command line parses to. */
@@ -39,7 +40,7 @@ export type ParsedCommand = DiagnoseArgs | ShowArgs | { readonly kind: 'usage-er
 export const USAGE = [
   'usage: flakedx diagnose <task-dir> [--k N] [--max-stage 0|1a|1b|2] [--provider NAME] [--model ID]',
   '                   [--max-requests N] [--out DIR] [--resume <diagnosis-dir>] [--force]',
-  '       flakedx show <diagnosis-dir>',
+  '       flakedx show <diagnosis-dir> [--no-open]',
 ].join('\n');
 
 const VALUE_FLAGS: ReadonlySet<string> = new Set([
@@ -53,6 +54,12 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--base-url',
   '--ledger-path',
 ]);
+
+/** The flags that stand alone, each belonging to one command: `--force` to `diagnose`, `--no-open` to `show`. */
+const STANDING_FLAGS: Readonly<Record<'diagnose' | 'show', ReadonlySet<string>>> = {
+  diagnose: new Set(['--force']),
+  show: new Set(['--no-open']),
+};
 const STAGES: ReadonlySet<string> = new Set(['0', '1a', '1b', '2']);
 
 /** Parses `argv` (without the program name) into one command. */
@@ -74,11 +81,12 @@ export function parseArgs(argv: readonly string[]): ParsedCommand {
       positional.push(arg);
       continue;
     }
-    if (arg === '--force') {
-      flags.set('--force', true);
+    // A standing flag said twice is said once.
+    if (STANDING_FLAGS[command].has(arg)) {
+      flags.set(arg, true);
       continue;
     }
-    if (!VALUE_FLAGS.has(arg)) return usage(`unknown flag "${arg}"`);
+    if (!VALUE_FLAGS.has(arg) || command === 'show') return usage(`unknown flag "${arg}"`);
     const value = argv[index + 1];
     if (value === undefined || value.startsWith('--')) return usage(`${arg} needs a value`);
     flags.set(arg, value);
@@ -87,8 +95,7 @@ export function parseArgs(argv: readonly string[]): ParsedCommand {
 
   if (command === 'show') {
     if (positional.length === 0) return usage('show needs a diagnosis directory');
-    if (flags.size > 0) return usage('show takes no flags');
-    return { kind: 'show', diagnosisDir: positional[0] };
+    return { kind: 'show', diagnosisDir: positional[0], open: !flags.has('--no-open') };
   }
 
   if (positional.length === 0) return usage('diagnose needs a task directory');

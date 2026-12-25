@@ -43,10 +43,18 @@ test('every flag is optional, and a bare diagnose carries only the task', () => 
   });
 });
 
-test('show takes one directory and nothing else', () => {
-  assert.deepEqual(parseArgs(['show', 'runs/d-abc']), { kind: 'show', diagnosisDir: 'runs/d-abc' });
+test('show takes one directory, and --no-open and nothing else', () => {
+  assert.deepEqual(parseArgs(['show', 'runs/d-abc']), { kind: 'show', diagnosisDir: 'runs/d-abc', open: true });
+  assert.deepEqual(parseArgs(['show', 'runs/d-abc', '--no-open']), { kind: 'show', diagnosisDir: 'runs/d-abc', open: false });
+  // Flags belong to their command: --no-open is show's alone, --force diagnose's alone.
   assert.equal(parseArgs(['show', 'runs/d-abc', '--force']).kind, 'usage-error');
+  assert.equal(parseArgs(['show', 'runs/d-abc', '--k', '3']).kind, 'usage-error');
+  // A standing flag said twice is said once.
+  assert.deepEqual(parseArgs(['show', 'runs/d-abc', '--no-open', '--no-open']), { kind: 'show', diagnosisDir: 'runs/d-abc', open: false });
+  assert.equal(parseArgs(['diagnose', 'a', '--no-open']).kind, 'usage-error');
+  assert.match((parseArgs(['diagnose', 'a', '--no-open']) as { message: string }).message, /unknown flag "--no-open"/);
   assert.equal(parseArgs(['show']).kind, 'usage-error');
+  assert.match(USAGE, /flakedx show <diagnosis-dir> \[--no-open\]/);
 });
 
 test('usage errors name the mistake and the usage follows', () => {
