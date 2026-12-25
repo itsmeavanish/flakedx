@@ -320,10 +320,10 @@ Experiment records:
   completeness: { complete, reachedStage: "0" | "1a" | "1b" | "2", reason },
   stage0: { k, passes, fails, voids, rate, failureBound },
   reverify: { flakyVerifier, unstableRuns: [sampleId] },
-  runs: [{ sampleId, outcome, verdict, steps: [{ step, message, actions: [{ name, args, occurrence }], observations: [text], isError }] }],
+  runs: [{ sampleId, outcome, verdict, stopped: "final" | "step-limit", steps: [{ step, message?, actions: [{ name, args, occurrence }], observations: [text], isError, text? }] }],
   attribution: {
     value: "not-flaky" | "systematic" | "environment-direct" | "environment-indirect" | "model" | "mixed" | "undetermined",
-    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string] }],
+    perRun: [{ sampleId, verdict: "environment-direct" | "environment-indirect" | "model", basis: [string], divergence }],
     counts: { "environment-direct": n, "environment-indirect": n, model: n }
   },
   decidingSteps: [{ sampleId, kind: "verifier" | "replay" | "steered" | "none" | "separating-set", actions: [{ tool, occurrence }], evidence }],
@@ -336,7 +336,13 @@ Experiment records:
 
 A verdict's `basis` lists the experiment results that produced it, in words.
 
-A Step's `message` (ticket 14) is the Model's own text for that Step — what it said beside its Actions — never the history it was shown. It is `null` when the Model sent none, and absent in a Diagnosis written before ticket 14 (that Run's Tapes still hold it).
+A Step's `message` (ticket 14) is the Model's own text for that Step — what it said beside its Actions — never the history it was shown. It is `null` when the Model sent none, and absent in a Diagnosis written before ticket 14 (that Run's Tapes still hold it). It is at every Step; `text` below is the same words at a Step that made no tool call, kept for the divergence. Either is read through the Tape's blobs, so a reply too long to sit inline in the event log is still read as its words.
+
+Amended 2026-12-25 (ticket 26), so that a Model verdict says what the Model did differently:
+
+- A Run carries `stopped`: `"final"` or `"step-limit"`.
+- A Step that made no tool call and gave text carries it as `text`; a Step that acted carries none.
+- A per-Run verdict carries `divergence`: `{ kind: "reply" | "action" | "malformed" | "step-limit" | "none", step, run, text, passing: [string], comparedWith }` beside a Model verdict, `null` beside every other. It is the earliest Step at which the Run differs from every passing Run that reached it: what the Run did there (`run`), its own words at that Step when it gave any (`text`: a reply, or the error a decision that could not run produced; null otherwise — the report shows them in a fence), and what those passing Runs did (`passing`, each distinct description once). It describes and never decides: it changes no verdict and no Attribution, and it is a difference, not a demonstrated cause. Diagnoses recorded before this amendment have no `divergence` and no `stopped`; a reader treats both as absent.
 
 ## 19. Policy Model
 
@@ -436,3 +442,12 @@ Constants `ALPHA = 0.05` and `CONFIDENCE_LEVEL = 1 - ALPHA`. `rate(passes, n): {
 - Reference outputs: `rate(7, 10)` = [0.39678, 0.89221]; `failureBound(0, 12)` = 0.22092; `failureBound(3, 12)` = 0.52733 (an earlier note saying 0.5403 was wrong: exact summation gives P(Bin(12, 0.5403) ≤ 3) = 0.0413); `detectionLimit(20)` = {0.03406, 0.13911}.
 - Inputs out of range throw `RangeError`.
 
+
+### `evidence` (ticket 16, 2026-12-25)
+
+`scanText(text, known: ReadonlyMap<string, string>): Finding[]` (pure). `Finding = { kind: "secret" | "key-shape" | "identifier", line, what }`. The command is `npm run scan:evidence -- <dir>…` (`scripts/scan-evidence.ts`), which reads the known keys from the environment: run it as `npm run scan:evidence -- docs/evidence` after loading `.env` for the command.
+
+- A finding names the file, the line and what matched — a variable's name, a key's shape, an identifier's kind — and never a value. A token that is a known secret is reported once, as that secret.
+- A known value is searched for only when it is at least 8 characters long.
+- Account identifiers that are not credentials are flagged too: a provider's error body carries them, and evidence copied verbatim carries the body.
+- Exit 0 clean, 1 at least one finding, 2 the arguments are wrong or a file cannot be read.

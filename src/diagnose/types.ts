@@ -13,6 +13,8 @@ import type { Stage } from './state.ts';
  */
 
 /** The command line's ask, recorded in `request.json` and echoed in the Diagnosis. */
+import type { Divergence } from './divergence.ts';
+
 export interface DiagnoseConfig {
   readonly k: number;
   readonly maxStage: Stage;
@@ -78,13 +80,17 @@ export interface DiagnosisStep {
   /**
    * The Model's own text for this Step — what it said beside its Actions, not
    * the history it was shown (contracts section 18, ticket 14) — null when the
-   * Model sent none. Absent in a Diagnosis written before ticket 14.
+   * Model sent none. Absent in a Diagnosis written before ticket 14. It is at
+   * every Step; `text` below is the same words at a Step that made no tool
+   * call, kept for the divergence.
    */
   readonly message?: string | null;
   readonly actions: DiagnosisAction[];
   /** Every Observation of the Step in order, a malformed decision's errors included. */
   readonly observations: string[];
   readonly isError: boolean;
+  /** The decision's own text, when the Step made no tool call; absent otherwise. */
+  readonly text?: string | null;
 }
 
 /** The verdict the procedure decides for one failing Run (spec section J's table). */
@@ -97,6 +103,8 @@ export interface DiagnosisRun {
   /** The per-Run verdict; null for a passing Run, and for a failing Run the stages that ran could not decide. */
   readonly verdict: Verdict | null;
   readonly steps: DiagnosisStep[];
+  /** How the loop ended: at the Step limit, or with the Model's reply. */
+  readonly stopped?: 'final' | 'step-limit';
 }
 
 /** One failing Run's Scripted replays as the Diagnosis carries them. */
@@ -186,6 +194,12 @@ export interface RunVerdict {
   readonly trials: ModelTrials | null;
   /** What this verdict does not rule out; empty unless the verdict is Model. */
   readonly caveats: string[];
+  /**
+   * Where the Run first differs from every passing Run: written beside every
+   * Model verdict, null beside every other. Absent in Diagnoses recorded
+   * before ticket 26, so a reader treats a missing field as null.
+   */
+  readonly divergence?: Divergence | null;
 }
 
 /** The Task's Attribution (contracts section 18); null until Stage 0 has a Run to attribute. */
