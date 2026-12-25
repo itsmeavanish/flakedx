@@ -6,7 +6,8 @@ supersedes it. The raw artifacts are under `docs/evidence/`.
 
 ## Live, real Model
 
-Provider Groq, free tier. Model `openai/gpt-oss-20b`. Agent profile `a1`.
+Provider Groq, free tier. Model `openai/gpt-oss-20b`. Agent profile `a1` for
+everything below recorded before the turn-2 experiment; `a2` after it.
 
 ### 2026-12-25 — `flaky-verifier-a`, k = 8
 
@@ -41,6 +42,54 @@ What this does and does not show:
   about 30% failure. Twelve is a small number: the exact 95% upper bound after
   12 failures is 22%, and the interval on 10 of 12 is wide.
 
+### 2026-12-25 — `control-live-a`, first candidate, k = 6, Stage 0 only (profile a1)
+
+Not kept as a Diagnosis directory: it was a tuning measurement, stopped after
+Stage 0.
+
+| Measure | Value |
+| --- | --- |
+| Runs | 6 (0 Voids) |
+| Passed / failed | 6 / 0 |
+| Verdict | Not flaky; unseen failure rate at most 0.3930 (95%, one-sided) |
+| Runs with a generation the provider refused | 3 of 6, each on turn 2; each recovered and passed |
+| Cost | 33 requests, 17,141 tokens, 220 s |
+
+What this does and does not show:
+
+- **It shows** the candidate is too easy to be the control: the Model handled
+  all four traps every time.
+- **It does not show** the Model is reliable on this stack. See the next
+  entry: the refused generations were caused by the reference Agent itself.
+
+### 2026-12-25 — the turn-2 experiment: does resending `reasoning` cause the refusal?
+
+Evidence: `docs/evidence/turn2-rejection-2026-12-25.txt`, made by
+`scripts/turn2-rejection.ts`. One canned second-turn request, one request per
+trial, arms alternating in time, the Model sampled afresh each trial.
+
+| Arm | History sent | Refused | Rate (95% Wilson) |
+| --- | --- | --- | --- |
+| A | as profile a1 sent it, `reasoning` included | 5 of 9 | 0.5556 (0.2667 to 0.8112) |
+| B | the same request, without `reasoning` | 0 of 9 | 0.0000 (0.0000 to 0.2991) |
+
+What this does and does not show:
+
+- **It shows** the reference Agent's request shape was the cause of the
+  refusals seen in the Runs: with the field, more than half; without it, none
+  in nine. Under the null, all five falling in arm A has probability 1/68.
+- **It does not show the size of the difference well.** Nine trials per arm is
+  small; the intervals are wide and overlap slightly at their ends.
+- **It does not show why** the second turn and never a later one: under a1 the
+  later turns carried the same field and were refused 0 times in 21.
+- **It is one provider and one model.** Nothing is known about other
+  providers' reasoning fields.
+- **The run stopped early** at 19 of the 30 allowed requests, on a per-minute
+  429. The stop fell between trials, so both arms have exactly nine.
+
+Consequence: profile a2 never resends the provider's reasoning. Every number
+above this line was recorded under a1 and stays as recorded.
+
 ## Offline, Policy Models
 
 Recorded per task once the offline benchmark (ticket 15) has run at scale.
@@ -65,3 +114,7 @@ regression test, not evidence of accuracy on real Models.
 - A volatile tool can steer a Model without leaving an Answer split, when
   passing and failing Runs never share a Request key.
 - Twelve failed replays bound the replay pass rate at about 22%, not zero.
+- Profile a1, which resent the provider's `reasoning`, made the provider
+  refuse more than half of the Model's second-turn generations on Groq's
+  gpt-oss-20b. Profile a2 removed it. The reference Agent is part of the
+  apparatus: a Diagnosis describes one Agent profile, and only that one.

@@ -125,3 +125,106 @@ that was a code fault. After `npm ci`, 469 tests passed.
 Lesson recorded for the next cutoff: an empty `node_modules` looks like a
 broken build. Check it before reading a single test failure.
 
+
+## 2026-12-25 — a tool name grew a channel marker
+
+Tuning the live control Task (a pricing task with traps, meant to sit at the
+edge of what gpt-oss-20b can do) stopped the Diagnosis on its second request.
+Groq answered 400:
+
+```
+{"error":{"message":"Tool call validation failed: tool call validation failed: attempted to call tool 'read_file<|channel|>commentary' which was not in request.tools","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"{\"name\": \"read_file<|channel|>commentary\", \"arguments\": {\"path\":\"cart.txt\"}}"}}
+```
+
+The Tape shows what led to it. The first request was fine: the Model called
+`read_file` on `rules.txt` and got the file. On the second request, with one
+tool call and its Observation in the history, the Model generated a tool name
+with a harmony channel marker inside it: `read_file<|channel|>commentary`. The
+provider refused the generation instead of returning it.
+
+FlakeDx filed it as an apparatus failure: "the provider refused a request this
+apparatus built". That was wrong, and wrong in the direction that hides
+things. The request was well formed and was processed; what failed validation
+was what the Model generated. An agent on this stack really does fail this
+way, so the honest filing is the one the error table already has for content
+that is not a usable decision: a Malformed decision, returned to the Model,
+the Step counting. Contracts section 12 said "HTTP 400 → apparatus, abort",
+and this response sat between that row and the malformed-decision row. The
+table had assumed a 400 means our request was bad. It does not always.
+
+Fix, test-first (ticket 24): the exact body is a fixture; a 400 with
+`code: tool_use_failed` and a readable `failed_generation` now parses to a
+decision with no Action and `malformed.reason` `provider-rejected`, carrying
+the provider's message and the generation it refused. The provider reports no
+usage for it. The body is kept as text on the Tape, so it is never resent as
+if it were an assistant message. The Model hears the reason as a user message
+and continues. Any other 400, or one whose generation cannot be read, is
+still an apparatus failure. Suite 480.
+
+What this does not yet say: how often it happens. One occurrence in 24 live
+requests so far is not a rate. If it is intermittent, it is a real cause of
+flakiness on this Model and serving stack, and the live Runs will show it as
+Runs that lose a Step. If a Run fails because of it, the Attribution will
+name the Model, which is right about what varies and says nothing about
+blame between the model's weights and the provider's decoding of its output.
+A follow-up request that carries an empty assistant turn has not been sent
+live yet; the next live Run is its first test.
+
+Cost of the finding: 2 requests (both spent on a Diagnosis that recorded no
+valid Run).
+
+## 2026-12-25 — the flake was ours
+
+The control candidate did its job of being easy: `control-live-a`, a pricing
+task with four traps, passed **6 of 6** under profile a1 (k = 6, Stage 0 only;
+33 requests, 17,141 tokens, 220 s). Too easy to be a control.
+
+It did show something else. Three of the six Runs had a generation refused by
+the provider on their **second** turn, and all three recovered and passed.
+With the aborted Diagnosis from the afternoon that makes 4 refusals in 7
+second-turn requests — and none in 27 requests at any other turn.
+
+A refusal rate that depends on which turn it is is not noise. Before building
+the control on it, I asked whether our own request causes it. The reference
+Agent resends the provider's assistant message whole, its `reasoning` field
+included. So `scripts/turn2-rejection.ts` sends one canned second-turn request
+over and over — one request per trial, the Model sampled afresh each time —
+alternating between two shapes of the history:
+
+| Arm | History sent | Refused by the provider |
+| --- | --- | --- |
+| A | as profile a1 sent it: `reasoning` included | **5 of 9** = 0.56 (95% Wilson 0.27 to 0.81) |
+| B | the same request, without `reasoning` | **0 of 9** = 0.00 (95% Wilson 0.00 to 0.30) |
+
+The arms alternated in time, so a deploy or another backend at the provider
+would have fallen on both alike. Under the null, all five refusals landing in
+arm A has probability 1/68. The run stopped at 19 requests on a per-minute
+429 (the limiter in a new process does not know what the previous process
+sent in the last minute). Output: `docs/evidence/turn2-rejection-2026-12-25.txt`.
+
+**Resending the `reasoning` field is what provokes the refused generation.**
+It is the Model's scratchpad for the turn it was made in. A history that
+carries it is one the Model was not trained to continue, and on this stack it
+answers by mangling the tool name.
+
+Decision: **profile a2** (ticket 25). The reasoning is kept on the Tape and
+never resent. The profile's own rule made the version bump unavoidable — "a
+change to anything here is a new version" — and it is the right outcome: the
+first live Diagnosis under `docs/evidence/` says `a1` on its Tapes and stays
+exactly as recorded.
+
+What this nearly was: without the experiment, the live control would have
+been a Task made flaky by FlakeDx's own Agent and reported as the Model's
+doing. That is the error this project exists to prevent, about to be made by
+the project. Two things caught it. The refusal clustering on one turn was
+visible only because the Tape keeps every Step. And "Model names what varies,
+not blame" was written into the method before any of this happened; here
+what varied was on our side of the line.
+
+What is not known. Why the second turn and never a later one: under a1 the
+later turns carried the same field and were refused 0 times in 21. Whether
+other providers' reasoning fields behave this way (none tested). Nine trials
+per arm is a small sample: the intervals above are wide, and they say the
+arms differ, not by how much.
+
+Cost of the thread: 54 requests of the day's 74 used so far.

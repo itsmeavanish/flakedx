@@ -26,7 +26,7 @@ const started: SampleStarted = {
   parent: null,
   drawSeed: 20261222,
   clockOffsetMs: 0,
-  agentProfileVersion: 'a1',
+  agentProfileVersion: 'a2',
   modelIdentity: 'groq/openai/gpt-oss-20b',
 };
 
@@ -63,7 +63,7 @@ test('open writes sample_started as the only line of events.jsonl', async (t) =>
     parent: null,
     drawSeed: 20261222,
     clockOffsetMs: 0,
-    agentProfileVersion: 'a1',
+    agentProfileVersion: 'a2',
     modelIdentity: 'groq/openai/gpt-oss-20b',
   });
 });

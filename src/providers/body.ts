@@ -1,13 +1,16 @@
 import { isPlainObject, type JsonValue } from '../core/index.ts';
-import type { Message, Sampling, ToolDeclaration } from '../agent/index.ts';
+import { NOT_RESENT, type Message, type Sampling, type ToolDeclaration } from '../agent/index.ts';
 
 /**
  * The request body builder, pure (contracts section 11): the exact JSON one
  * OpenAI-compatible `POST /chat/completions` carries. Non-streaming, tools
  * declared as functions, `tool_choice: "auto"` when there are any. The
- * provider's own assistant message is resent verbatim through its `raw`, extra
- * fields included, because a follow-up without them is what real providers
- * reject (contracts section 9).
+ * provider's own assistant message is resent through its `raw`, extra fields
+ * included, because a follow-up without them is what real providers reject
+ * (contracts section 9) — all but its reasoning, which the profile leaves out.
+ * The fields left out are a parameter only so one caller can ask for what
+ * profile a1 sent: `scripts/turn2-rejection.ts`, whose arm A must keep
+ * reproducing it. Everything else gets the profile's list.
  */
 
 /** A JSON object: the wire body's shape, indexable and serialisable as is. */
@@ -19,10 +22,11 @@ export function buildRequestBody(
   tools: readonly ToolDeclaration[],
   sampling: Sampling,
   model: string,
+  notResent: readonly string[] = NOT_RESENT,
 ): JsonObject {
   const body: JsonObject = {
     model,
-    messages: messages.map(wireMessage),
+    messages: messages.map((message) => wireMessage(message, notResent)),
   };
   if (tools.length > 0) {
     body['tools'] = tools.map((tool) => ({
@@ -42,14 +46,14 @@ export function buildRequestBody(
 }
 
 /** One Message in the provider's own wire shape. */
-function wireMessage(message: Message): JsonObject {
+function wireMessage(message: Message, notResent: readonly string[]): JsonObject {
   switch (message.role) {
     case 'system':
       return { role: 'system', content: message.content };
     case 'user':
       return { role: 'user', content: message.content };
     case 'assistant':
-      return wireAssistant(message);
+      return wireAssistant(message, notResent);
     case 'tool':
       // The `name` rides along: OpenAI-compatible servers accept it, and it is
       // part of what the Agent recorded.
@@ -70,6 +74,7 @@ function wireMessage(message: Message): JsonObject {
  */
 function wireAssistant(
   message: Extract<Message, { role: 'assistant' }>,
+  notResent: readonly string[],
 ): JsonObject {
   if (isPlainObject(message.raw)) {
     // `raw` arrived as JSON off the wire (contracts section 9); the Tape's own
@@ -80,6 +85,9 @@ function wireAssistant(
     // parser bug, and the resent message must never disagree with the Tape.
     out['role'] = 'assistant';
     out['content'] = message.content;
+    // The Model's reasoning is kept on the Tape and never resent: profile a2
+    // (see `NOT_RESENT` for the experiment that decided it).
+    for (const key of notResent) delete out[key];
     if (!('tool_calls' in out) && message.actions.length > 0) {
       out['tool_calls'] = wireToolCalls(message.actions);
     }
