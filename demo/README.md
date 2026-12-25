@@ -35,8 +35,8 @@ the longer of the two, the worst case seen.
 
 The two beats with a Probe (beats 4 and 6) take most of the time, and they are
 the ones that move with the machine: in the shorter run the same two beats took
-16 s and 89 s, and beat 4 took 16 s in every other run of the day. The budget
-is five minutes; the longest run seen is three.
+16 s and 89 s, and beat 4 took 16 s in each of the day's other two runs. The
+budget is five minutes; the longest run seen is three.
 
 ## If the network fails
 

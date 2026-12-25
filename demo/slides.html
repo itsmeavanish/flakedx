@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlakeDx: is it the Model or the Environment?</title>
+<style>
+  :root { --ink: #141414; --soft: #525252; --paper: #fafaf7; --line: #d6d3cc; --accent: #1d4ed8; --env: #166534; --model: #9a3412; --warn: #713f12; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #e9e7e2; color: var(--ink); font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+  .slide { position: relative; width: 1280px; height: 720px; padding: 56px 72px 64px; background: var(--paper); display: flex; flex-direction: column; justify-content: center; transform-origin: top left; margin: 0 auto 24px; }
+  html.deck body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  html.deck .slide { display: none; margin: 0; }
+  html.deck .slide.active { display: flex; }
+  h1 { font-size: 76px; line-height: 1.05; margin: 0 0 18px; letter-spacing: -0.02em; }
+  h2 { font-size: 44px; line-height: 1.12; margin: 0 0 26px; letter-spacing: -0.01em; }
+  h3 { font-size: 24px; margin: 26px 0 10px; color: var(--soft); font-weight: 600; }
+  p, li { font-size: 25px; line-height: 1.38; margin: 0 0 12px; }
+  ul { margin: 0; padding-left: 30px; }
+  li { margin-bottom: 10px; }
+  .kicker { position: absolute; top: 22px; left: 72px; font-size: 15px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--soft); font-weight: 600; }
+  .sub { font-size: 30px; color: var(--soft); margin-bottom: 22px; }
+  .small { font-size: 17px; color: var(--soft); line-height: 1.35; }
+  .mono, code { font-family: Consolas, "Cascadia Mono", "Courier New", monospace; }
+  code { font-size: 0.92em; background: #efede7; padding: 1px 5px; border-radius: 3px; }
+  pre { font-family: Consolas, "Cascadia Mono", "Courier New", monospace; font-size: 19px; line-height: 1.42; background: #f1efe9; border: 1px solid var(--line); border-left: 4px solid var(--accent); padding: 14px 18px; margin: 0 0 16px; white-space: pre-wrap; }
+  pre.plain { border-left-color: var(--line); }
+  .dim { color: var(--soft); }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 6px 0 16px; }
+  .box { border: 1px solid var(--line); padding: 14px 18px; background: #fff; }
+  .box .label { font-size: 15px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--soft); font-weight: 600; margin-bottom: 8px; }
+  .box pre { margin: 0; border: 0; background: none; padding: 0; font-size: 18px; }
+  .fail { border-top: 4px solid var(--model); }
+  .pass { border-top: 4px solid var(--env); }
+  .verdict { display: inline-block; font-size: 20px; font-weight: 700; padding: 4px 12px; border-radius: 4px; color: #fff; margin-right: 10px; vertical-align: middle; }
+  .verdict.env { background: var(--env); }
+  .verdict.model { background: var(--model); }
+  .verdict.none { background: var(--soft); }
+  .note { border-left: 4px solid var(--warn); background: #fbf6ea; padding: 12px 18px; margin-top: 6px; }
+  .note p { margin: 0; font-size: 22px; }
+  .nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 8px 0 18px; }
+  .num { border-top: 3px solid var(--accent); padding-top: 8px; }
+  .num b { display: block; font-size: 34px; font-weight: 700; letter-spacing: -0.01em; }
+  .num span { font-size: 16px; color: var(--soft); line-height: 1.3; display: block; }
+  table { border-collapse: collapse; margin: 4px 0 16px; }
+  th, td { border: 1px solid var(--line); padding: 8px 14px; font-size: 22px; text-align: left; }
+  th { background: #efede7; font-weight: 600; }
+  .nav { position: absolute; bottom: 20px; font-size: 22px; color: var(--soft); text-decoration: none; padding: 4px 10px; }
+  .nav.prev { left: 60px; }
+  .nav.next { right: 60px; }
+  #counter { position: absolute; bottom: 22px; right: 110px; font-size: 15px; color: var(--soft); }
+  .foot { position: absolute; bottom: 22px; left: 72px; font-size: 14px; color: var(--soft); }
+  ol.method { margin: 0; padding-left: 34px; }
+  ol.method li { font-size: 21px; margin-bottom: 6px; line-height: 1.3; }
+  @media print {
+    @page { size: 1280px 720px; margin: 0; }
+    html, body { background: #fff; }
+    html.deck body { display: block; }
+    html.deck .slide { display: flex !important; transform: none !important; margin: 0; break-after: page; page-break-after: always; }
+    .nav, #counter { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<section class="slide" id="s1">
+  <div class="kicker">Before the demo · slides 1 to 3</div>
+  <h1>FlakeDx</h1>
+  <p class="sub">Is it the Model or the Environment?</p>
+  <p>Diagnosing a flaky AI agent task by experiment, not by a model's opinion.</p>
+  <p class="small">Avanish Upadhyay · 26 December 2026<br>Everything in this demo runs offline. Every number in this deck is in <code>docs/honest-numbers.md</code> or was printed by the demo just now.</p>
+  <a class="nav next" href="#2">›</a>
+</section>
+
+<section class="slide" id="s2">
+  <div class="kicker">The problem</div>
+  <h2>An agent passes a Task 7 times in 10.<br>Nothing tells you why.</h2>
+  <div class="cols">
+    <div>
+      <h3>What exists</h3>
+      <ul>
+        <li>Tracing tools show one run. They cannot say whether the next run will differ, or what makes it differ.</li>
+        <li>Failure-attribution tools ask a model to read a record and name the failing step. That is an opinion: unchecked, token-priced, with the judge's blind spots.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Why it is hard</h3>
+      <ul>
+        <li>A flake is a difference between runs. One run's record cannot show a difference.</li>
+        <li>The Model acts on what the Environment says. A wrong answer can look like the Model's mistake.</li>
+        <li>Measurement costs requests. The free tier here allows about 100 a day.</li>
+      </ul>
+    </div>
+  </div>
+  <a class="nav prev" href="#1">‹</a><a class="nav next" href="#3">›</a>
+</section>
+
+<section class="slide" id="s3">
+  <div class="kicker">The idea</div>
+  <h2>Run it k times. Then ask the Environment, in experiments that cost no model requests.</h2>
+  <ol class="method">
+    <li><b>Reproduce.</b> Run the Task k times through FlakeDx's reference Agent, each in a fresh sandbox, recording everything on a Tape.</li>
+    <li><b>Re-verify.</b> Restore every Run's final workspace, passing and failing, and run the Verifier five more times.</li>
+    <li><b>Re-execute.</b> Re-issue each failing Run's recorded Actions twelve times, with the Environment live and no Model.</li>
+    <li><b>Probe.</b> Put each recorded question to the Environment again.</li>
+    <li><b>Check for steering.</b> From the Tapes alone: was a failing Run answered differently, and did it then act differently?</li>
+    <li><b>Decide</b> per failing Run, summarise for the Task, and write the evidence into one report.</li>
+  </ol>
+  <p style="margin-top:16px"><span class="verdict env">Environment (direct)</span><span class="verdict env">Environment (indirect)</span><span class="verdict model">Model</span><span class="verdict none">mixed</span></p>
+  <p class="small">Every verdict carries its basis. A Model verdict names what varies, does not assign blame, and is printed with a Detection limit.</p>
+  <a class="nav prev" href="#2">‹</a><a class="nav next" href="#4">›</a>
+</section>
+
+<section class="slide" id="s4">
+  <div class="kicker">Beat 1 · a Task</div>
+  <h2>A Task is an instruction, a workspace, a fixed command and a Verifier.</h2>
+  <pre>"instruction": "Produce a file named report.txt … by running the build_report command."
+"commands":   [{ "name": "build_report", "argv": ["node", "build_report.mjs"] }]
+"verifier":   { "argv": ["node", "verify.mjs"] }</pre>
+  <ul>
+    <li>The Model chooses <i>whether</i> to run <code>build_report</code>. It can never say what the command contains. The Model never supplies shell text.</li>
+    <li>This command fails at random, on about three calls in ten. The Verifier needs what it produces.</li>
+  </ul>
+  <p class="small"><code>tasks/intermittent-tool-a/flakedx.task.json</code>, abridged.</p>
+  <a class="nav prev" href="#3">‹</a><a class="nav next" href="#5">›</a>
+</section>
+
+<section class="slide" id="s5">
+  <div class="kicker">Beat 2 · diagnose it</div>
+  <h2><span class="verdict env">environment-direct</span>because the same Actions passed<br>when they were re-issued.</h2>
+  <pre>diagnosis d-…: collecting 10 valid Runs of intermittent-tool-a (policy Model)
+sample s-… (run): pass, requests 2      <span class="dim">(ten lines: some pass, some fail)</span>
+stage 1a: re-verifying 10 Runs' final workspaces <b>(no model requests)</b>
+stage 1a: the Verifier is stable; 0 of 10 Runs unstable
+stage 1b: replaying the recorded Actions of N failing Run(s) 12 times each <b>(no model requests)</b>
+stage 1b: the recorded Actions of N of N failing Run(s) passed when re-issued
+attribution: environment-direct</pre>
+  <div class="pair">
+    <div class="box fail"><div class="label">Deciding step · the failing Run's answer</div><pre>exit code 1
+build failed: the report compiler timed out reading the template index</pre></div>
+    <div class="box pass"><div class="label">A passing replay's answer, same Action</div><pre>exit code 0</pre></div>
+  </div>
+  <p>The Verifier reproduced every time, so it is not the Verifier. The Step that separates passing from failing is <code>build_report (call 1)</code>.</p>
+  <a class="nav prev" href="#4">‹</a><a class="nav next" href="#6">›</a>
+</section>
+
+<section class="slide" id="s6">
+  <div class="kicker">Beat 3 · the control</div>
+  <h2><span class="verdict model">Model</span>in a deterministic Environment.</h2>
+  <p>Every tool answers the same way and the Verifier judges the same workspace the same way. Only the Model's own decision can vary the Outcome.</p>
+  <p><b>What "Model" means.</b> Nothing in the Environment was <i>shown</i> to differ between passing and failing. It names what varies. It does not assign blame, and it does not say why.</p>
+  <div class="pair">
+    <div class="box fail"><div class="label">Where it differed · this Run wrote</div><pre>total.txt = "120"</pre></div>
+    <div class="box pass"><div class="label">Every passing Run wrote</div><pre>total.txt = "210"</pre></div>
+  </div>
+  <div class="note"><p><b>Detection limit over 12 trials.</b> A misbehaviour rate of 0.0561 would still be missed half the time, and 0.2209 in 19 of 20 Diagnoses. The verdict is printed with the chance that it is wrong, and that chance is not small. "A difference, not a demonstrated cause."</p></div>
+  <a class="nav prev" href="#5">‹</a><a class="nav next" href="#7">›</a>
+</section>
+
+<section class="slide" id="s7">
+  <div class="kicker">Beat 4 · steering</div>
+  <h2><span class="verdict env">environment-indirect</span>it looks like the Model's mistake.</h2>
+  <p>On a failing workspace the Verifier says <code>expected 4.21.0, found "4.19.2"</code>. Read the workspace alone, and the Model pinned the wrong version. Read the Tape:</p>
+  <div class="pair">
+    <div class="box fail"><div class="label">Answer split · the failing Run was told</div><pre>"recommended": "4.19.2"</pre></div>
+    <div class="box pass"><div class="label">A passing Run was told</div><pre>"recommended": "4.21.0"</pre></div>
+  </div>
+  <div class="pair">
+    <div class="box fail"><div class="label">Reaction split · the failing Run then wrote</div><pre>runtime.txt = "4.19.2"</pre></div>
+    <div class="box pass"><div class="label">The passing Run wrote</div><pre>runtime.txt = "4.21.0"</pre></div>
+  </div>
+  <div class="note"><p><b>The caveat, as the report prints it.</b> The steered Step is observed on the Tape, not tested. The experiment that would test it, a Frozen world, does not exist in this version.</p></div>
+  <a class="nav prev" href="#6">‹</a><a class="nav next" href="#8">›</a>
+</section>
+
+<section class="slide" id="s8">
+  <div class="kicker">Beat 5 · on a real Model</div>
+  <h2><span class="verdict env">Environment (direct)</span>the one live Diagnosis.</h2>
+  <p><code>flaky-verifier-a</code>, k = 8 · Groq <code>openai/gpt-oss-20b</code>, free tier · Agent profile a1</p>
+  <div class="nums">
+    <div class="num"><b>5 / 3</b><span>Runs passed / failed</span></div>
+    <div class="num"><b>6 of 8</b><span>Verifier verdicts that did not reproduce: 3 failing, 3 passing Runs</span></div>
+    <div class="num"><b>3 of 3</b><span>failing Runs whose Actions passed when re-issued</span></div>
+    <div class="num"><b>16</b><span>requests, of about 100 a day. 4,501 tokens, 91 s</span></div>
+  </div>
+  <p>As expected. Re-checking only the failing Runs would have reported a smaller problem than exists.</p>
+  <div class="note"><p><b>What it does not show.</b> Accuracy: one Task, one Diagnosis. Anything about a hard task: this one is a one-step file write. <b>Not yet measured:</b> the control's Diagnosis at k = 8 under profile a2.</p></div>
+  <a class="nav prev" href="#7">‹</a><a class="nav next" href="#9">›</a>
+</section>
+
+<section class="slide" id="s9">
+  <div class="kicker">What went wrong · recorded</div>
+  <h2>The flake was ours.</h2>
+  <p>Under the reference Agent's first profile, the provider refused more than half of the Model's second-turn generations. The refusals landed on one turn, which only the Tape could show. So the project asked whether its own request caused them: one canned second-turn request, sent over and over, the Model sampled afresh, two shapes of the history.</p>
+  <table>
+    <tr><th>History sent</th><th>Refused</th><th>Rate (95% Wilson)</th></tr>
+    <tr><td>as profile a1 sent it, <code>reasoning</code> included</td><td>5 of 9</td><td>0.5556 (0.2667 to 0.8112)</td></tr>
+    <tr><td>the same request, without <code>reasoning</code></td><td>0 of 9</td><td>0.0000 (0.0000 to 0.2991)</td></tr>
+  </table>
+  <p>Under the null, all five refusals landing in the first arm has probability 1/68. Profile a2 never resends the field. Nine trials per arm: the arms differ, not by how much.</p>
+  <div class="note"><p><b>The point for an examiner.</b> The reference Agent is part of the apparatus. Without this experiment the live control would have been a flake made by FlakeDx's own Agent, reported as the Model's doing. A Diagnosis describes one Agent profile, and only that one.</p></div>
+  <a class="nav prev" href="#8">‹</a><a class="nav next" href="#10">›</a>
+</section>
+
+<section class="slide" id="s10">
+  <div class="kicker">Beat 6 · measure the procedure</div>
+  <h2>A demo shows that it runs. The benchmark asks whether it is right.</h2>
+  <div class="cols">
+    <div class="box">
+      <div class="label">Just now · one replicate per Task</div>
+      <p style="margin-top:8px"><b>4 of 4</b> correct. Interval <b>51.01% to 100%</b>.</p>
+      <p class="small">One replicate can say almost nothing. The table says so itself.</p>
+    </div>
+    <div class="box">
+      <div class="label">Committed · N = 20 per Task, 80 Diagnoses</div>
+      <p style="margin-top:8px"><b>76 of 80</b> correct (95.00%; 95% Wilson 87.84% to 98.04%).</p>
+      <p class="small">Deciding step: 39 of 39 agree where both sides name one.</p>
+    </div>
+  </div>
+  <ul style="margin-top:18px">
+    <li>All four misses are one reading: ten Runs, ten passes, <code>not-flaky</code>. An Attribution was expected. The procedure cannot call a flake it never sees, and it did not.</li>
+    <li>No replicate was given the wrong cause.</li>
+  </ul>
+  <div class="note"><p><b>The label, which the table prints itself.</b> Simulation against each Task's Policy Model, which the project's author wrote. A regression test at scale. <b>Not an accuracy on real Models.</b></p></div>
+  <a class="nav prev" href="#9">‹</a><a class="nav next" href="#11">›</a>
+</section>
+
+<section class="slide" id="s11">
+  <div class="kicker">Limits</div>
+  <h2>What a Diagnosis does not say.</h2>
+  <ul>
+    <li>Results describe FlakeDx's reference Agent, not any other agent. The committed live Diagnosis is under profile a1, which has a known defect.</li>
+    <li>"Model" includes anything behind the model API, the provider's decoding included.</li>
+    <li>Twelve failed replays bound the replay pass rate at about 22%, not at zero. Every Model verdict prints its Detection limit.</li>
+    <li>Timing is untested until Paced replay exists. State outside the sandbox and the time of day are never tested.</li>
+    <li>A steered Step is observed on the Tape, not tested.</li>
+    <li>Tasks have at most five Steps and one opaque tool. One provider, one Model.</li>
+    <li>Offline, 8 of 140 replicates passed all ten Runs where about 4 were expected. No dependence was found and none is ruled out.</li>
+  </ul>
+  <a class="nav prev" href="#10">‹</a><a class="nav next" href="#12">›</a>
+</section>
+
+<section class="slide" id="s12">
+  <div class="kicker">Not yet measured</div>
+  <h2>What is not yet measured.</h2>
+  <ul>
+    <li>The live control's Diagnosis at k = 8 under profile a2.</li>
+    <li>The live Diagnosis of <code>flaky-verifier-a</code> under a2: the committed one is a1.</li>
+    <li>The offline benchmark at N = 100 per Task, which can settle the all-pass excess.</li>
+    <li>Paced replay, the Frozen world and Transplants: the experiments that would test timing, steering and a Model verdict's Deciding step.</li>
+    <li>Two of the plan's six Seeded classes: Model plus bystander, and Systematic defect.</li>
+  </ul>
+  <p class="small">True on 26 December 2026. Change this slide when one of them is recorded.</p>
+  <a class="nav prev" href="#11">‹</a><a class="nav next" href="#13">›</a>
+</section>
+
+<section class="slide" id="s13">
+  <div class="kicker">Close</div>
+  <h2>Three commands, and where to look.</h2>
+  <pre>node bin/flakedx.ts diagnose tasks/&lt;task&gt; --out runs/first
+node bin/flakedx.ts show runs/first/d-&lt;id&gt;
+node bin/flakedx.ts bench offline --replicates 20</pre>
+  <ul>
+    <li><code>docs/report/report.pdf</code>: the written report, with its threats to validity.</li>
+    <li><code>docs/honest-numbers.md</code>: every measured result, including the ones that disappoint.</li>
+    <li><code>docs/devlog.md</code>: what broke and how it was found.</li>
+    <li><code>docs/evidence/</code>: the raw artifacts every number is read from.</li>
+  </ul>
+  <a class="nav prev" href="#12">‹</a>
+</section>
+
+<div id="counter"></div>
+
+<script>
+  // Navigation only: the slides are all in the file above, and read in order without this.
+  (function () {
+    var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+    var stage = { w: 1280, h: 720 };
+    var root = document.documentElement;
+    root.className += ' deck';
+    function clamp(n) { return Math.min(slides.length - 1, Math.max(0, n)); }
+    function fromHash() { var n = parseInt(location.hash.slice(1), 10); return isNaN(n) ? 0 : clamp(n - 1); }
+    function fit() {
+      var s = Math.min(window.innerWidth / stage.w, window.innerHeight / stage.h);
+      slides.forEach(function (el) { el.style.transform = 'scale(' + s + ')'; el.style.marginBottom = (s * stage.h - stage.h) + 'px'; el.style.marginRight = (s * stage.w - stage.w) + 'px'; });
+    }
+    function show(i) {
+      slides.forEach(function (el, n) { el.classList.toggle('active', n === i); });
+      document.getElementById('counter').textContent = (i + 1) + ' / ' + slides.length;
+      if (fromHash() !== i) history.replaceState(null, '', '#' + (i + 1));
+    }
+    fit();
+    show(fromHash());
+    window.addEventListener('resize', fit);
+    window.addEventListener('hashchange', function () { show(fromHash()); });
+    window.addEventListener('keydown', function (e) {
+      var i = fromHash();
+      if (['ArrowRight', 'ArrowDown', 'PageDown', ' '].indexOf(e.key) >= 0) { e.preventDefault(); show(clamp(i + 1)); }
+      else if (['ArrowLeft', 'ArrowUp', 'PageUp'].indexOf(e.key) >= 0) { e.preventDefault(); show(clamp(i - 1)); }
+      else if (e.key === 'Home') { e.preventDefault(); show(0); }
+      else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1); }
+    });
+  })();
+</script>
+</body>
+</html>
