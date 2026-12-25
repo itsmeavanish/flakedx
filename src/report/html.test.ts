@@ -1367,6 +1367,42 @@ test('whatever a Model or a tool printed, the page is still only the page: every
   }
 });
 
+test('a provider, a model and a reason for stopping that a file names arrive on the page as text', () => {
+  // These three are null in the fixture, so the test above never makes them
+  // hostile. They come from the command line or from a Diagnosis file, and a
+  // file can say anything.
+  const payload = '</details><script>alert(1)</script>" onmouseover="alert(1)" & <b>=</b>';
+  const said = {
+    provider: `groq${payload}`,
+    model: `openai/model${payload}`,
+    reason: `a failure${payload}`,
+  };
+  // A JSON copy, typed as what it is: a mutable record a file could hold.
+  const hostile = JSON.parse(JSON.stringify(EVERY_ROUTE)) as {
+    completeness: { complete: boolean; reachedStage: string; reason: string };
+    request: { config: { provider: string; model: string } };
+  };
+  hostile.completeness = { complete: false, reachedStage: '1a', reason: said.reason };
+  hostile.request.config.provider = said.provider;
+  hostile.request.config.model = said.model;
+
+  const html = diagnosisToHtml(hostile as unknown as Diagnosis);
+
+  // The page is still made only of the generator's own tags.
+  tagsOf(html);
+  assert.equal(/<\/?script/i.test(html), false);
+  assert.equal(html.includes('<b>'), false, 'no element a file named is on the page');
+  // And each of the three reaches the reader as the text it is: the provider
+  // and the model in the byline, the reason in the byline and in the sentence
+  // about the stages that did not run.
+  const text = textOf(html);
+  for (const [field, value] of Object.entries(said)) {
+    assert.ok(text.includes(value), `${field} is on the page as text`);
+  }
+  assert.ok(text.includes(`${said.provider}/${said.model}`), 'the byline names the provider and the model as given');
+  assert.ok(text.split(said.reason).length - 1 >= 2, 'the reason is said where it stopped and where the stages did not run');
+});
+
 // ---- the committed live evidence ---------------------------------------------
 
 test('the committed live Diagnosis renders: its headline, every verdict beside its basis, and it says its Steps kept no Model message', () => {
