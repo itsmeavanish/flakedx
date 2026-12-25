@@ -69,12 +69,20 @@ const REPORT_VERIFIER = [
   'process.exit(ok ? 0 : 1);',
 ].join('\n');
 
-/** Writes a Task directory: manifest, workspace files, one-command policy. */
+/** What a synthetic Task may declare beyond one command. */
+interface TaskExtras {
+  readonly volatileFields?: readonly string[];
+  /** Task tool files, as `taskTools: "./tools"` names them. */
+  readonly taskTools?: Record<string, string>;
+}
+
+/** Writes a Task directory: manifest, workspace files, one-tool policy. */
 function makeTask(
   t: T,
   id: string,
   workspaceFiles: Record<string, string>,
-  command: { name: string; argv: string[] },
+  command: { name: string; argv: string[] } | null,
+  extras: TaskExtras = {},
 ): Promise<LoadedTask> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `fdx-probe-${id}-`));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -85,14 +93,19 @@ function makeTask(
       schemaVersion: 1,
       id,
       title: `${id} probe test task`,
-      instruction: 'Run the command, then finish.',
+      instruction: 'Run the tool, then finish.',
       workspace: './workspace',
       ignore: [],
       maxSteps: 2,
       workspaceTools: [],
-      commands: [{ name: command.name, description: 'The task command.', argv: command.argv, timeoutMs: 20_000 }],
+      commands:
+        command === null
+          ? []
+          : [{ name: command.name, description: 'The task command.', argv: command.argv, timeoutMs: 20_000 }],
       verifier: { argv: ['node', 'verify.mjs'], timeoutMs: 20_000 },
       drawSeed: 20261225,
+      ...(extras.volatileFields === undefined ? {} : { volatileFields: extras.volatileFields }),
+      ...(extras.taskTools === undefined ? {} : { taskTools: './tools' }),
       policy: './policy.mts',
     }),
   );
@@ -100,7 +113,16 @@ function makeTask(
   for (const name of Object.keys(files)) {
     fs.writeFileSync(path.join(dir, 'workspace', name), files[name]);
   }
-  fs.writeFileSync(path.join(dir, 'policy.mts'), singleCommandPolicy(command.name));
+  if (extras.taskTools !== undefined) {
+    fs.mkdirSync(path.join(dir, 'tools'));
+    for (const [name, text] of Object.entries(extras.taskTools)) {
+      fs.writeFileSync(path.join(dir, 'tools', name), text);
+    }
+  }
+  const policyTool = Object.keys(extras.taskTools ?? {})[0];
+  const namedTool = command !== null ? command.name : (policyTool ?? '').replace(/\.mts$/, '');
+  assert.ok(namedTool !== '', 'the Task must name one tool its policy calls');
+  fs.writeFileSync(path.join(dir, 'policy.mts'), singleCommandPolicy(namedTool));
   return loadTask(dir, servicesAt(1));
 }
 
@@ -393,4 +415,111 @@ test('a pre-state whose bytes survive nowhere is unprobed, and a problem says wh
   assert.equal(result.problems.length, 1);
   assert.equal(result.problems[0]?.requestKey, entry.requestKey);
   assert.match(result.problems[0]?.reason ?? '', /could not be reconstructed/);
+});
+
+/** Prints a timestamp and a declared-volatile field, both driven by the seed. */
+const STAMP_COMMAND = [
+  'const seed = Number(process.env.FLAKEDX_SEED ?? "0");',
+  'console.log("built at 2026-12-25T10:00:" + String(seed % 60).padStart(2, "0") + "Z");',
+  'console.log(JSON.stringify({ builtAtMs: seed % 100000, status: "ok" }));',
+  'process.exit(0);',
+].join('\n');
+
+/** A task tool whose answer re-rolls with every draw seed (contracts section 8). */
+const DRAW_VALUE_TOOL = [
+  'export default {',
+  "  name: 'draw_value',",
+  "  description: 'Draws a value from the task rng.',",
+  "  kind: 'opaque',",
+  '  parameters: { type: "object", properties: {}, additionalProperties: false },',
+  '  invoke: async (_args, ctx) => ({ text: JSON.stringify({ value: ctx.rng.int(1000) }) }),',
+  '};',
+].join('\n');
+
+test('a timestamp-printing command with a declared volatile field is cosmetic', async (t) => {
+  const task = await makeTask(
+    t,
+    'probe-cosmetic',
+    { 'print_stamp.mjs': STAMP_COMMAND },
+    { name: 'print_stamp', argv: ['node', 'print_stamp.mjs'] },
+    { volatileFields: ['builtAtMs'] },
+  );
+  const samplesRoot = makeDir(t, 'fdx-probe-samples-');
+  // Pinned by the child-seed pool: seeds 1, 2 and 4 print seconds 08, 27 and
+  // 57 with builtAtMs 99828, 67487 and 32517 — three materially equal answers
+  // that differ cosmetically. The Runs fail (nothing writes report.txt),
+  // which puts the key on a failing path.
+  for (const [id, seed] of [
+    ['s-probeffffff01', 1],
+    ['s-probeffffff02', 2],
+    ['s-probeffffff03', 4],
+  ] as const) {
+    assert.equal((await runWithSeed(task, samplesRoot, id, seed)).outcome, 'fail');
+  }
+
+  const probeRoot = makeDir(t, 'fdx-probe-run-');
+  const result = await probeRequests({
+    task,
+    services: servicesAt(14),
+    runs: [
+      { sampleId: 's-probeffffff01', outcome: 'fail' },
+      { sampleId: 's-probeffffff02', outcome: 'fail' },
+      { sampleId: 's-probeffffff03', outcome: 'fail' },
+    ],
+    replays: [],
+    samplesDir: samplesRoot,
+    replaysDir: path.join(probeRoot, 'replays'),
+    probeDir: path.join(probeRoot, 'probe'),
+    probeFailingReps: 3,
+  });
+
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.entries.length, 1);
+  const entry = result.entries[0] as ProbeEntry;
+  assert.equal(entry.tool, 'print_stamp');
+  // The command touched nothing: every answer left the state as it found it.
+  assert.equal(new Set(entry.recorded.map((one) => one.stateDigest)).size, 1);
+  assert.equal(entry.classification, 'cosmetic');
+});
+
+test('a task tool that answers differently per draw is semantic', async (t) => {
+  const task = await makeTask(
+    t,
+    'probe-semantic',
+    {},
+    null,
+    { taskTools: { 'draw_value.mts': DRAW_VALUE_TOOL } },
+  );
+  const samplesRoot = makeDir(t, 'fdx-probe-samples-');
+  // Pinned by the tool's own forked rng: seeds 1 and 2 draw 421 and 270.
+  for (const [id, seed] of [
+    ['s-probegggggg01', 1],
+    ['s-probegggggg02', 2],
+  ] as const) {
+    assert.equal((await runWithSeed(task, samplesRoot, id, seed)).outcome, 'fail');
+  }
+
+  const probeRoot = makeDir(t, 'fdx-probe-run-');
+  const result = await probeRequests({
+    task,
+    services: servicesAt(15),
+    runs: [
+      { sampleId: 's-probegggggg01', outcome: 'fail' },
+      { sampleId: 's-probegggggg02', outcome: 'fail' },
+    ],
+    replays: [],
+    samplesDir: samplesRoot,
+    replaysDir: path.join(probeRoot, 'replays'),
+    probeDir: path.join(probeRoot, 'probe'),
+    probeFailingReps: 3,
+  });
+
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.entries.length, 1);
+  const entry = result.entries[0] as ProbeEntry;
+  assert.equal(entry.tool, 'draw_value');
+  // The two recorded answers already carry different values no mask hides.
+  assert.match(entry.recorded[0]?.text ?? '', /"value":421/);
+  assert.match(entry.recorded[1]?.text ?? '', /"value":270/);
+  assert.equal(entry.classification, 'semantic');
 });
