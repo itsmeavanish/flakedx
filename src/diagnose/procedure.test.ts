@@ -1,0 +1,387 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { JsonValue } from '../core/index.ts';
+import {
+  requestKey,
+  type KeyClassification,
+  type ProbeEntry,
+  type ReverifyEntry,
+} from '../experiments/index.ts';
+import type { Outcome } from '../tape/index.ts';
+import {
+  decideProcedure,
+  type DiagnosisAction,
+  type DiagnosisRun,
+  type DiagnosisStep,
+  type NextActionView,
+  type ProcedureInput,
+  type ReplayFindingEntry,
+  type Verdict,
+} from './index.ts';
+
+// The procedure (spec section J) is a pure decision over persisted experimental
+// results: every row of every table is decided here without running anything.
+// The cases are data — `{ name, input, expected }` — and each names the row.
+
+type Digest = string;
+
+/** The workspace before an opaque call, and two states a call can leave behind. */
+const PRE: Digest = '1'.repeat(64);
+const POST_OK: Digest = '2'.repeat(64);
+const POST_ERR: Digest = '3'.repeat(64);
+
+const REVERIFY_REPEATS = 5;
+
+interface AnswerSpec {
+  readonly text: string;
+  readonly isError?: boolean;
+  /** The pre-state digest; null makes the Action a workspace tool's (no snapshots). */
+  readonly pre?: Digest | null;
+  readonly post?: Digest | null;
+}
+
+/** An Action with the answer it got: opaque unless `pre` is null. */
+function action(name: string, args: JsonValue, spec: AnswerSpec): DiagnosisAction {
+  return {
+    name,
+    args,
+    occurrence: 0,
+    text: spec.text,
+    isError: spec.isError === true,
+    preStateDigest: spec.pre === undefined ? PRE : spec.pre,
+    postStateDigest: spec.post === undefined ? POST_OK : spec.post,
+  };
+}
+
+function step(number: number, ...actions: DiagnosisAction[]): DiagnosisStep {
+  return {
+    step: number,
+    actions,
+    observations: actions.map((one) => one.text),
+    isError: actions.some((one) => one.isError),
+  };
+}
+
+/** A Run. Occurrences are counted per tool over the whole Run, as the Tape summary counts them. */
+function run(sampleId: string, outcome: Outcome, ...steps: DiagnosisStep[]): DiagnosisRun {
+  const seen = new Map<string, number>();
+  return {
+    sampleId,
+    outcome,
+    verdict: null,
+    steps: steps.map((one) => ({
+      ...one,
+      actions: one.actions.map((oneAction) => {
+        const occurrence = (seen.get(oneAction.name) ?? 0) + 1;
+        seen.set(oneAction.name, occurrence);
+        return { ...oneAction, occurrence };
+      }),
+    })),
+  };
+}
+
+const other = (outcome: Outcome): Outcome => (outcome === 'pass' ? 'fail' : 'pass');
+
+/** Stage 1a's record over these Runs: every verdict reproduces, except the unstable ones' (2 of 5). */
+function reverifyOf(runs: readonly DiagnosisRun[], unstable: readonly string[] = []): ReverifyEntry[] {
+  return runs.map((one) => {
+    const isUnstable = unstable.includes(one.sampleId);
+    return {
+      sampleId: one.sampleId,
+      originalOutcome: one.outcome,
+      repeats: Array.from({ length: REVERIFY_REPEATS }, (_, index) =>
+        isUnstable && (index === 1 || index === 3) ? other(one.outcome) : one.outcome,
+      ),
+      unstable: isUnstable,
+    };
+  });
+}
+
+interface ReplayAnswer {
+  readonly text: string;
+  readonly isError?: boolean;
+  readonly post?: Digest;
+}
+
+/** Stage 1b's record with each replay's answers: the parent's own, unless a Step overrides them. */
+function replaysOf(
+  runs: readonly DiagnosisRun[],
+  byRun: Readonly<Record<string, readonly { outcome: Outcome; answers?: readonly ReplayAnswer[] }[]>> = {},
+  count = 12,
+): ReplayFindingEntry[] {
+  const out: ReplayFindingEntry[] = [];
+  for (const one of runs) {
+    if (one.outcome !== 'fail') continue;
+    const specs = byRun[one.sampleId] ?? Array.from({ length: count }, () => ({ outcome: 'fail' as const }));
+    const samples = specs.map((spec, index) => ({
+      sampleId: `r-${one.sampleId}-${index + 1}`,
+      outcome: spec.outcome,
+      answers: one.steps
+        .flatMap((aStep) => aStep.actions)
+        .map((parent, position) => {
+          const override = spec.answers?.[position];
+          return {
+            name: parent.name,
+            args: parent.args,
+            text: override?.text ?? parent.text,
+            isError: override?.isError ?? parent.isError,
+            preStateDigest: parent.preStateDigest,
+            postStateDigest: override?.post ?? parent.postStateDigest,
+          };
+        }),
+    }));
+    out.push({
+      parentSampleId: one.sampleId,
+      mode: 'flat',
+      samples,
+      anyPass: samples.some((sample) => sample.outcome === 'pass'),
+    });
+  }
+  return out;
+}
+
+/** The Request key of a question asked in the given pre-state. */
+function keyOf(tool: string, args: JsonValue = {}, pre: Digest = PRE): string {
+  return requestKey(tool, args as Record<string, unknown>, pre);
+}
+
+interface KeySpec {
+  readonly tool: string;
+  readonly args?: JsonValue;
+  readonly pre?: Digest;
+  readonly classification: KeyClassification;
+  readonly onFailingPaths?: boolean;
+  /** How many answers the Tapes hold for the key. */
+  readonly recorded?: number;
+  /** How many live repetitions answered. */
+  readonly live?: number;
+}
+
+/** Stage 2's record entry for one Request key. */
+function key(spec: KeySpec): ProbeEntry {
+  const n = (count: number | undefined): number => count ?? (spec.classification === 'unprobed' ? 2 : 1);
+  return {
+    requestKey: keyOf(spec.tool, spec.args, spec.pre),
+    questionKey: 'q'.repeat(64),
+    tool: spec.tool,
+    args: spec.args ?? {},
+    onFailingPaths: spec.onFailingPaths ?? true,
+    recorded: Array.from({ length: n(spec.recorded) }, (_, index) => ({
+      sampleId: `s-recorded${index}`,
+      step: 1,
+      text: 'a recorded answer',
+      stateDigest: POST_OK,
+      isError: false,
+    })),
+    live:
+      spec.classification === 'unprobed'
+        ? []
+        : Array.from({ length: spec.live ?? 20 }, () => ({
+            text: 'a live answer',
+            stateDigest: POST_OK,
+            isError: false,
+          })),
+    classification: spec.classification,
+  };
+}
+
+/** A complete Diagnosis at stage 2 over these Runs, every later field overridable. */
+function inputOf(overrides: Partial<ProcedureInput> & { readonly runs: readonly DiagnosisRun[] }): ProcedureInput {
+  const { runs } = overrides;
+  return {
+    reverify: reverifyOf(runs),
+    replays: replaysOf(runs),
+    probe: { entries: [], problems: [] },
+    config: {
+      k: runs.length,
+      maxStage: '2',
+      provider: null,
+      model: null,
+      maxRequests: null,
+      scriptedReplays: 12,
+      probeFailingReps: 20,
+      probeOtherReps: 5,
+      probeOtherKeys: 30,
+    },
+    completeness: { complete: true, reachedStage: '2', reason: null },
+    volatileFields: [],
+    ...overrides,
+  };
+}
+
+/** One write_file Run: the passing and the failing flavor differ in nothing but the Outcome. */
+function writingRun(sampleId: string, outcome: Outcome): DiagnosisRun {
+  return run(
+    sampleId,
+    outcome,
+    step(1, action('write_file', { path: 'answer.txt' }, { text: 'wrote 7 bytes to answer.txt', pre: null, post: null })),
+  );
+}
+
+// ---- the verdict table ------------------------------------------------------
+
+test('the verdict table, row 1: a verifier-unstable failing Run is Environment (direct), with no Deciding step', () => {
+  const runs = [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')];
+  const result = decideProcedure(inputOf({ runs, reverify: reverifyOf(runs, ['s-f']) }));
+
+  assert.equal(result.attribution?.value, 'environment-direct');
+  assert.deepEqual(
+    result.attribution?.perRun.map((one) => [one.sampleId, one.verdict]),
+    [['s-f', 'environment-direct']],
+  );
+  assert.deepEqual(
+    result.attribution?.perRun[0]?.basis,
+    [
+      'verifier verdict did not reproduce (2 of 5 repeats differed)',
+      '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)',
+    ],
+  );
+  assert.deepEqual(result.decidingSteps, [
+    {
+      sampleId: 's-f',
+      kind: 'verifier',
+      actions: [],
+      evidence: { kind: 'verifier', repeats: ['fail', 'pass', 'fail', 'pass', 'fail'] },
+    },
+  ]);
+});
+
+// ---- steering evidence ------------------------------------------------------
+
+const FETCHED = 'the index holds 7 entries';
+const FETCHED_OTHERWISE = 'the index holds 9 entries';
+
+/** A Run that asks the opaque `fetch` tool once, then acts on what it was told (or ends, on null). */
+function consultingRun(
+  sampleId: string,
+  outcome: Outcome,
+  answer: string,
+  next: NextActionView | null,
+  pre: Digest = PRE,
+): DiagnosisRun {
+  const acts: DiagnosisStep[] =
+    next === null
+      ? []
+      : [step(2, action(next.tool, next.args, { text: 'ok', pre: null, post: null }))];
+  return run(sampleId, outcome, step(1, action('fetch', {}, { text: answer, pre })), ...acts);
+}
+
+const WROTE_SEVEN: NextActionView = { tool: 'write_file', args: { path: 'out.txt', content: 'seven' } };
+const WROTE_NINE: NextActionView = { tool: 'write_file', args: { path: 'out.txt', content: 'nine' } };
+
+/** A failing Run told "7" that wrote "seven", beside passing Runs built to a case. */
+function steeringInput(passing: DiagnosisRun[], failing: DiagnosisRun = consultingRun('s-f', 'fail', FETCHED, WROTE_SEVEN)): ProcedureInput {
+  return inputOf({
+    runs: [...passing, failing],
+    probe: { entries: [key({ tool: 'fetch', classification: 'semantic' })], problems: [] },
+  });
+}
+
+test('steering evidence: the table, as data', () => {
+  const cases: readonly { name: string; input: ProcedureInput; verdict: Verdict; why: string }[] = [
+    {
+      name: 'an Answer split and a Reaction split: the Step is steered',
+      input: steeringInput([consultingRun('s-p1', 'pass', FETCHED_OTHERWISE, WROTE_NINE)]),
+      verdict: 'environment-indirect',
+      why: 'steered',
+    },
+    {
+      name: 'an Answer split without a Reaction split: not steered',
+      input: steeringInput([consultingRun('s-p1', 'pass', FETCHED_OTHERWISE, WROTE_SEVEN)]),
+      verdict: 'model',
+      why: 'no Reaction split',
+    },
+    {
+      name: 'a Reaction split without an Answer split: not steered',
+      input: steeringInput([consultingRun('s-p1', 'pass', FETCHED, WROTE_NINE)]),
+      verdict: 'model',
+      why: 'no Answer split',
+    },
+    {
+      name: 'no passing Run asked the same Request key: no comparison, never a split',
+      input: steeringInput([
+        consultingRun('s-p1', 'pass', FETCHED_OTHERWISE, WROTE_NINE, '4'.repeat(64)),
+      ]),
+      verdict: 'model',
+      why: 'no comparison',
+    },
+    {
+      name: 'a difference that is only cosmetic is no Answer split',
+      // A material key whose failing and passing answers differ only where
+      // the canonical form masks: that is no Answer split.
+      input: steeringInput(
+        [
+          consultingRun('s-p1', 'pass', `${FETCHED} at 2026-12-25T10:00:00Z`, WROTE_NINE),
+          consultingRun('s-p2', 'pass', `${FETCHED} at 2026-12-25T11:30:00Z`, WROTE_SEVEN),
+        ],
+        consultingRun('s-f', 'fail', `${FETCHED} at 2026-12-25T09:00:00Z`, WROTE_SEVEN),
+      ),
+      verdict: 'model',
+      why: 'no Answer split',
+    },
+    {
+      name: 'one passing Run doing what the failing Run did next: no Reaction split',
+      input: steeringInput([
+        consultingRun('s-p1', 'pass', FETCHED_OTHERWISE, WROTE_NINE),
+        consultingRun('s-p2', 'pass', FETCHED_OTHERWISE, WROTE_SEVEN),
+      ]),
+      verdict: 'model',
+      why: 'no Reaction split',
+    },
+  ];
+  for (const one of cases) {
+    const result = decideProcedure(one.input);
+    assert.equal(result.attribution.perRun[0]?.verdict, one.verdict, one.name);
+    if (one.why === 'steered') continue;
+    assert.equal(
+      result.caveats.some((caveat) => caveat.includes(one.why)),
+      true,
+      `${one.name}: the caveat names why (${one.why}); got ${JSON.stringify(result.caveats)}`,
+    );
+    assert.deepEqual(result.decidingSteps.map((entry) => entry.kind), ['none'], one.name);
+  }
+});
+
+test('a steered Step is the Deciding step, with the Answer split and the Reaction split beside it', () => {
+  const result = decideProcedure(
+    steeringInput([
+      consultingRun('s-p1', 'pass', FETCHED_OTHERWISE, WROTE_NINE),
+      consultingRun('s-p2', 'pass', FETCHED, null),
+    ]),
+  );
+
+  // The second passing Run asked the same key, recorded the same answer and
+  // ended: no Answer split of its own, and its next Action (none) differs
+  // from the failing Run's like every other passing Run's does.
+  assert.deepEqual(
+    result.attribution.perRun[0]?.basis,
+    [
+      'verifier verdict reproduced (0 of 5 repeats differed)',
+      '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)',
+      'material key fetch (call 1) at Step 1 steered: answer split and reaction split',
+    ],
+  );
+  const view = (text: string) => ({ text, isError: false, stateDigest: POST_OK });
+  assert.deepEqual(result.decidingSteps, [
+    {
+      sampleId: 's-f',
+      kind: 'steered',
+      actions: [{ tool: 'fetch', occurrence: 1 }],
+      evidence: {
+        kind: 'steered',
+        step: 1,
+        requestKey: keyOf('fetch'),
+        classification: 'semantic',
+        tool: 'fetch',
+        occurrence: 1,
+        failingAnswer: view(FETCHED),
+        answerSplit: [{ sampleId: 's-p1', answer: view(FETCHED_OTHERWISE) }],
+        failingNextAction: WROTE_SEVEN,
+        passingNextActions: [
+          { sampleId: 's-p1', nextAction: WROTE_NINE },
+          { sampleId: 's-p2', nextAction: null },
+        ],
+      },
+    },
+  ]);
+});

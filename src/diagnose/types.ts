@@ -5,11 +5,11 @@ import type { Outcome } from '../tape/index.ts';
 import type { Stage } from './state.ts';
 
 /**
- * The Diagnosis's shape (contracts section 18), as tickets 07, 09, 10 and 11
- * fill it: Stage 0 complete, the findings of stages 1a, 1b and 2 where they
- * ran, every later field present but empty, and the Attribution decided only
- * where the stages that ran can decide it (not-flaky at Stage 0; the rest is
- * ticket 12).
+ * The Diagnosis's shape (contracts section 18), as tickets 07, 09, 10, 11 and
+ * 12 fill it: Stage 0 complete, the findings of stages 1a, 1b and 2 where they
+ * ran, and the procedure's decision (spec section J) — the per-Run verdicts,
+ * the Attribution, the Deciding steps, the caveats and the Detection limit —
+ * over whatever stages ran.
  */
 
 /** The command line's ask, recorded in `request.json` and echoed in the Diagnosis. */
@@ -44,10 +44,31 @@ export interface Stage0 {
   readonly failureBound: number | null;
 }
 
-/** One Action as the Diagnosis names it: which tool, and which call of it. */
-export interface DiagnosisAction {
+/**
+ * One Action as a Tape records it, with the answer it got (CONTEXT.md: an
+ * Action is a Tool invocation the Model requested; an Observation is what the
+ * Tool returned for it).
+ */
+export interface TapeAnswer {
   readonly name: string;
   readonly args: JsonValue;
+  /** The Observation text that answered the Action. */
+  readonly text: string;
+  /** Whether that Observation was an error. */
+  readonly isError: boolean;
+  /**
+   * The digest of the workspace before the call: an opaque call's pre-state,
+   * the state half of its Request key. Null for a workspace tool, which takes
+   * no snapshots (contracts section 14).
+   */
+  readonly preStateDigest: string | null;
+  /** The digest of the workspace after the call; null for a workspace tool. */
+  readonly postStateDigest: string | null;
+}
+
+/** One Action as the Diagnosis names it: which tool, and which call of it. */
+export interface DiagnosisAction extends TapeAnswer {
+  /** Which call of that tool this is, counted over the whole Run. */
   readonly occurrence: number;
 }
 
@@ -55,16 +76,20 @@ export interface DiagnosisAction {
 export interface DiagnosisStep {
   readonly step: number;
   readonly actions: DiagnosisAction[];
+  /** Every Observation of the Step in order, a malformed decision's errors included. */
   readonly observations: string[];
   readonly isError: boolean;
 }
+
+/** The verdict the procedure decides for one failing Run (spec section J's table). */
+export type Verdict = 'environment-direct' | 'environment-indirect' | 'model';
 
 /** One valid Run in the Diagnosis. */
 export interface DiagnosisRun {
   readonly sampleId: string;
   readonly outcome: Outcome;
-  /** The per-Run verdict of stages 1a+; null while only Stage 0 has run. */
-  readonly verdict: 'environment-direct' | 'environment-indirect' | 'model' | null;
+  /** The per-Run verdict; null for a passing Run, and for a failing Run the stages that ran could not decide. */
+  readonly verdict: Verdict | null;
   readonly steps: DiagnosisStep[];
 }
 
@@ -120,14 +145,111 @@ export interface DiagnosisProbe {
   /** Those same material keys, with their pooled differing answers. */
   readonly material: readonly DiagnosisProbeMaterial[];
   /** The Detection limit over the failing-path repetitions (`probeFailingReps`). */
-  readonly detectionLimit: { readonly trials: number; readonly at50: number; readonly at95: number };
+  readonly detectionLimit: DetectionLimitTrials;
 }
 
-/** The Task's Attribution (contracts section 18); null until the evidence decides it. */
+/** The Detection limit over a number of trials (contracts section 16). */
+export interface DetectionLimitTrials {
+  readonly trials: number;
+  /** The misbehaviour rate with a 50% chance of at least one hit. */
+  readonly at50: number;
+  /** The misbehaviour rate with a 95% chance of at least one hit. */
+  readonly at95: number;
+}
+
+/** What the procedure decided for one failing Run. */
+export interface RunVerdict {
+  readonly sampleId: string;
+  /** The verdict; null when the stages that ran could not decide it (an incomplete Diagnosis). */
+  readonly verdict: Verdict | null;
+  /** The experiment results that produced the verdict, in words (contracts section 18). */
+  readonly basis: string[];
+  /** The Detection limit every Model verdict carries; null beside every other verdict. */
+  readonly detectionLimit: DetectionLimitTrials | null;
+  /** What this verdict does not rule out; empty unless the verdict is Model. */
+  readonly caveats: string[];
+}
+
+/** The Task's Attribution (contracts section 18); null until Stage 0 has a Run to attribute. */
 export interface DiagnosisAttribution {
   readonly value: Attribution;
-  readonly perRun: { sampleId: string; verdict: string; basis: string[] }[];
+  /** One entry per failing Run, in collection order. */
+  readonly perRun: readonly RunVerdict[];
+  /** How many failing Runs carry each verdict; an undecided Run counts nowhere. */
   readonly counts: { 'environment-direct': number; 'environment-indirect': number; model: number };
+}
+
+/** How a failing Run's verdict names its Deciding step (contracts section 18). */
+export type DecidingStepKind = 'verifier' | 'replay' | 'steered' | 'none' | 'separating-set';
+
+/** One recorded answer, as evidence shows it. */
+export interface AnswerView {
+  readonly text: string;
+  readonly isError: boolean;
+  readonly stateDigest: string | null;
+}
+
+/** An Action a Model took next: a tool and its arguments; null when the Run ended instead. */
+export interface NextActionView {
+  readonly tool: string;
+  readonly args: JsonValue;
+}
+
+/** One Step that separates a failing Run from its passing replays. */
+export interface StepSeparation {
+  readonly step: number;
+  /** The Run's own answers in that Step. */
+  readonly run: readonly AnswerView[];
+  /** Each replay whose Step differs materially from the Run's. */
+  readonly replays: readonly {
+    readonly sampleId: string;
+    readonly outcome: Outcome;
+    readonly answers: readonly AnswerView[];
+  }[];
+}
+
+/** The evidence behind a Deciding step, by kind. */
+export type DecidingStepEvidence =
+  /** The Verifier, not the workspace: the re-checks that did not reproduce the verdict. */
+  | { readonly kind: 'verifier'; readonly repeats: readonly Outcome[] }
+  /** The Step(s) whose material difference from the Run appears in every passing replay. */
+  | {
+      readonly kind: 'replay' | 'separating-set';
+      readonly steps: readonly StepSeparation[];
+      readonly passingReplays: number;
+      readonly failingReplays: number;
+    }
+  /** The Answer split and the Reaction split at the steered Step. */
+  | {
+      readonly kind: 'steered';
+      readonly step: number;
+      readonly requestKey: string;
+      readonly classification: 'intermittent' | 'semantic';
+      /** The Action whose key steered the Model. */
+      readonly tool: string;
+      readonly occurrence: number;
+      /** The failing Run's answer. */
+      readonly failingAnswer: AnswerView;
+      /** Each passing Run's materially different answer to the same Request key. */
+      readonly answerSplit: readonly { readonly sampleId: string; readonly answer: AnswerView }[];
+      /** What the failing Run did next. */
+      readonly failingNextAction: NextActionView | null;
+      /** What each passing Run that asked the same key did next. */
+      readonly passingNextActions: readonly {
+        readonly sampleId: string;
+        readonly nextAction: NextActionView | null;
+      }[];
+    }
+  /** No Deciding step, and why. */
+  | { readonly kind: 'none'; readonly note: string };
+
+/** One failing Run's Deciding step (contracts section 18). */
+export interface DiagnosisDecidingStep {
+  readonly sampleId: string;
+  readonly kind: DecidingStepKind;
+  /** The Actions of the Deciding step by tool name and occurrence; empty for `verifier` and `none`. */
+  readonly actions: readonly { readonly tool: string; readonly occurrence: number }[];
+  readonly evidence: DecidingStepEvidence;
 }
 
 /** The whole Diagnosis (contracts section 18). */
@@ -143,9 +265,14 @@ export interface Diagnosis {
   readonly probe: DiagnosisProbe | null;
   readonly runs: DiagnosisRun[];
   readonly attribution: DiagnosisAttribution | null;
-  readonly decidingSteps: [];
+  /** One entry per verdict route of each failing Run that has a verdict. */
+  readonly decidingSteps: readonly DiagnosisDecidingStep[];
   readonly caveats: string[];
-  readonly detectionLimit: { readonly trials: number; readonly at50: number; readonly at95: number } | null;
+  /**
+   * Beside every Model verdict, the weakest of them (the fewest trials); when
+   * there is none, Stage 0's, over the valid Runs. Null when no Run finished.
+   */
+  readonly detectionLimit: DetectionLimitTrials | null;
   readonly cost: { readonly requests: number; readonly tokens: number; readonly durationMs: number };
   readonly tapes: string[];
 }

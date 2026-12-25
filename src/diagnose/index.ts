@@ -1125,13 +1125,20 @@ export { FLAKEDX_VERSION, versionsCompatible } from './version.ts';
 export { acquireLock, LOCK_NAME, STALE_LOCK_MS } from './lock.ts';
 export type { AcquireLockOptions, LockHandle } from './lock.ts';
 export { assembleDiagnosis, summarizeRun } from './assemble.ts';
+export { decideProcedure } from './procedure.ts';
 export type { AssembleInput } from './assemble.ts';
+export type { ProcedureInput, ProcedureResult, ReplayFindingEntry, ReplayFindingSample } from './procedure.ts';
 export { buildStateFile, deriveState, samplesDir, stageAtLeast, STAGES } from './state.ts';
 export type { DerivedState, SampleSummary, Stage, StageStatus } from './state.ts';
 export type {
+  AnswerView,
+  DecidingStepEvidence,
+  DecidingStepKind,
+  DetectionLimitTrials,
   Diagnosis,
   DiagnosisAction,
   DiagnosisAttribution,
+  DiagnosisDecidingStep,
   DiagnosisProbe,
   DiagnosisProbeMaterial,
   DiagnosisReplays,
@@ -1139,7 +1146,12 @@ export type {
   DiagnosisRun,
   DiagnosisStep,
   DiagnoseConfig,
+  NextActionView,
   ProbeByClass,
+  RunVerdict,
   Stage0,
+  StepSeparation,
+  TapeAnswer,
+  Verdict,
 } from './types.ts';
 export { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
