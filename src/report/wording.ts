@@ -233,7 +233,7 @@ export function trialsNamed(trials: ModelTrials | null): string | null {
   if (trials === null) return null;
   return (
     `${trials.replays} replays, ${trials.liveProbes} live probes, ` +
-    `${trials.recordedAnswers} recorded answers at the Request keys on this Run's path`
+    `${trials.recordedAnswers} recorded answers at the Request keys on this Run's path that were not a replay's`
   );
 }
 

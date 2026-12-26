@@ -631,7 +631,7 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
     rows[2]!,
     new RegExp(
       `^s-f3\\nmodel\\n${MODEL_BASIS.map((basis) => `${basis.replace(/[.()]/g, '\\$&')}\\n`).join('')}` +
-        'Detection limit over 12 trials \\(12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run\'s path\\): ' +
+        'Detection limit over 12 trials \\(12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run\'s path that were not a replay\'s\\): ' +
         'a misbehaviour rate of 0\\.0561 would still be missed half the time; a rate of 0\\.2209 would be missed about once in 20 diagnoses\\.\\n' +
         `What this verdict does not rule out:\\n${MODEL_CAVEAT.replace(/[.()]/g, '\\$&')}$`,
     ),
@@ -1226,7 +1226,7 @@ test('the Detection limit is in words, and every limit the Diagnosis carries is 
   assert.deepEqual(
     rows.map((row) => row.replace(/\n/g, ' | ')),
     [
-      "Run s-f3's Model verdict | 12 | 12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path | 0.0561 | 0.2209",
+      "Run s-f3's Model verdict | 12 | 12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path that were not a replay's | 0.0561 | 0.2209",
       'The Probe, per Request key on a failing path | 20 | live repetitions | 0.0341 | 0.1391',
     ],
   );

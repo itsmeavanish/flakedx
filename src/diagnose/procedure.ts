@@ -116,15 +116,30 @@ const STEERED_CAVEAT =
   'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
   'exist in this version.';
 
+/**
+ * The caveat beside every verdict on a Run whose Verifier could not be
+ * re-checked (contracts section 18, amended 2026-12-26). The Verifier route is
+ * the first row of the table and outranks the others; for such a Run it was
+ * never tested, whatever verdict the rows below gave.
+ */
+const UNRECHECKED_CAVEAT =
+  'the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.';
+
+function unrecheckedCaveats(reverify: ReverifyEntry | null): string[] {
+  return reverify !== null && reverify.repeats.length === 0 ? [UNRECHECKED_CAVEAT] : [];
+}
+
 /** A failing Run with everything the procedure decided about it. */
 interface RunDecision {
   readonly run: DiagnosisRun;
   readonly verdict: Verdict | null;
   readonly basis: string[];
   /**
-   * What the verdict does not rule out: a Model verdict's caveats, the one
-   * caveat an Environment (indirect) verdict carries, and nothing beside
-   * Environment (direct) or no verdict.
+   * What the verdict does not rule out: a Model verdict's caveats, key by key;
+   * the one caveat an Environment (indirect) verdict carries; and, beside
+   * every verdict on a Run whose Verifier could not be re-checked, that. An
+   * Environment (direct) verdict carries that one and nothing else; no verdict
+   * carries nothing.
    */
   readonly caveats: readonly string[];
   /** Beside a Model verdict only. */
@@ -391,9 +406,9 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-direct',
       basis,
-      // Nothing is left open that this verdict claims: the Verifier's verdict
-      // did not reproduce, or the Actions passed when re-issued, both measured.
-      caveats: [],
+      // Both routes are measured; what stays open is only the route that was
+      // not: a Verifier that could not be re-checked on this workspace.
+      caveats: unrecheckedCaveats(reverify ?? null),
       carries: null,
       divergence: null,
       // A Run reached by both routes reports both (spec section J: one row per route).
@@ -423,7 +438,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-indirect',
       basis,
-      caveats: [STEERED_CAVEAT],
+      caveats: [...unrecheckedCaveats(reverify), STEERED_CAVEAT],
       carries: null,
       divergence: null,
       decidingSteps: [steeredStep(run, earliest)],
@@ -495,18 +510,15 @@ function verifierStep(run: DiagnosisRun, reverify: ReverifyEntry): DiagnosisDeci
 /**
  * What a Model verdict does not rule out, key by key on the Run's path
  * (spec section J): every volatile key that was not shown to steer, and why;
- * every cosmetic key; every key that was not probed; and a Verifier that
- * could not be re-checked, since a Verifier verdict that did not reproduce
- * is then an open route to Environment (direct).
+ * every cosmetic key; every key that was not probed; and, first, a Verifier
+ * that could not be re-checked.
  */
 function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string[] {
   const ofClass = (classification: KeyClassification): PathKey[] =>
     keys.filter((one) => one.entry.classification === classification);
   const at = (one: PathKey): string => `Step ${one.step}: `;
   return [
-    ...(reverify.repeats.length === 0
-      ? ['the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.']
-      : []),
+    ...unrecheckedCaveats(reverify),
     ...[...ofClass('intermittent'), ...ofClass('semantic')].map(
       (one) =>
         `${at(one)}volatile key ${one.action.name} (call ${one.action.occurrence}) is ${one.entry.classification}, ` +
@@ -528,14 +540,20 @@ function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string
 /**
  * The Detection limit beside a Model verdict, and what it counts: the Run's
  * replays, plus every answer pooled at each Request key on its path, live and
- * recorded. A key asked at two Steps is one key.
+ * recorded. A key asked at two Steps is one key. Each execution counts once:
+ * the Probe's pool holds a replay's answer among the recorded ones, and that
+ * replay is already a trial of its own (review, finding 7).
  */
 function modelCarries(replays: ReplayFindingEntry, keys: readonly PathKey[]): ModelCarries {
   const byKey = new Map(keys.map((one) => [one.entry.requestKey, one.entry] as const));
+  const replayIds = new Set(replays.samples.map((one) => one.sampleId));
   const trials = {
     replays: replays.samples.length,
     liveProbes: [...byKey.values()].reduce((total, entry) => total + entry.live.length, 0),
-    recordedAnswers: [...byKey.values()].reduce((total, entry) => total + entry.recorded.length, 0),
+    recordedAnswers: [...byKey.values()].reduce(
+      (total, entry) => total + entry.recorded.filter((answer) => !replayIds.has(answer.sampleId)).length,
+      0,
+    ),
   };
   const count = trials.replays + trials.liveProbes + trials.recordedAnswers;
   return { detectionLimit: { trials: count, ...detectionLimit(count) }, trials };

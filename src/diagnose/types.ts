@@ -177,7 +177,7 @@ export interface ModelTrials {
   readonly replays: number;
   /** The Probe's live answers at the Request keys on the Run's path. */
   readonly liveProbes: number;
-  /** The answers already on the Tapes for those keys. */
+  /** The answers already on the Tapes for those keys, less this Run's own replays': each of those is counted once, as the replay it is (amended 2026-12-26). */
   readonly recordedAnswers: number;
 }
 

@@ -538,7 +538,7 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
   // The limit's own line, with what it counts: 1 - q^(1/44), the contract's definition.
   assert.ok(
     markdown.includes(
-      `  - Detection limit over 44 trials (12 replays, 20 live probes, 12 recorded answers at the Request keys on this Run's path): ` +
+      `  - Detection limit over 44 trials (12 replays, 20 live probes, 12 recorded answers at the Request keys on this Run's path that were not a replay's): ` +
         `a misbehaviour rate of ${(1 - 0.5 ** (1 / 44)).toFixed(4)} would still be missed half the time; a rate of ` +
         `${(1 - 0.05 ** (1 / 44)).toFixed(4)} would be missed about once in 20 diagnoses.\n` +
         '  - caveat: Step 1: volatile key build_report (call 1) is intermittent, but was not shown to steer: no Reaction split.\n',

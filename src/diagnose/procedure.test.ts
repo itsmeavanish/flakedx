@@ -391,6 +391,10 @@ const ENDED = 'no Reaction split (the Run ended before the Model could react)';
 const AT_STEP_LIMIT = 'no Reaction split (the Run stopped at its Step limit before the Model could react)';
 const NOT_EXECUTED = "no Reaction split (the Model's next decision could not be executed, so it asked for no Action)";
 
+/** The caveat beside every verdict on a Run whose Verifier could not be re-checked (contracts section 18, amended 2026-12-26). */
+const UNRECHECKED_CAVEAT =
+  'the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.';
+
 test('an Action beside the call was requested before the answer existed: it is no reaction, so no Reaction split', () => {
   // The Model asked for the write in the decision that asked the key. The loop
   // had not run the call; nothing about the answer can have changed the write.
@@ -480,6 +484,37 @@ test('what each side did instead of an Action travels with the steered Step', ()
     { sampleId: 's-p1', nextAction: WROTE_NINE },
     { sampleId: 's-p2', nextAction: null, noNextAction: 'step-limit' },
   ]);
+});
+
+test('a Verifier that could not be re-checked is named beside every verdict on that Run, not only a Model verdict', () => {
+  // First match wins: a Verifier verdict that did not reproduce would outrank a
+  // steered key and a passing replay, and for this Run that row was never
+  // tested. Until 2026-12-26 only the Model verdict on such a Run said so
+  // (review, finding 9).
+  const couldNotRecheck = (runs: readonly DiagnosisRun[]): ReverifyEntry[] =>
+    reverifyOf(runs).map((one) => (one.sampleId === 's-f' ? { ...one, repeats: [], unstable: false, durationMs: 0 } : one));
+  const steeredInput2 = steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)]);
+  const steered = decideProcedure({ ...steeredInput2, reverify: couldNotRecheck(steeredInput2.runs) });
+  assert.equal(steered.attribution?.perRun[0]?.verdict, 'environment-indirect');
+  assert.deepEqual(steered.attribution?.perRun[0]?.caveats, [UNRECHECKED_CAVEAT, STEERED_CAVEAT]);
+
+  const writing = [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')];
+  const byReplay = decideProcedure({
+    ...inputOf({ runs: writing, replays: replaysOf(writing, { 's-f': [{ outcome: 'pass' }] }) }),
+    reverify: couldNotRecheck(writing),
+  });
+  assert.equal(byReplay.attribution?.perRun[0]?.verdict, 'environment-direct');
+  assert.deepEqual(byReplay.attribution?.perRun[0]?.caveats, [UNRECHECKED_CAVEAT]);
+  // The Diagnosis's own list carries each beside its Run, after the experiment's own gap.
+  assert.deepEqual(byReplay.caveats, [
+    '1 of 2 Runs could not be re-checked: their final workspace could not be restored from what the Verifier left behind.',
+    `Run s-f: ${UNRECHECKED_CAVEAT}`,
+    AGENT_CAVEAT,
+  ]);
+
+  // A Verifier that was re-checked leaves nothing of this kind open, whichever route decided.
+  const rechecked = decideProcedure(inputOf({ runs: writing, replays: replaysOf(writing, { 's-f': [{ outcome: 'pass' }] }) }));
+  assert.deepEqual(rechecked.attribution?.perRun[0]?.caveats, []);
 });
 
 test('a steered Step is the Deciding step, with the Answer split and the Reaction split beside it', () => {
@@ -758,6 +793,36 @@ test('the basis of a Model verdict says when the path holds no Request key at al
   );
   assert.equal(unsteered.attribution?.perRun[0]?.verdict, 'model');
   assert.equal(unsteered.attribution?.perRun[0]?.basis[2], 'no material key on the path steered the Model');
+});
+
+test('the Detection limit counts each execution once: a replay’s answer is not counted again as a recorded answer', () => {
+  // The Probe pools every answer the Tapes hold for a key, a replay's among
+  // them; each replay is already a trial of its own. Until 2026-12-26 every
+  // replay was counted twice, and the limit was more optimistic than the
+  // executions warranted (review, finding 7).
+  const runs = [consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_SEVEN), consultingRun('s-f', 'fail', FETCHED, WROTE_SEVEN)];
+  const replays = replaysOf(runs);
+  const own = (sampleId: string, text: string) => ({ sampleId, step: 1, text, stateDigest: POST_OK, isError: false });
+  const pooled = [
+    own('s-f', FETCHED),
+    own('s-p', FETCHED_OTHERWISE),
+    ...replays[0]!.samples.map((one) => ({ sampleId: one.sampleId, step: null, text: FETCHED, stateDigest: POST_OK, isError: false })),
+  ];
+  const result = decideProcedure(
+    inputOf({
+      runs,
+      replays,
+      probe: { entries: [{ ...key({ tool: 'fetch', classification: 'semantic' }), recorded: pooled }], problems: [] },
+    }),
+  );
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  // 12 replays, 20 live probes, and the 2 recorded answers that were not a replay's.
+  assert.deepEqual(result.attribution?.perRun[0]?.trials, { replays: 12, liveProbes: 20, recordedAnswers: 2 });
+  const limit = result.attribution?.perRun[0]?.detectionLimit;
+  assert.equal(limit?.trials, 34);
+  assert.ok(limit !== undefined && limit !== null);
+  assert.ok(Math.abs(limit.at50 - limitOver(34).at50) < 1e-12, `at50 ${limit.at50}`);
+  assert.ok(Math.abs(limit.at95 - limitOver(34).at95) < 1e-12, `at95 ${limit.at95}`);
 });
 
 test('the Detection limit counts a key asked at two Steps once, and the Diagnosis carries the weakest Model verdict\u2019s', () => {

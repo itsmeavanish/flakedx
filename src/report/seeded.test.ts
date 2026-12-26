@@ -283,7 +283,7 @@ test('model-stochastic-a: the control is Model, with its Detection limit and eve
     // The limit with what its trials are: the three replays, and nothing else.
     assert.ok(
       text.includes(
-        `Run ${one.sampleId}'s Model verdict\n${one.detectionLimit.trials}\n3 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path\n` +
+        `Run ${one.sampleId}'s Model verdict\n${one.detectionLimit.trials}\n3 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path that were not a replay's\n` +
           `${one.detectionLimit.at50.toFixed(4)}\n${one.detectionLimit.at95.toFixed(4)}`,
       ),
       `Run ${one.sampleId}: its Detection limit`,

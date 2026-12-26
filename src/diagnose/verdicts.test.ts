@@ -882,7 +882,7 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
           '  - basis: verifier verdict reproduced (0 of 5 repeats differed)\n' +
           '  - basis: 0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)\n' +
           '  - basis: no Request key on the path: no opaque tool was asked, so no answer could steer the Model\n' +
-          "  - Detection limit over 3 trials (3 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path): " +
+          "  - Detection limit over 3 trials (3 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path that were not a replay's): " +
           'a misbehaviour rate of 0.2063 would still be missed half the time; a rate of 0.6316 would be missed about once in 20 diagnoses.\n',
       ),
       `Run ${one.sampleId}'s verdict, basis and Detection limit sit together in the report`,
@@ -1398,10 +1398,13 @@ test('volatile-steering-a on the other draws a fixed seed can give: every Run pa
     ]);
     // What a Model verdict carries: the volatile key, not shown to steer, and
     // why; and the Detection limit over the replays, the live probes and the
-    // recorded answers at the key (two Runs' and six replays').
+    // recorded answers at the key. The pool holds two Runs' and six replays'
+    // answers; this Run's own three replays are each counted once, as the
+    // replay they are, so 5 recorded answers remain (the other failing Run's
+    // three and the two Runs'). Until 2026-12-26 they were counted twice.
     assert.deepEqual(one.caveats, [volatileKey]);
-    assert.deepEqual(one.trials, { replays: 3, liveProbes: 3, recordedAnswers: 8 });
-    assertLimit(one.detectionLimit, 14, `Run ${one.sampleId}`);
+    assert.deepEqual(one.trials, { replays: 3, liveProbes: 3, recordedAnswers: 5 });
+    assertLimit(one.detectionLimit, 11, `Run ${one.sampleId}`);
   }
   assert.deepEqual(
     failed.decidingSteps.map((entry) => [entry.kind, entry.actions]),
@@ -1415,7 +1418,7 @@ test('volatile-steering-a on the other draws a fixed seed can give: every Run pa
     ...METHOD_LIMITS,
     AGENT_CAVEAT,
   ]);
-  assertLimit(failed.detectionLimit, 14, 'the Diagnosis');
+  assertLimit(failed.detectionLimit, 11, 'the Diagnosis');
   assertSection18Shape(allFail.diagnosisDir);
   assertCostIsEverySample(allFail.diagnosisDir, failed);
   const failedReport = fs.readFileSync(path.join(allFail.diagnosisDir, 'report.md'), 'utf8');
