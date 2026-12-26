@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "step-limit-steering",
+  "title": "Review fixture: a failing Run stopped at its Step limit right after the lookup",
+  "instruction": "Ask the registry once, write runtime.txt, then reply with a short summary and no tool calls.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 2,
+  "workspaceTools": ["write_file"],
+  "commands": [],
+  "taskTools": "./tools",
+  "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 30000 },
+  "drawSeed": 20261225,
+  "policy": "./policy.mts"
+}

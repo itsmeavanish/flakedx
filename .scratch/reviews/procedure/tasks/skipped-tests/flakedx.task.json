@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "skipped-tests",
+  "title": "Review fixture: the Model that miscalculates is also the one that skips run_tests",
+  "instruction": "Run the test suite with run_tests. Then read rates.txt and order.txt, and write a file named total.txt whose content is only the order total: the number of items times the rate of the shipping method the order names. Then reply with a short summary and no tool calls.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 4,
+  "workspaceTools": ["read_file", "write_file"],
+  "commands": [
+    { "name": "run_tests", "description": "Runs the test suite.", "argv": ["node", "tests.mjs"], "timeoutMs": 30000 }
+  ],
+  "verifier": { "argv": ["node", "verify.mjs"], "timeoutMs": 30000 },
+  "drawSeed": 20261226,
+  "policy": "./policy.mts"
+}
