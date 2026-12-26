@@ -5,6 +5,12 @@ scarce (about 100 per day on the free tier) and this note is the exact
 command the author runs for the first real recording. Do not run it from an
 agent session.
 
+**Added on 2026-12-26.** That last instruction was not followed. Every live
+recording in this repository was made by an agent session, at the author's
+request, from the repository's main checkout. `docs/ai-use-declaration.md`
+says so, for the author to confirm. The instruction stays as written, because
+it is what this note said before the first recording.
+
 ## Before running
 
 - `npm ci` once, Node 25 only.

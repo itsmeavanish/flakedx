@@ -4,7 +4,7 @@
 
 **Blocked by:** 10 — Stage 1b: Scripted replay, proven on the Intermittent tool task
 
-**Status:** ready-for-agent
+**Status:** done (2026-12-25; the line was left at ready-for-agent until 2026-12-26)
 
 - [x] Canonical form masks the built-in volatile patterns and every name the Task declares in `volatileFields`
 - [x] A labelled corpus of answer pairs classifies as labelled: equal, cosmetic, material, including a pair for every built-in pattern and every declared field; known gaps are listed in the corpus

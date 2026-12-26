@@ -701,6 +701,299 @@ counts it alone, yesterday's charges reading as what they are.
 no live result file anywhere yet: the k = 8 evidence of the control and of
 the Flaky Verifier Task is the next step, and it waits for the request window.
 
+## 2026-12-26 — ticket 17: the submission artifacts, each one run
+
+The README, the written report and its PDF, the demo, the slides, the pitch and
+the hard questions, the AI-use declaration, and the quickstart followed on a
+clean clone. Nothing here is a result about FlakeDx's procedure. The entry is
+about what running each artifact showed, because three of them were wrong
+until they were run.
+
+**The PDF.** The report's source is Markdown under `docs/report/`. With no
+runtime dependency to render it, `npm run report:pdf` does three things: the
+report module's new `renderDocument` turns the Markdown into one HTML page
+with its own A4 print stylesheet; the page is written to a temporary directory;
+headless Edge or Chrome prints it with `--no-pdf-header-footer`, because the
+default header carries the date and the footer the local path with it. Run on
+2026-12-26:
+
+```
+report: docs\report\report.md (8232 words, title: FlakeDx: attributing the flakiness …)
+pdf: docs\report\report.pdf (426066 bytes, 15 pages)
+browser: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe (Skia/PDF m159; A4, no header or footer)
+```
+
+I read all 15 pages back as images. What I saw and changed: a full-page figure
+left page 4 half empty, so the screenshot moved to Appendix B where a page of
+its own is natural; and the last reference sat alone at the top of a page, so
+ordered lists no longer split. What the PDF does not have: page numbers.
+Headless Edge's flag-based print cannot add them, and its default footer, the
+only other way, prints the local path.
+
+The renderer has 18 tests, and my own tests found four real bugs in it before
+anyone else could: a `null` alignment printed as `text-align:null`, an emphasis
+closer that did not skip a backslash escape, a link destination that stopped at
+an escaped or balanced parenthesis, and a paragraph left inside a list item.
+Emphasis runs are paired the way Markdown pairs them (nesting, three
+delimiters, a run that both opens and closes); that took three attempts, and
+each attempt's failure is a test that stayed.
+
+**The screenshot** is headless Edge's, of the HTML report of one offline
+Diagnosis of `model-stochastic-a` under its Policy Model (k = 6, 2 of 6 failed,
+Attribution Model). 175,399 bytes, 1280 by 1700. I read it as an image before
+keeping it. No real Model was involved, and the README says so under it.
+
+**The demo.** `demo/demo.sh` runs three Diagnoses at k = 10, one per verdict
+kind, then the committed live evidence, then the benchmark at one replicate per
+Task and the committed table at N = 20. Timed five times, each in one run:
+
+| Run | Beat 2 | Beat 3 | Beat 4 | Beat 6 | Whole |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 29 | 13 | 60 | 80 | 182 s |
+| 2 | 15 | 10 | 16 | 88 | 130 s |
+| 3 | 63 | 15 | 14 | 50 | 143 s |
+| 4 | 31 | 20 | 20 | 56 | 128 s |
+| 5, `--quick` | 45 | 16 | 20 | 1 | 82 s |
+
+Under the five minutes the ticket allows, every time. The two beats with a
+Probe are the ones that move.
+
+Four things in it are worth more than the timings.
+
+**The first full run did not finish.** A `\'` inside single quotes shifted
+every quote in the rest of the file by one, and bash stopped at the last line:
+`unexpected EOF while looking for matching '` after the last table had printed.
+`bash -n` finds it in a moment, as I checked afterwards. I had not run `bash -n`
+before that first run. I ran it before every run after.
+
+**Running it showed the draw the ticket had only warned about.** In run 2 the
+control's first Diagnosis drew ten passes out of ten and said `not-flaky`; in
+run 3 the intermittent tool did. Both are 2.8% draws and the script draws
+again, once. And in run 4 the one-replicate benchmark scored 3 of 4:
+`volatile-steering-a` drew ten passes in its single replicate and the table
+read `expected environment-indirect, read as not-flaky: 1 of 1 (100.00%)`. The
+talk track had said "read the table: four of four". It now says what to do
+when the table says three, which by the all-pass rate the committed runs saw
+happens about one time in five. A demo script that assumes the draw is a
+script that is wrong one time in five.
+
+**The terminal output was a wall.** Five failing Runs print five verdicts and
+five Deciding steps. The script now prints the first failing Run's, and folds
+the passing Runs' entries after the first, because those are the same words
+with other sample ids. The fold itself was wrong twice: first it unfolded on
+the same line it folded, then it folded the passing Run's next Action, which is
+the half of a Reaction split that matters.
+
+**A mangled line, committed.** Changing the printed range of the committed
+table by a script outside the editor left one `sed` reading from nowhere and
+the next printing the whole file. Harmless, and not what the line said. It is
+fixed in the next commit, and it is here because the change went in without
+the output being read.
+
+**The quickstart, on a clean clone.** Twice, each from a fresh
+`git clone C:/dev/flakedx` into `.scratch/tmp/clean-clone/`, at `b8a2e63`.
+The README under test was copied in untracked, because the ticket is not
+merged; every command after the clone line is the README's own, run from that
+directory and logged verbatim.
+
+The first run passed every step, and I changed the README anyway. `git clone …
+&& cd flakedx` is not a line PowerShell accepts, and PowerShell is the default
+shell on the machine this project was written on. The two commands are on two
+lines now.
+
+The second run, on the corrected README, with every command and its time:
+
+| Step | Result |
+| --- | --- |
+| `node --version` | `v25.2.1` |
+| `npm ci` | 100 packages, 27 s |
+| `node bin/flakedx.ts diagnose tasks/model-stochastic-a --out runs/first` | `diagnosis d-5868d6c8cddf: collecting 10 valid Runs …`, 4 of 10 failed, `attribution: model`, 47 s |
+| `node bin/flakedx.ts show runs/first/d-5868d6c8cddf` | the three paths, then `Opening … with the platform's default opener.`, exit 0 |
+| `npm test` | **640 of 642**, 296 s, exit 1 |
+| `npm run typecheck` | exit 0 |
+| `npm run lint` | exit 0 |
+
+Two things to take from it. The Diagnosis took 47 s where the first clone's
+had taken 8 s, so the README's "well under a minute" became "a few seconds when
+few Runs fail and up to about a minute when many do". And the suite failed:
+
+```
+✖ the default ask on intermittent-tool-a: a full Diagnosis with the command’s call as the Deciding step (60251.9357ms)
+✖ the default ask on model-stochastic-a: the control through the CLI, with the default Detection limit and no provider key in reach (60328.1273ms)
+  AssertionError [ERR_ASSERTION]: stderr: 
+  null !== 0
+ℹ tests 642
+ℹ pass 640
+ℹ fail 2
+ℹ duration_ms 296382.5004
+```
+
+`null` is a child that was killed. Both tests are in `src/cli/spawn.test.ts`,
+and its helper stops the command line after a fixed time:
+
+```ts
+const timer = setTimeout(() => child.kill(), 60_000);
+```
+
+The machine was busy: 18 `node.exe` processes, none of them mine, and 3.2 GB
+free of 16.5. Timed at that moment in my own worktree, the default ask of
+`intermittent-tool-a` with one failing Run took 42 s, where it had taken 15 s
+to 18 s an hour before. So the likeliest cause is a wall-clock limit of 60 s
+on real work, on a machine four times slower than usual. In the first clone
+the same suite had passed 642 of 642 in 155 s. That is "it passed when I ran it
+again", which this devlog has already said is no evidence; what I can say is
+the mechanism (a kill at 60 s, visible as a `null` exit code with empty stderr)
+and that I did not reproduce it under controlled load. I did not change the
+test: it is an earlier ticket's, and how long a spawned command line should be
+allowed is its author's decision. The README now says the suite can fail this
+way on a busy machine.
+
+Whether a browser window opened on `show` cannot be seen from an agent session.
+The CLI printed that it opened one, and exited 0.
+
+**The report's numbers.** Every table in the report that comes from the offline
+benchmark is either `flakedx bench report`'s own output or was checked against
+it: I regenerated the three tables from the committed result files and
+compared them line by line with `docs/honest-numbers.md`. They agree. I also
+recounted Stage 0 from each `draws.txt`: 221 of 800 and 177 of 600 failed, as
+recorded.
+
+**One number in an earlier entry does not check.** The ticket 14 entry, "Looked
+at again", says the failing Run wrote `total.txt` with `126`. The Policy Model
+of `model-stochastic-a` can write only `120` (three items at the first rate
+listed, 40) or `210` (three at express, 70), and nothing under that Task has
+changed since it was committed (`9642fe8`). The Diagnosis that entry describes
+was not kept, so I cannot say what was on its page; every Diagnosis of the Task
+I ran today wrote `120`. The entry is left as written. I take `126` to be a
+slip of the hand that typed it.
+
+**A run of all-pass draws, checked and not reproduced.** During this ticket I
+drew the control at k = 10 through the CLI five times, on the system rng:
+10/0, 10/0, 9/1, 7/3, 8/2. Two all-pass Draws in five, and six failures in
+fifty Runs. Under the Task's design (three in ten failing, Runs independent)
+six or fewer failures in fifty has probability 0.0025, and two all-pass Draws
+in five has 0.0074. That is the same direction as the all-pass excess in
+`docs/honest-numbers.md`, so before writing it down I looked for a cause.
+
+The one difference I could think of between these Draws and the benchmark's:
+every `diagnose` is a fresh process, so its Draw seeds come from the start of a
+random stream, where the benchmark's come from a long one; and the committed
+check simulated only the long one. So I simulated both with the real
+`createRng`, mimicking the CLI's draws (twelve for the Diagnosis id, then
+twelve and a Draw seed per Sample), 50,000 Diagnoses of ten each:
+
+| Where the Draw seeds come from | Failures | All-pass |
+| --- | --- | --- |
+| a fresh root per Diagnosis, as the CLI does | 29.98% of 500,000 | 2.71% of 50,000 |
+| one long root, as the benchmark does | 29.98% | 2.79% |
+| uniform Draw seeds, the design | 30.05% | 2.73% |
+
+No difference. The generator reads as designed in both patterns, and my two
+Draws in five were a small sample. It is recorded because it was checked and
+came back negative, and because the excess in the committed runs is still
+open: nothing here explains it or rules anything out.
+
+What is not shown:
+
+- Nothing in this entry is a result about real Models.
+- The live control at k = 8 is still not recorded. The report, the README, the
+  slides and the pitch each say so where the number would go.
+- The related-work identifiers are as the plan lists them. I did not re-check
+  them, having stayed off the network apart from `npm ci`.
+- The quickstart's clone line names GitHub; it was not exercised, only the
+  clone from the local repository was.
+- Still no human has looked at the HTML report.
+
+### Added at the end of the same day
+
+The entry above was written in the night. Three things happened later on the
+same date that changed what these documents say, and each has its own entry
+below. This is what each did to this ticket's artifacts.
+
+**The live control is recorded**, in "ticket 16: the live pass on two Tasks".
+Two of eight passed, Attribution Model on all six failing Runs, as expected.
+The first "not shown" bullet no longer stands. The README's results table,
+the report's section 5.3, slide 8 and the demo's beat 5 carry it, and the
+sentences that said the number would go there are gone from each. The control
+is thinner than it was tuned to be, 2 of 8 against a tuning draw of 4 of 5,
+and its own instruction invites the slip it diagnoses; each document says so
+beside the number.
+
+**The review is answered**, in "the procedure reviewed from outside".
+Fifteen of the eighteen findings are fixed, with a test each, and the
+benchmark ran a third time on the fixed code: 76 of 80 again, the same four
+all-pass reads. The report's benchmark table gained a column for it and pools
+the three runs at 220 Diagnoses, and its list of what was got wrong is ten
+items, from eight.
+
+**The identifiers are checked.** A separate agent session, with the network,
+checked all fourteen cited works against arXiv, OpenReview and Crossref: all
+exist, and all eleven arXiv identifiers are right. Three descriptions were
+wrong and are corrected: agrepl records an agent's network traffic, not
+harnesses, and ADR-0002 carries a dated amendment for the sentence that said
+otherwise; OrcaReplay is what records third-party harnesses, among them
+Claude Code, Codex CLI and opencode; and one title was not exact. The venues
+and DOIs came from the same lookup. The third bullet no longer stands either.
+No human has checked them: the check was an agent's.
+
+**The PDF, printed again.** 10,042 words, 18 pages, 465,628 bytes. I read all
+eighteen pages as images, and the two the last reprint changed, again. Two
+things came of it.
+
+One number in a sentence did not match its neighbour. Section 3.4 said that
+with 8 Runs all passing the unseen failure rate is at most 0.3930. 0.3930 is
+the bound at 6 Runs, the tuning measurement's draw; at 8 it is 0.3123. The
+sentence was in the committed report before tonight. It gives both now.
+
+And the references left half a page empty. They are fifteen, and the night's
+fix for a lone last reference, a list that never splits, no longer let them
+fit. Lists split between items again, with the last item kept with the one
+before it, and the pages were read after the change to see that it did:
+thirteen on one page, two on the next.
+
+**The model's name, and where it is.** Every document says the live Diagnoses
+ran against `openai/gpt-oss-20b`. The Diagnosis report's own header does not:
+it says `model: groq (preset default)`, which is what was asked for. What
+answered is on every Tape: the first event of each of the 25 committed live
+Samples carries `modelIdentity: groq/openai/gpt-oss-20b`. I checked because a
+name that every document repeats and no artifact records would be a claim.
+
+**The runbook's line was not followed.** `docs/live-run.md` opens with "Do
+not run it from an agent session", written before the first recording. Every
+live recording was made by an agent session, at the author's request. The
+line stays as written, with a dated note under it, and the AI-use declaration
+says the same.
+
+**The quickstart, on a clean clone of the pushed branch.** Once more, at
+`7f0aed7`, cloned from GitHub this time and not from the local repository.
+The clone line is the README's with two additions, `-b ticket/17-submission`
+and a directory, because the ticket is not merged and the README's line
+clones `main`; every command after it is the README's own, run from that
+directory and logged verbatim. The clone had no `node_modules` and no `.env`.
+
+| Step | Result |
+| --- | --- |
+| `node --version` | `v25.2.1` |
+| `npm ci` | 100 packages, 9 s |
+| `node bin/flakedx.ts diagnose tasks/model-stochastic-a --out runs/first` | `diagnosis d-2e59666b772c`, 4 of 10 failed, `attribution: model`, 15 s |
+| `node bin/flakedx.ts show runs/first/d-2e59666b772c` | the three paths, then `Opening … with the platform's default opener.`, exit 0, 1 s |
+| `npm test` | **698 of 698**, 129 s, exit 0 |
+| `npm run typecheck` | exit 0, 8 s |
+| `npm run lint` | exit 0, 12 s |
+
+The whole quickstart took 174 s, and its log holds no key-like string. The
+suite passed this time, where the night's clone failed two of its 642 on a
+machine that was busy. That is "it passed when I ran it again": the night's
+mechanism stands as the likeliest one, and nothing more. The suite is 698
+tests now, from 642: the review's fixes, the benchmark's and the renderer's.
+Whether a browser window opened on `show` cannot be seen from an agent
+session, as before. So the fourth bullet above is half met. The clone from
+GitHub worked, and the README's line names no branch: unmerged, it would
+have cloned `main`, without this ticket.
+
+The renderer's tests are 19: the figure and its caption came with the
+screenshot. Nothing else in the entry above was changed.
+
 ## 2026-12-26 — the procedure reviewed from outside: eighteen findings
 
 Before the submission is written up, the procedure got the review a claim

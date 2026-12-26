@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "scan:evidence": "node scripts/scan-evidence.ts",
-    "smoke:groq": "node scripts/smoke-groq.ts"
+    "smoke:groq": "node scripts/smoke-groq.ts",
+    "report:pdf": "node scripts/report-pdf.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
