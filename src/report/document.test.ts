@@ -143,9 +143,19 @@ test("an image's URL goes through the resolver as written, and what comes back i
     seen.push(url);
     return `file:///C:/docs/report/${url}`;
   };
-  assert.equal(body('![The *report*](../shot.png "a title")', resolve), '<p><img src="file:///C:/docs/report/../shot.png" alt="The report"></p>');
+  assert.equal(body('![The *report*](../shot.png "a title")', resolve), '<figure>\n<img src="file:///C:/docs/report/../shot.png" alt="The report">\n</figure>');
   assert.deepEqual(seen, ['../shot.png']);
-  assert.equal(body('![x](a.png)', () => 'x" onerror="y'), '<p><img src="x&quot; onerror&#61;&quot;y" alt="x"></p>');
+  assert.equal(body('![x](a.png)', () => 'x" onerror="y'), '<figure>\n<img src="x&quot; onerror&#61;&quot;y" alt="x">\n</figure>');
+});
+
+test('an image alone is a figure, and an italic paragraph after it is its caption, so the page never cuts between them', () => {
+  assert.equal(
+    body('![A report](shot.png)\n\n_Figure 1. The report, with its **pass rate**._\n\nText after.'),
+    '<figure>\n<img src="shot.png" alt="A report">\n<figcaption>Figure 1. The report, with its <strong>pass rate</strong>.</figcaption>\n</figure>\n<p>Text after.</p>',
+  );
+  // An italic line that continues into another line is a paragraph, not a caption; and an image beside text is a paragraph.
+  assert.equal(body('![A](a.png)\n\n_Figure 1_\nruns on.\n'), '<figure>\n<img src="a.png" alt="A">\n</figure>\n<p><em>Figure 1</em>\nruns on.</p>');
+  assert.equal(body('See ![A](a.png) here.'), '<p>See <img src="a.png" alt="A"> here.</p>');
 });
 
 // ---- the page ----------------------------------------------------------------
@@ -174,7 +184,7 @@ test('whatever goes in, the only markup on the page is the markup the renderer m
   // Every tag the renderer writes, with every attribute it writes; the
   // attribute values hold no quote of their own, so each pair is well formed.
   const OWN_TAG =
-    /<\/?(?:h[1-6]|p|ul|ol|li|table|thead|tbody|tr|th|td|pre|code|blockquote|img|a|hr|em|strong)(?: (?:src|alt|href|class)="[^<>]*"| start="\d+"| style="text-align:(?:left|center|right)")*>/g;
+    /<\/?(?:h[1-6]|p|ul|ol|li|table|thead|tbody|tr|th|td|pre|code|blockquote|img|a|hr|em|strong|figure|figcaption)(?: (?:src|alt|href|class)="[^<>]*"| start="\d+"| style="text-align:(?:left|center|right)")*>/g;
   await fc.assert(
     fc.property(markup, (text) => {
       const rest = body(text).replace(OWN_TAG, '');

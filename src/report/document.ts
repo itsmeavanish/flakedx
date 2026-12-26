@@ -192,9 +192,38 @@ function renderLines(lines: readonly string[], options: DocumentOptions): string
       body.push(lines[index]);
       index += 1;
     }
+    const figure = figureAt(lines, index, body, options);
+    if (figure !== null) {
+      out.push(figure.html);
+      index = figure.next;
+      continue;
+    }
     out.push(`<p>${inline(body.join('\n'), options)}</p>`);
   }
   return out.join('\n');
+}
+
+/** An italic line on its own, as a caption is written: `_Figure 1. …_`. */
+const CAPTION = /^_(?!_)(.+)(?<!_)_$/;
+
+/**
+ * A paragraph that is one image, and the italic paragraph after it if there is
+ * one, as its caption: a figure, which the page never cuts across. Null for
+ * any other paragraph.
+ */
+function figureAt(lines: readonly string[], next: number, body: readonly string[], options: DocumentOptions): { html: string; next: number } | null {
+  if (body.length !== 1) return null;
+  const image = inline(body[0].trim(), options);
+  if (!/^<img [^>]*>$/.test(image)) return null;
+  let after = next;
+  while (after < lines.length && lines[after].trim() === '') after += 1;
+  const caption = after < lines.length ? CAPTION.exec(lines[after].trim()) : null;
+  const standsAlone = caption !== null && (after + 1 >= lines.length || lines[after + 1].trim() === '' || startsBlock(lines, after + 1));
+  if (!standsAlone || caption === null) return { html: `<figure>\n${image}\n</figure>`, next };
+  return {
+    html: `<figure>\n${image}\n<figcaption>${inline(caption[1], options)}</figcaption>\n</figure>`,
+    next: after + 1,
+  };
 }
 
 /** A fence closes on a line of backticks alone, at least as long as the one that opened it. */
@@ -532,8 +561,8 @@ h3 { margin: 13pt 0 4pt; font-size: 11.5pt; }
 h4 { margin: 11pt 0 3pt; font-size: 10.5pt; }
 p { margin: 0 0 7pt; orphans: 2; widows: 2; }
 ul, ol { margin: 0 0 7pt; padding-left: 17pt; }
-ol { break-inside: avoid; page-break-inside: avoid; }
 li { margin: 0 0 2pt; break-inside: avoid; page-break-inside: avoid; }
+li:last-child { break-before: avoid; page-break-before: avoid; }
 table { width: 100%; margin: 7pt 0 10pt; border-collapse: collapse; font-size: 9pt; break-inside: avoid; page-break-inside: avoid; }
 th, td { border: 1px solid #bbb; padding: 3pt 5pt; vertical-align: top; text-align: left; }
 th { background: #f1f1f1; }
@@ -541,7 +570,10 @@ pre { margin: 6pt 0 9pt; padding: 5pt 6pt; border: 1px solid #ddd; background: #
 code { font-family: Consolas, "Courier New", monospace; font-size: 0.9em; }
 blockquote { margin: 7pt 0 8pt; padding: 1pt 0 1pt 9pt; border-left: 3px solid #bbb; color: #222; break-inside: avoid; page-break-inside: avoid; }
 blockquote p:last-child { margin-bottom: 0; }
-img { display: block; max-width: 100%; max-height: 205mm; width: auto; height: auto; margin: 6pt auto; break-inside: avoid; page-break-inside: avoid; }
+img { display: block; max-width: 100%; height: auto; margin: 6pt auto; break-inside: avoid; page-break-inside: avoid; }
+figure { margin: 8pt 0 10pt; break-inside: avoid; page-break-inside: avoid; }
+figure img { max-height: 185mm; margin: 0 auto; }
+figcaption { margin-top: 5pt; font-size: 9.5pt; font-style: italic; line-height: 1.35; }
 a { color: #0645ad; text-decoration: none; }
 hr { margin: 11pt 0; border: 0; border-top: 1px solid #ccc; }
 @media screen { body { max-width: 172mm; margin: 12mm auto; } }
