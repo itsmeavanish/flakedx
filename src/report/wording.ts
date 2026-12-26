@@ -166,7 +166,8 @@ export function divergenceSaid(divergence: Divergence): {
     case 'malformed':
       return {
         ...at('at'),
-        after: ` this Run made ${divergence.run}, where every passing Run that reached it went on (${many}).`,
+        // "Did otherwise", as the reply case says: a passing Run that reached the Step may have replied there (review, finding 13).
+        after: ` this Run made ${divergence.run}, where every passing Run that reached it did otherwise (${many}).`,
       };
     default:
       return {
@@ -194,9 +195,18 @@ export function probeLimitText(limit: { readonly trials: number; readonly at50: 
   return `Detection limit over ${limit.trials} live repetitions per failing-path key: ${limitRates(limit)}`;
 }
 
-/** The two rates a Detection limit is made of: the one missed half the time, and the one missed in 19 of 20. */
+/**
+ * The two rates a Detection limit is made of: the one missed half the time,
+ * and the one found in 19 of 20 Diagnoses — `(1 − at95)^trials` is 0.05 — so
+ * missed about once in 20. Until 2026-12-26 the second clause read "…, at95
+ * in 19 of 20 diagnoses" under the first clause's verb, which said the
+ * opposite (review, finding 6).
+ */
 function limitRates(limit: { readonly at50: number; readonly at95: number }): string {
-  return `a misbehaviour rate of ${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`;
+  return (
+    `a misbehaviour rate of ${fixed(limit.at50)} would still be missed half the time; ` +
+    `a rate of ${fixed(limit.at95)} would be missed about once in 20 diagnoses.`
+  );
 }
 
 /** What a Model verdict's trials count, as a list: "12 replays, 0 live probes, 0 recorded answers …"; null when the count is not recorded. */
@@ -275,7 +285,9 @@ export function agreementText(diagnosis: Diagnosis): string {
   const withSteps = perRun.filter((one) => one.actions.length > 0);
   const pending = failing.filter((sampleId) => !decided.includes(sampleId));
   const pendingText =
-    pending.length === 0 ? '' : ` (${pending.map((sampleId) => `Run ${sampleId}`).join(', ')} has no verdict yet.)`;
+    pending.length === 0
+      ? ''
+      : ` (${pending.map((sampleId) => `Run ${sampleId}`).join(', ')} ${pending.length === 1 ? 'has' : 'have'} no verdict yet.)`;
   const agree = perRun.every((one) => sameActions(one.actions, perRun[0]?.actions ?? []));
   if (agree) {
     return withSteps.length > 0
@@ -290,6 +302,18 @@ export function agreementText(diagnosis: Diagnosis): string {
 }
 
 // ---- the cost ----------------------------------------------------------------
+
+/**
+ * Why a Diagnosis is incomplete, as the words after "Incomplete:": the reason
+ * with "stopped by" before it — unless the reason already says so, as the
+ * orchestrator's own phrase for a failure does ("stopped by a failure"), which
+ * printed as "stopped by stopped by a failure" until 2026-12-26 (review,
+ * finding 16).
+ */
+export function incompleteBecause(reason: string | null): string {
+  const why = reason ?? 'the unknown';
+  return /^(stopped|halted|cut|aborted)\b/.test(why) ? why : `stopped by ${why}`;
+}
 
 /**
  * The cost in words (ticket 27). The duration line says exactly what it

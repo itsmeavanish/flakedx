@@ -20,6 +20,7 @@ import {
   fixed,
   hasModelVerdict,
   headlineText,
+  incompleteBecause,
   modelName,
   named,
   probeLimitText,
@@ -51,7 +52,7 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
       `model: ${modelName(diagnosis)}`,
     completeness.complete
       ? `- Complete: reached stage ${completeness.reachedStage}`
-      : `- Incomplete: stopped by ${completeness.reason ?? 'the unknown'} at stage ${completeness.reachedStage}`,
+      : `- Incomplete: ${incompleteBecause(completeness.reason)} at stage ${completeness.reachedStage}`,
     '',
   );
 

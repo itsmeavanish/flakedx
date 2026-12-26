@@ -271,6 +271,24 @@ test('an incomplete report says so and invents no rate', () => {
   assert.doesNotMatch(markdown, /Wilson interval/);
 });
 
+test('why a Diagnosis is incomplete is said once, whoever words the reason', () => {
+  // The orchestrator's reason for a failure already says "stopped by"; a report
+  // that said it again read "stopped by stopped by a failure" (review, finding 16).
+  const stopped = diagnosisOf({
+    samples: [summary('s-a', 'fail', null)],
+    maxStage: '1b',
+    complete: false,
+    reason: 'stopped by a failure',
+    reverify: reverifyOf([summary('s-a', 'fail', null)]),
+  });
+  const markdown = diagnosisToMarkdown(stopped);
+  assert.match(markdown, /- Incomplete: stopped by a failure at stage 1b/);
+  assert.doesNotMatch(markdown, /stopped by stopped by/);
+  // A reason that is a bare word still gets the two words before it.
+  const bare = diagnosisToMarkdown(diagnosisOf({ samples: [summary('s-x', null, 'budget')], complete: false, reason: 'daily-limit' }));
+  assert.match(bare, /- Incomplete: stopped by daily-limit at stage 0/);
+});
+
 // ---- the Cost section --------------------------------------------------------
 
 test('the cost says what it counts: the whole, and the same time stage by stage with how many Samples of each', () => {
@@ -520,8 +538,8 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
   assert.ok(
     markdown.includes(
       `  - Detection limit over 44 trials (12 replays, 20 live probes, 12 recorded answers at the Request keys on this Run's path): ` +
-        `a misbehaviour rate of ${(1 - 0.5 ** (1 / 44)).toFixed(4)} would still be missed half the time, ` +
-        `${(1 - 0.05 ** (1 / 44)).toFixed(4)} in 19 of 20 diagnoses.\n` +
+        `a misbehaviour rate of ${(1 - 0.5 ** (1 / 44)).toFixed(4)} would still be missed half the time; a rate of ` +
+        `${(1 - 0.05 ** (1 / 44)).toFixed(4)} would be missed about once in 20 diagnoses.\n` +
         '  - caveat: Step 1: volatile key build_report (call 1) is intermittent, but was not shown to steer: no Reaction split.\n',
     ),
   );
@@ -716,6 +734,25 @@ test('when the failing Runs name the same Deciding step, or none, the report say
   assert.match(none, /The failing Runs agree: none has a Deciding step\. \(Run s-f2 has no verdict yet\.\)/);
 });
 
+test('with two undecided Runs, the sentence that names them has its verb plural', () => {
+  // "Run s-f2, Run s-f3 has no verdict yet" was the sentence until 2026-12-26 (review, finding 18).
+  const verdictOf = (sampleId: string, verdict: 'model' | null): NonNullable<Diagnosis['attribution']>['perRun'][number] => ({
+    sampleId,
+    verdict,
+    basis: [],
+    detectionLimit: null,
+    trials: null,
+    caveats: [],
+  });
+  const pending = diagnosisToMarkdown({
+    ...decided('undetermined', [verdictOf('s-f1', 'model'), verdictOf('s-f2', null), verdictOf('s-f3', null)], 4),
+    decidingSteps: [
+      { sampleId: 's-f1', kind: 'none', actions: [], evidence: { kind: 'none', route: 'model', note: 'None found in this tier.' } },
+    ],
+  });
+  assert.match(pending, /The failing Runs agree: none has a Deciding step\. \(Run s-f2, Run s-f3 have no verdict yet\.\)/);
+});
+
 test('a Model verdict says where the Run first differs from every passing Run, and fences the words it quotes', () => {
   // Live on 2026-12-25: the Model computed the right total and said it instead
   // of writing the file. "Model" on its own would not have shown that.
@@ -900,7 +937,7 @@ test('the stage 2 section shows the class counts, the material evidence and the 
   assert.match(markdown, /a recorded answer, an error \(state eeeeeeee\):/);
   assert.match(markdown, /a live answer \(state ffffffff\):/);
   assert.ok(markdown.includes('exit code 1\n--- stderr ---\nbuild failed: the report compiler timed out'));
-  assert.match(markdown, /Detection limit over 3 live repetitions per failing-path key: a misbehaviour rate of 0\.2063 would still be missed half the time, 0\.6316 in 19 of 20 diagnoses\./);
+  assert.match(markdown, /Detection limit over 3 live repetitions per failing-path key: a misbehaviour rate of 0\.2063 would still be missed half the time; a rate of 0\.6316 would be missed about once in 20 diagnoses\./);
   // Nothing was unprobed: no never-stable line.
   assert.doesNotMatch(markdown, /never reported as stable/);
   // The stable key off the failing paths is not shown as evidence.

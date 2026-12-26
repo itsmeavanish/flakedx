@@ -6,7 +6,7 @@ import { stagesSection } from './html-stages.ts';
 import { decidingStepsSection, verdictsSection } from './html-decision.ts';
 import { runsSection } from './html-runs.ts';
 import { caveatsSection, costSection, detectionLimitSection, notShownSection } from './html-limits.ts';
-import { agreementText, attributionText, fixed, headlineText, modelName } from './wording.ts';
+import { agreementText, attributionText, fixed, headlineText, incompleteBecause, modelName } from './wording.ts';
 
 /**
  * The HTML report (contracts section 21): one file, rendered on the server
@@ -84,7 +84,7 @@ function header(diagnosis: Diagnosis, sections: readonly Section[]): string {
   const asked = `Asked for: k = ${request.config.k}, max-stage ${request.config.maxStage}, model: ${modelName(diagnosis)}`;
   const status = completeness.complete
     ? `Complete: reached stage ${completeness.reachedStage}`
-    : `Incomplete: stopped by ${completeness.reason ?? 'the unknown'} at stage ${completeness.reachedStage}`;
+    : `Incomplete: ${incompleteBecause(completeness.reason)} at stage ${completeness.reachedStage}`;
   return [
     '<header>',
     `<h1>${escapeText(`FlakeDx Diagnosis ${diagnosis.diagnosisId}`)}</h1>`,
@@ -135,7 +135,7 @@ function headlineSection(diagnosis: Diagnosis): string {
     `<p class="lead">${escapeText(headlineText(diagnosis))}</p>`,
     completeness.complete
       ? ''
-      : `<p class="notice">${escapeText(`Incomplete: stopped by ${completeness.reason ?? 'the unknown'} at stage ${completeness.reachedStage}. What follows is only what was established.`)}</p>`,
+      : `<p class="notice">${escapeText(`Incomplete: ${incompleteBecause(completeness.reason)} at stage ${completeness.reachedStage}. What follows is only what was established.`)}</p>`,
     statsTable(rows),
   ]
     .filter((line) => line !== '')

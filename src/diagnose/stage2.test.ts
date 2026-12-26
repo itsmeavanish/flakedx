@@ -256,7 +256,7 @@ test('stage 2 at the defaults probes a failing-path key twenty times and pools i
   const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
   assert.match(
     markdown,
-    /Detection limit over 20 live repetitions per failing-path key: a misbehaviour rate of 0\.0341 would still be missed half the time, 0\.1391 in 19 of 20 diagnoses\./,
+    /Detection limit over 20 live repetitions per failing-path key: a misbehaviour rate of 0\.0341 would still be missed half the time; a rate of 0\.1391 would be missed about once in 20 diagnoses\./,
   );
 });
 

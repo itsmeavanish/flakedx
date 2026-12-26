@@ -668,7 +668,7 @@ test('the default ask on model-stochastic-a: the control through the CLI, with t
   }
   assert.match(
     markdown,
-    / {2}- Detection limit over 12 trials \(12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path\): a misbehaviour rate of 0\.0561 would still be missed half the time, 0\.2209 in 19 of 20 diagnoses\./,
+    / {2}- Detection limit over 12 trials \(12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path\): a misbehaviour rate of 0\.0561 would still be missed half the time; a rate of 0\.2209 would be missed about once in 20 diagnoses\./,
   );
   assert.match(
     markdown,

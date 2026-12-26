@@ -1,7 +1,7 @@
 import type { Diagnosis } from '../diagnose/index.ts';
 import { escapeText } from './escape.ts';
 import { stat, statsTable } from './html-parts.ts';
-import { costText, fixed, hasModelVerdict, stageAtLeast, trialsNamed } from './wording.ts';
+import { costText, fixed, hasModelVerdict, incompleteBecause, stageAtLeast, trialsNamed } from './wording.ts';
 
 /**
  * What the Diagnosis does not claim: the caveats with their reasons, the
@@ -145,7 +145,7 @@ function stagesNotRun(diagnosis: Diagnosis): string | null {
   if (missing.length === 0) return null;
   let said: string;
   if (!completeness.complete) {
-    said = `This Diagnosis stopped by ${completeness.reason ?? 'the unknown'} at stage ${reached}, so the findings of ${stageList(missing)} are not here.`;
+    said = `This Diagnosis ${incompleteBecause(completeness.reason)} at stage ${reached}, so the findings of ${stageList(missing)} are not here.`;
   } else if (stage0.fails === 0) {
     said = `${stageList(missing, 'Stage', 'Stages')} did not run. No Run failed, so there was nothing to attribute.`;
   } else {

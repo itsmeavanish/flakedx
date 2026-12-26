@@ -391,6 +391,12 @@ test('an incomplete Diagnosis says so at the top, with why and where it stopped'
   const html = diagnosisToHtml(diagnosisOf({ completeness: { complete: false, reachedStage: '1a', reason: 'budget' } }));
   const section = sectionOf(html, 'headline');
   assert.match(section, /<p class="notice">Incomplete: stopped by budget at stage 1a\. What follows is only what was established\.<\/p>/);
+
+  // The orchestrator's reason for a failure already says "stopped by": said once, in the byline, the notice and the list of what is not shown (review, finding 16).
+  const failed = diagnosisToHtml(diagnosisOf({ completeness: { complete: false, reachedStage: '1a', reason: 'stopped by a failure' } }));
+  assert.match(sectionOf(failed, 'headline'), /Incomplete: stopped by a failure at stage 1a\. What follows/);
+  assert.equal(failed.includes('stopped by stopped by'), false);
+  assert.match(failed, /This Diagnosis stopped by a failure at stage 1a, so the findings of/);
 });
 
 test('a Diagnosis with no valid Run shows no rate at all', () => {
@@ -499,7 +505,7 @@ test('the stage table lists every experiment with its counts, its rate beside it
   assert.match(probe, /1 material key on failing paths/);
   assert.match(
     probe,
-    /Detection limit over 20 live repetitions per failing-path key: a misbehaviour rate of 0\.0341 would still be missed half the time, 0\.1391 in 19 of 20 diagnoses\./,
+    /Detection limit over 20 live repetitions per failing-path key: a misbehaviour rate of 0\.0341 would still be missed half the time; a rate of 0\.1391 would be missed about once in 20 diagnoses\./,
   );
 
   // The evidence the Probe's row points at: each material key with the pooled
@@ -625,7 +631,7 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
     new RegExp(
       `^s-f3\\nmodel\\n${MODEL_BASIS.map((basis) => `${basis.replace(/[.()]/g, '\\$&')}\\n`).join('')}` +
         'Detection limit over 12 trials \\(12 replays, 0 live probes, 0 recorded answers at the Request keys on this Run\'s path\\): ' +
-        'a misbehaviour rate of 0\\.0561 would still be missed half the time, 0\\.2209 in 19 of 20 diagnoses\\.\\n' +
+        'a misbehaviour rate of 0\\.0561 would still be missed half the time; a rate of 0\\.2209 would be missed about once in 20 diagnoses\\.\\n' +
         `What this verdict does not rule out:\\n${MODEL_CAVEAT.replace(/[.()]/g, '\\$&')}$`,
     ),
   );
@@ -664,7 +670,8 @@ const DIVERGENCES = {
 const WHERE_IT_DIFFERED = {
   reply: 'at Step 2 this Run replied with no tool call, where every passing Run that reached it did otherwise (1 passing Run).',
   action: 'at Step 1 this Run took a different Action from every passing Run that reached it (1 passing Run).',
-  malformed: 'at Step 1 this Run made a decision that could not be executed, where every passing Run that reached it went on (1 passing Run).',
+  // "Did otherwise": a passing Run that reached the Step may have replied there, not gone on (review, finding 13).
+  malformed: 'at Step 1 this Run made a decision that could not be executed, where every passing Run that reached it did otherwise (1 passing Run).',
   'step-limit': 'after Step 2 this Run reached its Step limit and stopped, where every passing Run went on (1 passing Run).',
   'none, passing Runs compared': 'nowhere. No Step separates this Run from every passing Run (1 passing Run compared).',
   'none, nothing to compare with': 'nowhere. There was no passing Run to compare with.',
@@ -813,8 +820,8 @@ test('each Run is a timeline of folded Steps: the Step number and its Actions in
   assert.match(section, /<article class="run" id="run-1">\s*<h3>Run 1 — s-p1 — <span class="pass">pass<\/span><\/h3>/);
   assert.match(section, /<article class="run" id="run-2">\s*<h3>Run 2 — s-f1 — <span class="fail">fail<\/span>, verdict: environment-direct<\/h3>/);
   assert.match(text, /Each Run as a timeline/);
-  // The page keeps no history, so it says where each Sample's full record is.
-  assert.match(section, /<p class="legend">Tapes, the full record of every Sample \(Runs, and Voids and replays too\), one directory each under <code>samples\/<\/code>: <code>s-p1<\/code>, <code>s-f1<\/code><\/p>/);
+  // The page keeps no history, so it says where each Sample's full record is — and where each kind lives: a replay's Tape is not under samples/ (review, finding 17).
+  assert.match(section, /<p class="legend">Tapes, the full record of every Sample\. Each Run and each Void is one directory under <code>samples\/<\/code>; each Scripted replay is under <code>experiments\/replays\/&lt;Run&gt;\/&lt;n&gt;\/<\/code>, beside the Run it replays\. Stage 0's Samples in collection order, then the replays: <code>s-p1<\/code>, <code>s-f1<\/code><\/p>/);
 
   // One folded block per Step: two Runs of two Steps. None starts open, and
   // nothing folds that is not a Step.

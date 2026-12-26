@@ -883,7 +883,7 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
           '  - basis: 0 of 3 scripted replays passed; the replay pass rate is at most 0.6316 (95%, one-sided)\n' +
           '  - basis: no Request key on the path: no opaque tool was asked, so no answer could steer the Model\n' +
           "  - Detection limit over 3 trials (3 replays, 0 live probes, 0 recorded answers at the Request keys on this Run's path): " +
-          'a misbehaviour rate of 0.2063 would still be missed half the time, 0.6316 in 19 of 20 diagnoses.\n',
+          'a misbehaviour rate of 0.2063 would still be missed half the time; a rate of 0.6316 would be missed about once in 20 diagnoses.\n',
       ),
       `Run ${one.sampleId}'s verdict, basis and Detection limit sit together in the report`,
     );
