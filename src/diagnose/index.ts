@@ -373,9 +373,14 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         }
         reverify = result.entries;
         stage1aStatus = 'done';
+        // A stage that re-checked nothing has made no finding: the line says so, not "stable" (review, finding 4).
+        const notRechecked = result.entries.filter((entry) => entry.repeats.length === 0).length;
         progress(
-          `stage 1a: the Verifier is ${result.flakyVerifier ? 'flaky' : 'stable'}; ` +
-            `${result.unstableRuns.length} of ${valid.length} Runs unstable`,
+          notRechecked === result.entries.length
+            ? 'stage 1a: no Run could be re-checked, so the Verifier is neither shown stable nor shown flaky'
+            : `stage 1a: the Verifier is ${result.flakyVerifier ? 'flaky' : 'stable'}; ` +
+                `${result.unstableRuns.length} of ${valid.length} Runs unstable` +
+                (notRechecked > 0 ? `; ${notRechecked} of ${valid.length} Runs could not be re-checked` : ''),
         );
       } catch (error) {
         // An abort inside Stage 1a still leaves an honest, incomplete record

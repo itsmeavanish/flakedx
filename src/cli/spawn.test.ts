@@ -639,7 +639,7 @@ test('the default ask on model-stochastic-a: the control through the CLI, with t
   assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '2', reason: null });
   // Never Environment, whatever the draw: every failing Run is Model, and
   // the Attribution is Model unless every Run failed.
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   assert.equal(diagnosis.probe.keys, 0);
   assert.equal(diagnosis.attribution.perRun.length, fails);
   for (const one of diagnosis.attribution.perRun) {

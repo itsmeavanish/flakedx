@@ -2,7 +2,7 @@ import { failureBound, rate } from '../stats/index.ts';
 import type { Diagnosis } from '../diagnose/index.ts';
 import { escapeText } from './escape.ts';
 import { answerBlock, count, countBar, NO_RATE, outcome, rateFigure, statsTable } from './html-parts.ts';
-import { fixed, probeLimitText, stageAtLeast } from './wording.ts';
+import { fixed, probeAskedSaid, probeLimitText, reverifySaid, stageAtLeast } from './wording.ts';
 
 /**
  * The stage table (contracts section 21): every experiment with its counts,
@@ -118,14 +118,19 @@ function stage1aRow(diagnosis: Diagnosis): string {
   const n = diagnosis.stage0.passes + diagnosis.stage0.fails;
   if (n === 0) return stageAbsent(stage, 'No valid Run whose final workspace could be restored.');
   const unstable = diagnosis.reverify.unstableRuns.length;
+  // Never "every Run" or "stable" while a Run was not re-checked (review, finding 4).
+  const rechecked = n - (diagnosis.reverify.notRechecked?.length ?? 0);
   return stageRow({
     stage,
-    ran: `Each Run's final workspace restored and the Verifier run again: ${count(n, 'Run')}, ${RECHECKS} each from a fresh restore and a fresh draw seed`,
-    counts: `${unstable} of ${n} verdicts did not reproduce`,
-    rate: rateFigure(rate(unstable, n), 'unstable verdicts'),
-    shows: diagnosis.reverify.flakyVerifier
-      ? `The Verifier is flaky: ${unstable} of ${n} Runs' verdicts did not reproduce over ${RECHECKS} each.`
-      : `The Verifier is stable: every Run's verdict reproduced over ${RECHECKS} from a fresh restore.`,
+    ran:
+      rechecked === n
+        ? `Each Run's final workspace restored and the Verifier run again: ${count(n, 'Run')}, ${RECHECKS} each from a fresh restore and a fresh draw seed`
+        : rechecked === 0
+          ? "No Run's final workspace could be restored from what the Verifier left behind, so the Verifier was re-checked on none"
+          : `${rechecked} of ${n} Runs re-checked, each from a fresh restore and a fresh draw seed; ${count(n - rechecked, 'Run')} could not be restored`,
+    counts: rechecked === 0 ? 'no re-check was made' : `${unstable} of ${n} verdicts did not reproduce`,
+    rate: rateFigure(rechecked === 0 ? null : rate(unstable, n), 'unstable verdicts'),
+    shows: reverifySaid(diagnosis.reverify, n).finding,
   });
 }
 
@@ -189,11 +194,12 @@ function stage2Row(diagnosis: Diagnosis): string {
     stage,
     ran: nothingToAsk
       ? 'No opaque tool was asked in any Run or replay, so there was no question to put to the Environment again. Nothing was probed.'
-      : 'Every recorded question to an opaque tool asked of the Environment again — the pre-state restored, the tool run live, a fresh restore and a fresh draw seed each time — and the answers pooled with every answer the Tapes already held',
+      : probeAskedSaid(probe),
     counts: `${count(probe.keys, 'Request key')}: ${PROBE_CLASSES.map((name) => `${byClass[name]} ${name}`).join(', ')}; ${count(material, 'material key')} on failing paths`,
     rate: countBar(PROBE_CLASSES.map((name) => ({ count: byClass[name], className: name })), 'keys by class, in the order listed: a chart of counts, not a rate'),
+    // The limit is over the live repetitions that ran, and is shown only when some did.
     shows:
-      (nothingToAsk ? '' : `${probeLimitText(probe.detectionLimit)} `) +
+      (probe.detectionLimit === null ? '' : `${probeLimitText(probe.detectionLimit)} `) +
       (material === 0 ? 'No material key sat on a failing path.' : 'Their pooled answers, the ones that differ, are shown below.') +
       (byClass.unprobed > 0 ? ` ${count(byClass.unprobed, 'key was', 'keys were')} not probed; an unprobed key is never reported as stable.` : ''),
   });

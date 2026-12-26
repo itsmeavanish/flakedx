@@ -294,6 +294,32 @@ test('a Diagnosis that stopped inside stage 1b records no finding for it', () =>
   assert.doesNotMatch(markdown, /replay pass rate is at most/);
 });
 
+test('a Stage 1a that could not re-check every Run says how many it did, and never "stable" or "every Run" over the rest', () => {
+  // Until 2026-12-26 a stage that could restore no workspace printed the whole experiment over nothing:
+  // "every Run's verdict reproduced over five re-checks" (review, finding 4).
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'pass', null)];
+  const unchecked = (ids: readonly string[]) =>
+    reverifyOf(samples).map((one) => (ids.includes(one.sampleId) ? { ...one, repeats: [], unstable: false, durationMs: 0 } : one));
+  const none = diagnosisToMarkdown(diagnosisOf({ samples, maxStage: '1a', reverify: unchecked(['s-a', 's-b', 's-c']) }));
+  assert.match(
+    none,
+    /## Stage 1a — Verifier replay\n\nNo Run's final workspace could be restored from what the Verifier left behind, so the Verifier was re-checked on none\.\n\nThe Verifier is neither shown stable nor shown flaky: no re-check was made\.\n/,
+  );
+  assert.doesNotMatch(none, /stable:|every Run/, none);
+  const partly = diagnosisToMarkdown(diagnosisOf({ samples, maxStage: '1a', reverify: unchecked(['s-a']) }));
+  assert.match(
+    partly,
+    /## Stage 1a — Verifier replay\n\n2 of 3 Runs' final workspaces were restored and the Verifier ran five more times on each, from a fresh restore and a fresh seed; 1 was beyond restore, so not re-checked\.\n\nEvery re-checked verdict reproduced \(2 of 3 Runs\); the 1 not re-checked is shown neither way\.\n/,
+  );
+  assert.doesNotMatch(partly, /stable:|every Run/, partly);
+  // A stage that re-checked every Run says what it always said.
+  const all = diagnosisToMarkdown(diagnosisOf({ samples, maxStage: '1a', reverify: reverifyOf(samples) }));
+  assert.match(
+    all,
+    /## Stage 1a — Verifier replay\n\nEvery Run's final workspace was restored and the Verifier ran five more times, each from a fresh restore and a fresh seed\.\n\nThe Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore\.\n\nNo Run is verifier-unstable\.\n/,
+  );
+});
+
 test('an incomplete report says so and invents no rate', () => {
   const markdown = diagnosisToMarkdown(
     diagnosisOf({ samples: [summary('s-x', null, 'budget')], complete: false, reason: 'budget' }),
@@ -998,11 +1024,13 @@ test('the stage 2 section shows the class counts, the material evidence and the 
   assert.equal(probe.keys, 2);
   assert.deepEqual(probe.byClass, { stable: 1, cosmetic: 0, semantic: 0, intermittent: 1, unprobed: 0 });
   assert.deepEqual(probe.materialOnFailingPaths, ['b'.repeat(64)]);
-  // detectionLimit(3) from the definition: 1 - 0.5^(1/3) and 1 - 0.05^(1/3)
-  // (0.7937005259840998^3 = 0.5; 0.3684031498640387^3 = 0.05).
-  assert.ok(probe.detectionLimit.trials === 3);
-  assert.ok(Math.abs(probe.detectionLimit.at50 - (1 - 0.5 ** (1 / 3))) < 1e-12);
-  assert.ok(Math.abs(probe.detectionLimit.at95 - (1 - 0.05 ** (1 / 3))) < 1e-12);
+  // The limit is over the live repetitions that ran: the key on the failing
+  // path got 2, though the ask was 3. Until 2026-12-26 the report printed the
+  // ask (review, finding 8). detectionLimit(2) from the definition: 1 - 0.5^(1/2) and 1 - 0.05^(1/2).
+  assert.ok(probe.detectionLimit !== null);
+  assert.equal(probe.detectionLimit.trials, 2);
+  assert.ok(Math.abs(probe.detectionLimit.at50 - (1 - 0.5 ** (1 / 2))) < 1e-12);
+  assert.ok(Math.abs(probe.detectionLimit.at95 - (1 - 0.05 ** (1 / 2))) < 1e-12);
 
   const markdown = diagnosisToMarkdown(diagnosis);
   assert.match(markdown, /## Stage 2 — Probe/);
@@ -1015,20 +1043,61 @@ test('the stage 2 section shows the class counts, the material evidence and the 
   assert.match(markdown, /a recorded answer, an error \(state eeeeeeee\):/);
   assert.match(markdown, /a live answer \(state ffffffff\):/);
   assert.ok(markdown.includes('exit code 1\n--- stderr ---\nbuild failed: the report compiler timed out'));
-  assert.match(markdown, /Detection limit over 3 live repetitions per failing-path key: a misbehaviour rate of 0\.2063 would still be missed half the time; a rate of 0\.6316 would be missed about once in 20 diagnoses\./);
+  assert.match(markdown, /Detection limit over 2 live repetitions per failing-path key: a misbehaviour rate of 0\.2929 would still be missed half the time; a rate of 0\.7764 would be missed about once in 20 diagnoses\./);
   // Nothing was unprobed: no never-stable line.
   assert.doesNotMatch(markdown, /never reported as stable/);
   // The stable key off the failing paths is not shown as evidence.
   assert.doesNotMatch(markdown, /fetch_index/);
 });
 
-test('unprobed keys are counted and never called stable', () => {
+test('unprobed keys are counted and never called stable, and the section says which questions were asked again', () => {
   const finding = probeFinding();
+  // The key off the failing paths, not probed: the one on it was asked twice,
+  // and the limit stays over those two.
   const entries = [...finding.entries];
   entries[1] = { ...entries[1]!, live: [], classification: 'unprobed' };
-  const markdown = diagnosisToMarkdown(diagnosisOf2({ entries, problems: [] }));
+  const diagnosis = diagnosisOf2({ entries, problems: [] });
+  const markdown = diagnosisToMarkdown(diagnosis);
+  const section = sectionOf(markdown, '## Stage 2 — Probe');
   assert.match(markdown, /Of 2 Request key\(s\): 0 stable, 0 cosmetic, 0 semantic, 1 intermittent, 1 unprobed\./);
   assert.match(markdown, /1 key\(s\) were not probed; an unprobed key is never reported as stable\./);
+  assert.ok(
+    section.includes(
+      '\n1 of 2 recorded questions to opaque tools were asked of the Environment again — the pre-state restored, the tool executed live, ' +
+        'a fresh restore and a fresh draw seed each time — and the answers pooled with every answer the Tapes already held; 1 was not probed.\n',
+    ),
+  );
+  assert.match(section, /Detection limit over 2 live repetitions per failing-path key/);
+
+  // The key on the failing paths, not probed: no live repetition ran there, so
+  // there is no limit to print over one (review, finding 8).
+  const unprobedOnPath = [...finding.entries];
+  unprobedOnPath[0] = { ...unprobedOnPath[0]!, live: [], classification: 'unprobed' };
+  const none = diagnosisOf2({ entries: unprobedOnPath, problems: [] });
+  assert.equal(none.probe?.detectionLimit, null);
+  const section2 = sectionOf(diagnosisToMarkdown(none), '## Stage 2 — Probe');
+  assert.equal(section2.includes('Detection limit over'), false);
+  assert.match(section2, /No material key sat on a failing path\./);
+});
+
+test('a Stage 2 that asked no question again says so, and prints no limit over repetitions that did not run', () => {
+  // Until 2026-12-26 the section opened with "every recorded question … was
+  // asked again" and carried a limit from the configuration, whether or not
+  // anything was (review, finding 8).
+  const unprobedAll = diagnosisOf2({
+    entries: probeFinding().entries.map((entry) => ({ ...entry, live: [], classification: 'unprobed' as const })),
+    problems: [],
+  });
+  assert.equal(unprobedAll.probe?.detectionLimit, null);
+  const section = sectionOf(diagnosisToMarkdown(unprobedAll), '## Stage 2 — Probe');
+  assert.ok(section.includes('\nNo recorded question to an opaque tool was asked of the Environment again: all 2 Request keys were not probed, and nothing was executed live.\n'));
+  assert.equal(section.includes('Detection limit over'), false);
+  assert.equal(section.includes('asked of the Environment again —'), false, 'nothing is described as executed live');
+
+  // One key, not probed.
+  const [only] = probeFinding().entries;
+  const single = diagnosisOf2({ entries: [{ ...only!, live: [], classification: 'unprobed' }], problems: [] });
+  assert.ok(diagnosisToMarkdown(single).includes('all 1 Request key was not probed, and nothing was executed live.'));
 });
 
 test('a Probe with no question to ask says so, and claims no live repetition', () => {

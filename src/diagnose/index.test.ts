@@ -605,7 +605,7 @@ test('a Task with a deterministic Verifier reports no Run unstable, whatever the
   const diagnosis = outcome.diagnosis;
   assert.equal(diagnosis.completeness.reachedStage, '1a');
   assert.ok(diagnosis.stage0.fails >= 1, 'the mix must include a failing Run');
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   const record = readReverify(outcome.diagnosisDir);
   assert.equal(record.length, 4);
   for (const entry of record) assert.equal(entry['unstable'], false);
@@ -628,7 +628,7 @@ test('an all-fail Task still runs stage 1a, per the procedure', async (t) => {
   const diagnosis = outcome.diagnosis;
   assert.equal(diagnosis.completeness.reachedStage, '1a');
   assert.equal(diagnosis.stage0.fails, 2);
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   // Nothing is unstable and stages 1b and 2 did not run: no verdict is possible yet.
   assert.equal(diagnosis.attribution?.value, 'undetermined');
   assert.deepEqual(diagnosis.runs.map((run) => run.verdict), [null, null]);
@@ -665,7 +665,7 @@ test('a Task that is not flaky stops at stage 0 even when asked for 1a', async (
   assert.equal(outcome.exitCode, 0);
   const diagnosis = outcome.diagnosis;
   assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '0', reason: null });
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   assert.equal(fs.existsSync(path.join(outcome.diagnosisDir, 'experiments', 'reverify.json')), false);
   const stages = readJson(path.join(outcome.diagnosisDir, 'state.json'))['stages'] as Record<
     string,

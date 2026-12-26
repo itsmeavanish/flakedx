@@ -134,6 +134,38 @@ export function noNextActionText(reason: NoNextAction | undefined): string {
 }
 
 /**
+ * Stage 1a's two sentences: what was re-checked, and what the re-checks
+ * showed. Never "every Run" or "stable" while a Run was not re-checked
+ * (review, finding 4): until 2026-12-26 a stage that could restore no
+ * workspace printed the whole experiment — "every Run's verdict reproduced
+ * over five re-checks" — over nothing.
+ */
+export function reverifySaid(
+  reverify: Diagnosis['reverify'],
+  runs: number,
+): { readonly whatRan: string; readonly finding: string } {
+  const notRechecked = reverify.notRechecked ?? [];
+  const rechecked = runs - notRechecked.length;
+  const one = notRechecked.length === 1;
+  const whatRan =
+    notRechecked.length === 0
+      ? "Every Run's final workspace was restored and the Verifier ran five more times, each from a fresh restore and a fresh seed."
+      : rechecked === 0
+        ? "No Run's final workspace could be restored from what the Verifier left behind, so the Verifier was re-checked on none."
+        : `${rechecked} of ${runs} Runs' final workspaces were restored and the Verifier ran five more times on each, from a fresh ` +
+          `restore and a fresh seed; ${notRechecked.length} ${one ? 'was' : 'were'} beyond restore, so not re-checked.`;
+  const finding =
+    reverify.flakyVerifier === null
+      ? 'The Verifier is neither shown stable nor shown flaky: no re-check was made.'
+      : reverify.flakyVerifier
+        ? `The Verifier is flaky: ${reverify.unstableRuns.length} of ${runs} Runs' verdicts did not reproduce over five re-checks each.`
+        : notRechecked.length === 0
+          ? "The Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore."
+          : `Every re-checked verdict reproduced (${rechecked} of ${runs} Runs); the ${notRechecked.length} not re-checked ${one ? 'is' : 'are'} shown neither way.`;
+  return { whatRan, finding };
+}
+
+/**
  * The Deciding step of a Verifier route (contracts section 21, amended
  * 2026-12-26). The route holds whenever the Verifier's verdict on the Run's
  * final workspace did not reproduce; which way it did not reproduce is said,
@@ -233,6 +265,30 @@ export function detectionLimitText(
   trialsInWords: string,
 ): string {
   return `Detection limit over ${limit.trials} trials${trialsInWords}: ${limitRates(limit)}`;
+}
+
+/**
+ * What Stage 2 asked, in one sentence, from the counts (contracts section 21,
+ * amended 2026-12-26): every key, some of them with the rest named, or none.
+ * Until then the section opened with "every recorded question … was asked
+ * again" whether or not any was (review, finding 8).
+ */
+export function probeAskedSaid(probe: NonNullable<Diagnosis['probe']>): string {
+  const asked = probe.keys - probe.byClass.unprobed;
+  const how =
+    ' — the pre-state restored, the tool executed live, a fresh restore and a fresh draw seed each time — ' +
+    'and the answers pooled with every answer the Tapes already held';
+  if (probe.byClass.unprobed === 0) return `Every recorded question to an opaque tool was asked of the Environment again${how}`;
+  if (asked === 0) {
+    return (
+      `No recorded question to an opaque tool was asked of the Environment again: all ${probe.keys} Request ` +
+      `${probe.keys === 1 ? 'key was' : 'keys were'} not probed, and nothing was executed live`
+    );
+  }
+  return (
+    `${asked} of ${probe.keys} recorded questions to opaque tools were asked of the Environment again${how}; ` +
+    `${probe.byClass.unprobed} ${probe.byClass.unprobed === 1 ? 'was' : 'were'} not probed`
+  );
 }
 
 /** The Probe's Detection limit: over the live repetitions each key on a failing path got, not over trials. */

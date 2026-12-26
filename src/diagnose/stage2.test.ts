@@ -209,7 +209,9 @@ test('on flaky-verifier-a every key is stable: the randomness lives in the Verif
   assert.equal(probe.keys, 0);
   assert.deepEqual(probe.byClass, { stable: 0, cosmetic: 0, semantic: 0, intermittent: 0, unprobed: 0 });
   assert.deepEqual(probe.materialOnFailingPaths, []);
-  assert.equal(probe.detectionLimit.trials, 2);
+  // Nothing was probed, so there is no Probe limit: until 2026-12-26 one was
+  // carried over the configured 2 repetitions that never ran (review, finding 8).
+  assert.equal(probe.detectionLimit, null);
 
   const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
   assert.match(markdown, /## Stage 2 — Probe/);
@@ -251,7 +253,7 @@ test('stage 2 at the defaults probes a failing-path key twenty times and pools i
   assert.ok(probe !== null);
   assert.equal(probe.keys, 1);
   assert.equal(probe.byClass.intermittent, 1);
-  assert.equal(probe.detectionLimit.trials, 20);
+  assert.ok(probe.detectionLimit !== null && probe.detectionLimit.trials === 20);
   // detectionLimit(20) = { 0.03406, 0.13911 } (the stats module's reference).
   const markdown = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
   assert.match(

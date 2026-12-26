@@ -151,7 +151,7 @@ function assertSection18Shape(diagnosisDir: string): void {
     keysOf(diagnosis['stage0'], 'stage0'),
     ['k', 'passes', 'fails', 'voids', 'rate', 'failureBound'].sort(),
   );
-  assert.deepEqual(keysOf(diagnosis['reverify'], 'reverify'), ['flakyVerifier', 'unstableRuns']);
+  assert.deepEqual(keysOf(diagnosis['reverify'], 'reverify'), ['flakyVerifier', 'notRechecked', 'unstableRuns']);
 
   const verdicts = ['environment-direct', 'environment-indirect', 'model'];
   for (const run of diagnosis['runs'] as Record<string, unknown>[]) {
@@ -756,7 +756,7 @@ test('model-stochastic-a, a fixed seed: Model and never Environment, with no Dec
 
   // Stage 1a: the Verifier is deterministic. No verdict moved in five re-checks
   // on any of the six final workspaces.
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   const reverify = readJsonFile(path.join(outcome.diagnosisDir, 'experiments', 'reverify.json')) as {
     sampleId: string;
     originalOutcome: string;
@@ -1069,7 +1069,7 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
 
   // Stage 1a: the Verifier is deterministic. No verdict moved in five re-checks
   // on any of the six final workspaces.
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   const reverify = readJsonFile(path.join(dir, 'experiments', 'reverify.json')) as {
     originalOutcome: string;
     repeats: string[];

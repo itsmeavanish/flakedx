@@ -158,8 +158,12 @@ export interface DiagnosisProbe {
   readonly materialOnFailingPaths: readonly string[];
   /** Those same material keys, with their pooled differing answers. */
   readonly material: readonly DiagnosisProbeMaterial[];
-  /** The Detection limit over the failing-path repetitions (`probeFailingReps`). */
-  readonly detectionLimit: DetectionLimitTrials;
+  /**
+   * The Detection limit over the fewest live repetitions any probed key on a
+   * failing path received; null when none was probed. Until 2026-12-26 it was
+   * the configured count, printed even when nothing ran (review, finding 8).
+   */
+  readonly detectionLimit: DetectionLimitTrials | null;
 }
 
 /** The Detection limit over a number of trials (contracts section 16). */
@@ -353,7 +357,18 @@ export interface Diagnosis {
   readonly request: { readonly config: DiagnoseConfig };
   readonly completeness: { readonly complete: boolean; readonly reachedStage: Stage; readonly reason: string | null };
   readonly stage0: Stage0;
-  readonly reverify: { readonly flakyVerifier: boolean; readonly unstableRuns: string[] };
+  /**
+   * Stage 1a's finding (contracts section 18, amended 2026-12-26). Until then
+   * `flakyVerifier` was false whenever no re-check was unstable, including
+   * when none could be made, and the reports read that as "stable".
+   */
+  readonly reverify: {
+    /** Whether any re-checked Run's verdict did not reproduce. Null when the stage ran and no Run could be re-checked: a finding the stage could not make. False when the stage did not run. */
+    readonly flakyVerifier: boolean | null;
+    readonly unstableRuns: string[];
+    /** The Runs the stage could not re-check, their final workspace being beyond restore. Absent in a Diagnosis written before 2026-12-26, where none was. */
+    readonly notRechecked?: readonly string[];
+  };
   readonly replays: DiagnosisReplays | null;
   readonly probe: DiagnosisProbe | null;
   readonly runs: DiagnosisRun[];

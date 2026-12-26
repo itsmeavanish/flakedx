@@ -567,6 +567,56 @@ test('a stage that did not run has its row and says why; one that stopped says s
   assert.match(stopped[3]!, /Not run: the Diagnosis stopped at stage 1a\./);
 });
 
+test('a Stage 1a that could not re-check every Run says how many it did; one that re-checked none shows no rate and no finding', () => {
+  // Until 2026-12-26 the row said "4 Runs, five re-checks each" and "0 of 4
+  // verdicts did not reproduce" whatever could be restored (review, finding 4).
+  const rowFor = (reverify: Diagnosis['reverify']): string =>
+    rowsOf(sectionOf(diagnosisToHtml({ ...TWO_FAILING, reverify }), 'stages'))[1]!;
+
+  // Three of four: what ran says so, the finding is over the three, and the fourth is named.
+  const partly = rowFor({ flakyVerifier: false, unstableRuns: [], notRechecked: ['s-p2'] });
+  assert.match(partly, /3 of 4 Runs re-checked, each from a fresh restore and a fresh draw seed; 1 Run could not be restored/);
+  assert.match(partly, /0 of 4 verdicts did not reproduce/);
+  assert.match(partly, /Every re-checked verdict reproduced \(3 of 4 Runs\); the 1 not re-checked is shown neither way\./);
+  assert.equal(partly.includes('is stable'), false, 'the Verifier is not called stable over a Run it did not re-check');
+
+  // None: nothing was measured, so no rate is drawn, and the Verifier is shown neither way.
+  const none = rowFor({ flakyVerifier: null, unstableRuns: [], notRechecked: ['s-p1', 's-p2', 's-f1', 's-f2'] });
+  assert.match(none, /No Run's final workspace could be restored from what the Verifier left behind, so the Verifier was re-checked on none/);
+  assert.match(none, /no re-check was made/);
+  assert.match(none, /The Verifier is neither shown stable nor shown flaky: no re-check was made\./);
+  assert.equal(none.includes('Wilson interval'), false, 'no rate is printed over nothing');
+});
+
+test('a Stage 2 that asked some questions again says how many; with no key on a failing path asked, no limit is shown', () => {
+  // Until 2026-12-26 the row said every recorded question was asked again, and carried a limit, whether or not any was (review, finding 8).
+  const rowFor = (unprobed: number): string =>
+    rowsOf(
+      sectionOf(
+        diagnosisToHtml({
+          ...BASE,
+          probe: {
+            ...BASE.probe!,
+            byClass: { stable: 0, cosmetic: 0, semantic: 0, intermittent: 0, unprobed },
+            material: [],
+            materialOnFailingPaths: [],
+            detectionLimit: null,
+          },
+        }),
+        'stages',
+      ),
+    )[3]!;
+
+  const partly = rowFor(1);
+  assert.match(partly, /2 of 3 recorded questions to opaque tools were asked of the Environment again — the pre-state restored/);
+  assert.match(partly, /; 1 was not probed/);
+  assert.equal(partly.includes('Detection limit'), false, 'no limit over a Probe that found none to print');
+
+  const none = rowFor(3);
+  assert.match(none, /No recorded question to an opaque tool was asked of the Environment again: all 3 Request keys were not probed, and nothing was executed live/);
+  assert.match(none, /3 keys were not probed; an unprobed key is never reported as stable\./);
+});
+
 // ---- the verdicts ------------------------------------------------------------
 
 /** The Model verdict's bases and limit, as the procedure writes them at its default twelve replays. */
@@ -1250,6 +1300,11 @@ test('with no Model verdict, Stage 0\u2019s Detection limit is the one shown; wi
     ['Stage 0 | 2 | valid Runs | 0.2929 | 0.7764'],
   );
   assert.equal(section.includes('The Probe'), false);
+
+  // A Probe that asked nothing on a failing path has no limit to print: it takes no row (review, finding 8).
+  const unprobed = sectionOf(diagnosisToHtml({ ...MIXED, probe: { ...BASE.probe!, detectionLimit: null } }), 'detection-limit');
+  assert.equal(unprobed.includes('The Probe'), false);
+  assert.match(unprobed, /Run s-f3's Model verdict/);
 });
 
 test('a Diagnosis with no valid Run has no Detection limit and says so', () => {

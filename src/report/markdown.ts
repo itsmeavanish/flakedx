@@ -25,8 +25,10 @@ import {
   modelName,
   named,
   noNextActionText,
+  probeAskedSaid,
   probeLimitText,
   rateText,
+  reverifySaid,
   stageAtLeast,
   stepsWithActions,
   trialsInWords,
@@ -146,14 +148,13 @@ function stage1a(diagnosis: Diagnosis, n: number): string[] {
     lines.push('Stage 1a began but did not complete; no finding is recorded.', '');
     return lines;
   }
-  lines.push(
-    "Every Run's final workspace was restored and the Verifier ran five more times, " +
-      'each from a fresh restore and a fresh seed.',
-    '',
-  );
+  // What was re-checked and what it showed, in words that never say "every
+  // Run" or "stable" while a Run was not re-checked.
+  const notRechecked = diagnosis.reverify.notRechecked?.length ?? 0;
+  const said = reverifySaid(diagnosis.reverify, n);
+  lines.push(said.whatRan, '');
   if (diagnosis.reverify.flakyVerifier) {
-    const unstable = diagnosis.reverify.unstableRuns.length;
-    lines.push(`The Verifier is flaky: ${unstable} of ${n} Runs' verdicts did not reproduce over five re-checks each.`, '');
+    lines.push(said.finding, '');
     lines.push('Unstable Runs:');
     for (const sampleId of diagnosis.reverify.unstableRuns) {
       const run = diagnosis.runs.find((entry) => entry.sampleId === sampleId);
@@ -162,12 +163,9 @@ function stage1a(diagnosis: Diagnosis, n: number): string[] {
     lines.push('');
     return lines;
   }
-  lines.push(
-    "The Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore.",
-    '',
-    'No Run is verifier-unstable.',
-    '',
-  );
+  lines.push(said.finding, '');
+  // Only a stage that re-checked every Run can say no Run is unstable.
+  if (notRechecked === 0) lines.push('No Run is verifier-unstable.', '');
   return lines;
 }
 
@@ -222,16 +220,14 @@ function stage2(diagnosis: Diagnosis): string[] {
   const probe = diagnosis.probe;
   // With no Request key the stage had nothing to ask: it restored nothing and
   // executed nothing, so the section says that instead of describing an
-  // experiment that did not happen, and prints no limit over live repetitions
-  // that never ran.
+  // experiment that did not happen. Otherwise the opening sentence is written
+  // from the counts: every key was asked again, or some, with the rest named.
   const nothingToAsk = probe.keys === 0;
   lines.push(
     nothingToAsk
       ? 'No opaque tool was asked in any Run or replay, so there was no question to put to the ' +
           'Environment again. Nothing was probed.'
-      : 'Every recorded question to an opaque tool was asked of the Environment again — the pre-state ' +
-          'restored, the tool executed live, a fresh restore and a fresh draw seed each time — and the ' +
-          'answers were pooled with every answer the Tapes already held.',
+      : `${probeAskedSaid(probe)}.`,
     '',
   );
   const byClass = probe.byClass;
@@ -258,7 +254,8 @@ function stage2(diagnosis: Diagnosis): string[] {
   } else {
     lines.push('No material key sat on a failing path.', '');
   }
-  if (!nothingToAsk) {
+  // The limit is over the live repetitions that ran, and is printed only when some did.
+  if (probe.detectionLimit !== null) {
     lines.push(probeLimitText(probe.detectionLimit), '');
   }
   if (byClass.unprobed > 0) {

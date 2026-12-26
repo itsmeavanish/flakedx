@@ -33,7 +33,8 @@ export function detectionLimitSection(diagnosis: Diagnosis): string {
   for (const one of modelVerdicts) {
     rows.push(limitRow(`Run ${one.sampleId}'s Model verdict`, one.detectionLimit!, trialsNamed(one.trials) ?? 'trials not itemised'));
   }
-  if (diagnosis.probe !== null && diagnosis.probe.keys > 0) {
+  // The Probe's limit, only when a key on a failing path was probed at all.
+  if (diagnosis.probe !== null && diagnosis.probe.detectionLimit !== null) {
     rows.push(limitRow('The Probe, per Request key on a failing path', diagnosis.probe.detectionLimit, 'live repetitions'));
   }
   // With a Model verdict present, Stage 0's own limit yields to it.
