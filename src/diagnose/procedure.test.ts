@@ -367,6 +367,121 @@ test('steering evidence: the table, as data', () => {
   }
 });
 
+// ---- what counts as a reaction (review of 2026-12-26, findings 1 and 3) --------
+
+/** A Run whose one decision asked the opaque `fetch` and, in the same Step, `write_file`. */
+function decidingAtOnce(sampleId: string, outcome: Outcome, answer: string, content: string): DiagnosisRun {
+  return run(
+    sampleId,
+    outcome,
+    step(
+      1,
+      action('fetch', {}, { text: answer }),
+      action('write_file', { path: 'out.txt', content }, { text: 'ok', pre: null, post: null }),
+    ),
+  );
+}
+
+/** A Run that asked the opaque `fetch` once and then made one decision with no Action in it. */
+function decidingNothingNext(sampleId: string, outcome: Outcome, answer: string, later: Partial<DiagnosisStep>): DiagnosisRun {
+  return run(sampleId, outcome, step(1, action('fetch', {}, { text: answer })), { ...step(2), ...later });
+}
+
+const ENDED = 'no Reaction split (the Run ended before the Model could react)';
+const AT_STEP_LIMIT = 'no Reaction split (the Run stopped at its Step limit before the Model could react)';
+const NOT_EXECUTED = "no Reaction split (the Model's next decision could not be executed, so it asked for no Action)";
+
+test('an Action beside the call was requested before the answer existed: it is no reaction, so no Reaction split', () => {
+  // The Model asked for the write in the decision that asked the key. The loop
+  // had not run the call; nothing about the answer can have changed the write.
+  const result = decideProcedure(
+    steeringInput(
+      [decidingAtOnce('s-p', 'pass', FETCHED_OTHERWISE, 'nine')],
+      decidingAtOnce('s-f', 'fail', FETCHED, 'seven'),
+    ),
+  );
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [`Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: ${ENDED}.`]);
+  assert.deepEqual(result.decidingSteps.map((entry) => entry.kind), ['none']);
+});
+
+test('the Action of a later Step is the reaction, whatever was asked beside the call', () => {
+  // Both Runs asked for the same write beside the call. What each wrote in its
+  // next decision is the reaction: the same write beside the call would have
+  // made the two look alike.
+  const later = (content: string): DiagnosisStep =>
+    step(2, action('write_file', { path: 'out.txt', content }, { text: 'ok', pre: null, post: null }));
+  const failing = run('s-f', 'fail', decidingAtOnce('s-x', 'fail', FETCHED, 'beside').steps[0]!, later('seven'));
+  const passing = run('s-p', 'pass', decidingAtOnce('s-x', 'pass', FETCHED_OTHERWISE, 'beside').steps[0]!, later('nine'));
+  const result = decideProcedure(steeringInput([passing], failing));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-indirect');
+  const evidence = result.decidingSteps[0]?.evidence;
+  assert.ok(evidence?.kind === 'steered');
+  assert.deepEqual(evidence.failingNextAction, WROTE_SEVEN);
+  // The Deciding step names the Action whose answer differed, not every Action of its Step (review, finding 12).
+  assert.deepEqual(result.decidingSteps[0]?.actions, [{ tool: 'fetch', occurrence: 1 }]);
+});
+
+test('a Run cut off at its Step limit right after the call never reacted: no Reaction split, and the caveat says so', () => {
+  const cutOff: DiagnosisRun = { ...consultingRun('s-f', 'fail', FETCHED, null), stopped: 'step-limit' };
+  const result = decideProcedure(steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)], cutOff));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [`Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: ${AT_STEP_LIMIT}.`]);
+});
+
+test('a Run that simply ended after the call did not react either', () => {
+  const result = decideProcedure(steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)], consultingRun('s-f', 'fail', FETCHED, null)));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [`Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: ${ENDED}.`]);
+});
+
+test('a reply is a reaction: told the answer, the failing Run answered in words where every passing Run acted', () => {
+  const replied = decidingNothingNext('s-f', 'fail', FETCHED, { text: 'The index holds 7 entries; there is nothing to write.' });
+  const result = decideProcedure(steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)], replied));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-indirect');
+  const evidence = result.decidingSteps[0]?.evidence;
+  assert.ok(evidence?.kind === 'steered');
+  assert.deepEqual([evidence.failingNextAction, evidence.failingNoNextAction], [null, 'reply']);
+  // The steered verdict's caveat says the Step is observed, not tested; the reply is on the Tape.
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [STEERED_CAVEAT]);
+});
+
+test('a next decision that could not be executed is no reaction: there is no Action the answer could have changed', () => {
+  // Stricter than the review proposed. A malformed decision produced no Action, so
+  // nothing on the Tape shows a next Action that changed with the answer; the
+  // verdict is the Model's, and its caveat says what the next decision was.
+  const malformed = decidingNothingNext('s-f', 'fail', FETCHED, { isError: true, observations: ['tool "wrtie_file" is not a tool'] });
+  const result = decideProcedure(steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)], malformed));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [
+    `Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: ${NOT_EXECUTED}.`,
+  ]);
+  assert.deepEqual(result.decidingSteps.map((entry) => entry.kind), ['none']);
+});
+
+test('two Runs that both replied asked for the same thing next: no Reaction split', () => {
+  const passing = decidingNothingNext('s-p', 'pass', FETCHED_OTHERWISE, { text: 'Nothing to write.' });
+  const failing = decidingNothingNext('s-f', 'fail', FETCHED, { text: 'The index holds 7 entries.' });
+  const result = decideProcedure(steeringInput([passing], failing));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.match(result.attribution?.perRun[0]?.caveats.join(' ') ?? '', /no Reaction split \(what the failing Run did next matched a passing Run's\)/);
+});
+
+test('what each side did instead of an Action travels with the steered Step', () => {
+  // The failing Run replied; one passing Run acted, the other was cut off at its Step limit.
+  const replied = decidingNothingNext('s-f', 'fail', FETCHED, { text: 'Nothing to write.' });
+  const cutOffPassing: DiagnosisRun = { ...consultingRun('s-p2', 'pass', FETCHED_OTHERWISE, null), stopped: 'step-limit' };
+  const result = decideProcedure(
+    steeringInput([consultingRun('s-p1', 'pass', FETCHED_OTHERWISE, WROTE_NINE), cutOffPassing], replied),
+  );
+  const evidence = result.decidingSteps[0]?.evidence;
+  assert.ok(evidence?.kind === 'steered');
+  assert.deepEqual(evidence.passingNextActions, [
+    { sampleId: 's-p1', nextAction: WROTE_NINE },
+    { sampleId: 's-p2', nextAction: null, noNextAction: 'step-limit' },
+  ]);
+});
+
 test('a steered Step is the Deciding step, with the Answer split and the Reaction split beside it', () => {
   const result = decideProcedure(
     steeringInput([
@@ -412,7 +527,7 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
         failingNextAction: WROTE_SEVEN,
         passingNextActions: [
           { sampleId: 's-p1', nextAction: WROTE_NINE },
-          { sampleId: 's-p2', nextAction: null },
+          { sampleId: 's-p2', nextAction: null, noNextAction: 'ended' },
         ],
       },
     },
@@ -442,7 +557,7 @@ test('what each verdict carries: only Model a Detection limit, Model and Environ
   assert.equal(result.attribution?.value, 'mixed');
   const noReactionSplit =
     "Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: " +
-    "no Reaction split (the failing Run's next Action matched a passing Run's).";
+    "no Reaction split (what the failing Run did next matched a passing Run's).";
   // Verdict by verdict, in collection order of the failing Runs.
   assert.deepEqual(
     result.attribution?.perRun.map((one) => [one.sampleId, one.verdict, one.caveats, one.detectionLimit === null, one.trials === null]),
@@ -616,7 +731,7 @@ test('a Model verdict beside a Verifier that could not be re-checked says what t
     result.attribution?.perRun[0]?.caveats,
     [
       'the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.',
-      "Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no Answer split (no passing Run recorded a materially different answer); no Reaction split (the failing Run's next Action matched a passing Run's).",
+      "Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no Answer split (no passing Run recorded a materially different answer); no Reaction split (what the failing Run did next matched a passing Run's).",
     ],
   );
 });

@@ -7,6 +7,7 @@ import type {
   DiagnosisDecidingStep,
   Divergence,
   NextActionView,
+  NoNextAction,
   StepSeparation,
 } from '../diagnose/index.ts';
 import {
@@ -23,6 +24,7 @@ import {
   incompleteBecause,
   modelName,
   named,
+  noNextActionText,
   probeLimitText,
   rateText,
   stageAtLeast,
@@ -363,9 +365,9 @@ function decidingStepLines(entry: DiagnosisDecidingStep): string[] {
         ...evidence.answerSplit.flatMap((one) =>
           answerLines(`Answer split — a passing Run's answer to the same Request key (${one.sampleId})`, [one.answer]),
         ),
-        `  Reaction split — what the failing Run did next:${nextActionText(evidence.failingNextAction)}`,
+        `  Reaction split — what the failing Run did next:${nextActionText(evidence.failingNextAction, evidence.failingNoNextAction)}`,
         ...evidence.passingNextActions.map(
-          (one) => `  Reaction split — what passing Run ${one.sampleId} did next:${nextActionText(one.nextAction)}`,
+          (one) => `  Reaction split — what passing Run ${one.sampleId} did next:${nextActionText(one.nextAction, one.noNextAction)}`,
         ),
       ];
   }
@@ -396,9 +398,9 @@ function answerLines(heading: string, answers: readonly AnswerView[]): string[] 
   return answers.flatMap((answer) => [`  ${heading}:`, fence(answer.text, 'text')]);
 }
 
-/** An Action a Model took next: its tool and fenced arguments, or that the Run ended. */
-function nextActionText(next: NextActionView | null): string {
-  if (next === null) return ' nothing — the Run ended.';
+/** What a Run did next: its tool and fenced arguments, or — with no Action — what it did instead. */
+function nextActionText(next: NextActionView | null, instead: NoNextAction | undefined): string {
+  if (next === null) return ` ${noNextActionText(instead)}.`;
   return ` \`${next.tool}\`, args:\n${fence(JSON.stringify(next.args, null, 2), 'json')}`;
 }
 

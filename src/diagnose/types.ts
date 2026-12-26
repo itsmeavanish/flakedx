@@ -233,11 +233,18 @@ export interface AnswerView {
   readonly stateDigest: string | null;
 }
 
-/** An Action a Model took next: a tool and its arguments; null when the Run ended instead. */
+/** An Action a Model took next: a tool and its arguments; null when its next decision asked for none. */
 export interface NextActionView {
   readonly tool: string;
   readonly args: JsonValue;
 }
+
+/**
+ * Why a Run's Model took no next Action (contracts section 18, amended
+ * 2026-12-26): it replied, its next decision could not be executed, the Run
+ * ended, or the Run stopped at its Step limit before it could decide again.
+ */
+export type NoNextAction = 'reply' | 'malformed' | 'ended' | 'step-limit';
 
 /** One Step that separates a failing Run from its passing replays. */
 export interface StepSeparation {
@@ -276,12 +283,22 @@ export type DecidingStepEvidence =
       readonly failingAnswer: AnswerView;
       /** Each passing Run's materially different answer to the same Request key. */
       readonly answerSplit: readonly { readonly sampleId: string; readonly answer: AnswerView }[];
-      /** What the failing Run did next. */
+      /**
+       * What the failing Run did next: the first Action of its first decision
+       * after the answer. Null when that decision asked for none — or, in a
+       * Diagnosis written before 2026-12-26, when the Run ended; until then an
+       * Action requested in the same decision as the call was also read here,
+       * before the answer existed.
+       */
       readonly failingNextAction: NextActionView | null;
+      /** Why `failingNextAction` is null, when it is; absent beside an Action, and in every Diagnosis written before 2026-12-26. */
+      readonly failingNoNextAction?: NoNextAction;
       /** What each passing Run that asked the same key did next. */
       readonly passingNextActions: readonly {
         readonly sampleId: string;
         readonly nextAction: NextActionView | null;
+        /** Why `nextAction` is null, when it is; absent beside an Action, and in every Diagnosis written before 2026-12-26. */
+        readonly noNextAction?: NoNextAction;
       }[];
     }
   /** No Deciding step, and why: `replay` when a replay passed yet no Step separates passing from failing; `model` for a Model verdict, which names none in this tier. */

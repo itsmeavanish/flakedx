@@ -8,6 +8,7 @@ import type {
   DiagnosisDecidingStep,
   Divergence,
   ModelTrials,
+  NoNextAction,
 } from '../diagnose/index.ts';
 
 /**
@@ -113,6 +114,24 @@ export function hasModelVerdict(diagnosis: Diagnosis): boolean {
 }
 
 // ---- where a Model verdict's Run first differs (ticket 26) --------------------
+
+/**
+ * Why a Run's Model took no next Action, as the Reaction split shows it. An
+ * absent reason is a Diagnosis written before 2026-12-26, when a null there
+ * meant only that the Run ended.
+ */
+export function noNextActionText(reason: NoNextAction | undefined): string {
+  switch (reason) {
+    case 'reply':
+      return 'nothing — it replied with no tool call';
+    case 'malformed':
+      return 'nothing — its next decision could not be executed';
+    case 'step-limit':
+      return 'nothing — the Run stopped at its Step limit';
+    default:
+      return 'nothing — the Run ended';
+  }
+}
 
 /** What the comparison is and is not, said after it; the lead says where it is read from. */
 export const DIVERGENCE_NOTE =

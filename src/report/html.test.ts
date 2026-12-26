@@ -9,6 +9,7 @@ import type {
   DiagnosisDecidingStep,
   DiagnosisRun,
   Divergence,
+  NoNextAction,
   RunVerdict,
 } from '../diagnose/index.ts';
 import { diagnosisToHtml, diagnosisToMarkdown, escapeAttribute } from './index.ts';
@@ -1081,6 +1082,40 @@ test('a steered Step shows the Answer split and the Reaction split, failing besi
     textOf(reactionSplit!),
     /What the failing Run did next\nwrite_file, arguments:\n\{\n {2}"path": "out.txt",\n {2}"content": "seven"\n\}\nWhat passing Run s-p1 did next\nwrite_file, arguments:\n\{\n {2}"path": "out.txt",\n {2}"content": "nine"\n\}\nWhat passing Run s-p2 did next\nnothing — the Run ended\./,
   );
+});
+
+test('what each Run did instead of a next Action is said in words; a Diagnosis from before reads as it was written', () => {
+  // Until 2026-12-26 a null next Action always read "the Run ended". The reason travels with the steered Step now; a file from before has none.
+  const steered = EVERY_ROUTE.decidingSteps[3]!;
+  assert.ok(steered.evidence.kind === 'steered');
+  const withReactions = (failing: NoNextAction | undefined, passing: NoNextAction | undefined): Diagnosis => ({
+    ...EVERY_ROUTE,
+    decidingSteps: EVERY_ROUTE.decidingSteps.map((entry, index) =>
+      index !== 3
+        ? entry
+        : {
+            ...entry,
+            evidence: {
+              ...steered.evidence,
+              failingNextAction: null,
+              ...(failing === undefined ? {} : { failingNoNextAction: failing }),
+              passingNextActions: [{ sampleId: 's-p1', nextAction: null, ...(passing === undefined ? {} : { noNextAction: passing }) }],
+            },
+          },
+    ),
+  });
+  const reactions = (failing: NoNextAction | undefined, passing: NoNextAction | undefined): string =>
+    textOf(splitsOf(decidingBlocks(sectionOf(diagnosisToHtml(withReactions(failing, passing)), 'deciding-steps'))[3]!)[1]!);
+  assert.match(
+    reactions('reply', 'step-limit'),
+    /What the failing Run did next\nnothing — it replied with no tool call\.\nWhat passing Run s-p1 did next\nnothing — the Run stopped at its Step limit\./,
+  );
+  assert.match(
+    reactions('reply', 'malformed'),
+    /What the failing Run did next\nnothing — it replied with no tool call\.\nWhat passing Run s-p1 did next\nnothing — its next decision could not be executed\./,
+  );
+  // No reason recorded: a Diagnosis written before the reason existed.
+  assert.match(reactions('reply', undefined), /What passing Run s-p1 did next\nnothing — the Run ended\./);
 });
 
 test('a separating set names every Step in it, each with the failing answer beside a replay\u2019s, a failing replay named so', () => {

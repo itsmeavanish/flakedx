@@ -1237,6 +1237,7 @@ export type {
   DiagnoseConfig,
   ModelTrials,
   NextActionView,
+  NoNextAction,
   ProbeByClass,
   RunVerdict,
   Stage0,

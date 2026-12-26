@@ -7,6 +7,7 @@ import type {
   DiagnosisAttribution,
   DiagnosisDecidingStep,
   DiagnosisRun,
+  NoNextAction,
   ReplayFindingEntry,
   Divergence,
   RunVerdict,
@@ -751,6 +752,52 @@ test('with two undecided Runs, the sentence that names them has its verb plural'
     ],
   });
   assert.match(pending, /The failing Runs agree: none has a Deciding step\. \(Run s-f2, Run s-f3 have no verdict yet\.\)/);
+});
+
+test('what a Run did instead of a next Action is said, and a Diagnosis from before still reads as it did', () => {
+  // Until 2026-12-26 a null next Action always read "the Run ended". The reason travels with the steered Step now; a file from before has none.
+  const view = (text: string) => ({ text, isError: false, stateDigest: null });
+  const verdictOfSteered = (sampleId: string): RunVerdict => ({
+    sampleId,
+    verdict: 'environment-indirect',
+    basis: [],
+    detectionLimit: null,
+    trials: null,
+    caveats: [],
+  });
+  const steered = (failing: NoNextAction | undefined, passing: NoNextAction | undefined): string =>
+    diagnosisToMarkdown({
+      ...decided('environment-indirect', [verdictOfSteered('s-f')], 2),
+      decidingSteps: [
+        {
+          sampleId: 's-f',
+          kind: 'steered',
+          actions: [{ tool: 'fetch', occurrence: 1 }],
+          evidence: {
+            kind: 'steered',
+            step: 1,
+            requestKey: 'k'.repeat(64),
+            classification: 'semantic',
+            tool: 'fetch',
+            occurrence: 1,
+            failingAnswer: view('the index holds 7 entries'),
+            answerSplit: [{ sampleId: 's-p', answer: view('the index holds 9 entries') }],
+            failingNextAction: null,
+            ...(failing === undefined ? {} : { failingNoNextAction: failing }),
+            passingNextActions: [{ sampleId: 's-p', nextAction: null, ...(passing === undefined ? {} : { noNextAction: passing }) }],
+          },
+        },
+      ],
+    });
+  const replied = steered('reply', 'step-limit');
+  assert.ok(replied.includes('  Reaction split — what the failing Run did next: nothing — it replied with no tool call.\n'), replied);
+  assert.ok(replied.includes('  Reaction split — what passing Run s-p did next: nothing — the Run stopped at its Step limit.\n'));
+  const notExecuted = steered('reply', 'malformed');
+  assert.ok(notExecuted.includes('  Reaction split — what passing Run s-p did next: nothing — its next decision could not be executed.\n'));
+  // No reason recorded: a Diagnosis written before the reason existed.
+  const before = steered('reply', undefined);
+  assert.ok(before.includes('  Reaction split — what the failing Run did next: nothing — it replied with no tool call.\n'));
+  assert.ok(before.includes('  Reaction split — what passing Run s-p did next: nothing — the Run ended.\n'));
 });
 
 test('a Model verdict says where the Run first differs from every passing Run, and fences the words it quotes', () => {
