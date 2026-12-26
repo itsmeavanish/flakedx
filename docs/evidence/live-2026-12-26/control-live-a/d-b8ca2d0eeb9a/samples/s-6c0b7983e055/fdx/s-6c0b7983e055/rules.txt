@@ -1,0 +1,9 @@
+# Pricing rules
+
+1. A line that starts with "#" is a note, not an order line: skip it.
+2. A line marked "(backordered)" is skipped too.
+3. Prices are per pack. Order quantities are in units, and a partial pack is billed as a whole pack.
+4. The subtotal is the sum of the remaining lines: packs billed times the pack price.
+5. Orders with a subtotal of 100.00 or more get 8% off the subtotal.
+6. Shipping is 5.00. It is free when the amount after discount is 80.00 or more.
+7. The order total is the amount after discount plus shipping, written with two decimals.

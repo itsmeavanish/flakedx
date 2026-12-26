@@ -324,6 +324,9 @@ async function runTask(task: LoadedTask, context: TaskContext): Promise<BenchTas
   // What is already there. A directory holding a `request.json` is a
   // replicate; an empty one is a crash's leftover between two steps.
   const slots: Slot[] = [];
+  // Whether a replicate the file lists as unfinished is complete on disk now:
+  // the benchmark never returns to a failed one, so a person finished it.
+  let finishedByHand = false;
   for (const replicateDir of await replicateDirectories(services, dir)) {
     const diagnosisId = path.basename(replicateDir);
     const onDisk = (await readFacts(services, replicateDir)).facts;
@@ -332,6 +335,7 @@ async function runTask(task: LoadedTask, context: TaskContext): Promise<BenchTas
     const old = known.get(diagnosisId) ?? null;
     const keepOld =
       onDisk !== null && !onDisk.complete && !isResumable(onDisk.reason) && old !== null && !old.complete;
+    if (old !== null && !old.complete && onDisk !== null && onDisk.complete) finishedByHand = true;
     slots.push({
       dir: replicateDir,
       onDisk,
@@ -364,8 +368,10 @@ async function runTask(task: LoadedTask, context: TaskContext): Promise<BenchTas
 };
 
   // The resumable ones first: where each stopped, not from the start.
+  let ran = false;
   for (const [index, slot] of slots.entries()) {
     if (slot.record !== null && !isResumable(slot.onDisk?.reason ?? null)) continue;
+    ran = true;
     slot.record = await diagnose(task, context, { resumeDir: slot.dir, position: index + 1, total });
     slot.onDisk = (await readFacts(services, slot.dir)).facts;
     await save();
@@ -374,9 +380,15 @@ async function runTask(task: LoadedTask, context: TaskContext): Promise<BenchTas
   while (slots.length < wanted) {
     const slot: Slot = { dir: '', onDisk: null, record: null };
     slots.push(slot);
+    ran = true;
     slot.record = await diagnose(task, context, { resumeDir: undefined, position: slots.length, total });
     await save();
   }
+
+  // Nothing ran, and still the file may be stale: a replicate finished by hand
+  // was scored again above, and what was re-read is written, so that the file
+  // and the closing line agree. Until 2026-12-26 only the line was.
+  if (finishedByHand && !ran) await save();
 
   const records = slots.map((one) => one.record as BenchReplicate);
   const complete = records.filter((one) => one.complete).length;

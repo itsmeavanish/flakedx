@@ -98,8 +98,12 @@ names one after another, each one Diagnosis at k = 8 and every stage, and the
 same command again finishes what the budget or the day's allowance stopped:
 
 ```
-node --env-file=.env bin/flakedx.ts bench live live-tasks/control-live-a tasks/flaky-verifier-a --provider groq --k 8 --max-requests 60 --out runs/bench/live-<date>
+node --env-file=.env bin/flakedx.ts bench live live-tasks/control-live-a tasks/flaky-verifier-a --provider groq --k 8 --max-requests 56 --out runs/bench/live-<date>
 ```
+
+Each wire attempt is charged to the day, a request the provider paces aside:
+the pass of 2026-12-26 recorded 54 requests on its two Diagnoses and charged
+68 to the ledger, and the tuning measurement before it 29.
 
 It ends with the exact `bench report` command for the files it wrote; run that
 as printed (its last line names every result file, so no glob is needed on
@@ -120,7 +124,9 @@ before the next was written. Earlier settings stay in the history.
 | --- | --- | --- | --- |
 | 1 | a backordered line, a repeated SKU, a discount just missed, waived shipping | 6 of 6 passed (profile a1) | too easy |
 | 2 | prices per pack, a partial pack billed whole, a note line, the discount crossed | 4 of 5 passed (profile a2) | thin: about one Diagnosis in six would see no failure |
-| 3 | shipping per pack, and a second required file | not yet measured | |
+| 3 | shipping per pack, and a second required file | 1 of 6 passed (profile a2; 27 requests, 15,012 tokens, 180 s) | too hard, and not by making the Model reason worse: four of the five failing Runs computed the right total (118.84, five packs) and replied with it as text instead of writing the files, the slip setting 2 already shows. A Task that fails five in six draws every Run failing about once in four at k = 8, and the Attribution is then `systematic`, which shows no Model verdict |
+
+Setting 2 is the one recorded. Between one failure in five and five in six it is the one that leaves a passing Run to compare a failing Run with: with a pass rate of 0.8, eight Runs all pass about once in six (0.8^8 = 0.17); with one of 0.17, all eight fail about once in four.
 
 ### Decision rule
 
@@ -132,5 +138,20 @@ next setting is measured.
 
 `tasks/flaky-verifier-a` was recorded under profile a1. Its Attribution does
 not depend on the profile, but the evidence should describe the Agent the
-repository ships, so it is recorded again under a2: about 16 requests at
-k = 8.
+repository ships, so it was recorded again under a2 on 2026-12-26: 16
+requests at k = 8, the same counts as the a1 recording and another draw.
+
+### What the pass of 2026-12-26 found
+
+- **A failed replicate is resumed by hand.** The control's Diagnosis was
+  interrupted by a transport failure. The benchmark never runs a failed
+  replicate again, so the resume was the command of step 3 with `--resume`,
+  and the same `bench live` command afterwards re-scored it. Until that
+  evening the re-scored record reached the closing line and not the result
+  file; it reaches both now.
+- **The tuning measurement was the lucky draw.** The control passed 4 of 5
+  when measured and 2 of 8 when recorded. Both are in `docs/honest-numbers.md`.
+- **Who runs it.** The live passes of 2026-12-26 were run from an AI agent
+  session at the author's direction, by the commands above, which are the
+  same whoever types them. The key was read by Node from `.env` and never
+  printed.

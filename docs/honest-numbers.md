@@ -119,6 +119,124 @@ What this does and does not show:
 - **The measurement and the evidence are not the same run.** The k = 8
   Diagnosis that is committed as evidence will be a fresh draw.
 
+### 2026-12-26 — `control-live-a`, setting 3, k = 6, Stage 0 only (profile a2)
+
+Not kept as a Diagnosis directory: a tuning measurement, stopped after
+Stage 0. Setting 3 adds shipping per pack and a second required file.
+
+| Measure | Value |
+| --- | --- |
+| Runs | 6 (0 Voids) |
+| Passed / failed | 1 / 5 |
+| Pass rate | 0.1667 (95% Wilson 0.0301 to 0.5635) |
+| The failing Runs | all five read the three files and replied; none called `write_file`. Four gave the right total (118.84, five packs) in the reply |
+| Cost | 27 requests, 15,012 tokens, 180 s |
+
+What this does and does not show:
+
+- **It shows** setting 3 is too hard, and not by making the Model reason
+  worse: it is the slip of setting 2, whether to write the file, seen more
+  often.
+- **It is the wrong shape for a control.** A Task that fails five in six
+  draws every Run failing about once in four at k = 8 ((5/6)^8 is 0.233), and
+  the Attribution is then `systematic`, which shows no Model verdict.
+- **Setting 2 was recorded instead**, between one failure in five and five in
+  six.
+
+### 2026-12-26 — `control-live-a`, setting 2, k = 8 (profile a2)
+
+Evidence: `docs/evidence/live-2026-12-26/control-live-a/`, with the result
+file beside the Diagnosis. Recorded by `flakedx bench live`.
+
+| Measure | Value |
+| --- | --- |
+| Runs | 8 valid (0 Voids replaced; 1 Sample discarded unfinished) |
+| Passed / failed | 2 / 6 |
+| Pass rate | 0.2500 (95% Wilson 0.0715 to 0.5907) |
+| Verifier verdicts that did not reproduce | 0 of 8 Runs |
+| Failing Runs whose Actions passed when re-issued | 0 of 6 (0 of 12 replays each) |
+| Request keys probed | 0: the Task's tools are workspace tools, nothing opaque was asked |
+| Attribution | Model, 6 of 6 failing Runs |
+| Deciding step | None expected, none named. Each verdict says where its Run first differs: Step 4, a reply with no tool call, where both passing Runs called `write_file` |
+| Expected | Model, no Deciding step |
+| Correct | Yes |
+| Detection limit | Over the 12 replays of each Run: a misbehaviour rate below 0.0561 would be missed half the time, below 0.2209 about once in 20 |
+| Cost | 38 requests (34 on the eight valid Runs, 4 on the discarded one), 19,330 tokens, 231.5 s across Samples |
+
+What this does and does not show:
+
+- **It shows** the method on a real Model at more than one Step: three files
+  read, a total with packs, a note line and a discount, and a flake that is
+  the Model's own decision. The Verifier is shown stable on all eight final
+  workspaces. The six failing Runs' Actions are shown to fail on their own.
+  Nothing opaque was asked that could have steered. Each verdict says what
+  its Run did.
+- **Seven of the eight Runs computed the right total, 93.84.** Six of those
+  replied with it as text and never called `write_file`. The eighth, the Run
+  the resume collected, computed 107.64. The arithmetic is not what flakes;
+  whether the Model writes the file is.
+- **The Task's wording invites the slip.** The instruction ends "Then reply
+  with a short summary and no tool calls". The failing Runs do only that last
+  part. The flake is the Model's, and the procedure says so correctly; a
+  control whose failure were not invited by its own instruction would be a
+  stronger one, and setting 3's second required file did not change it.
+- **The pass rate is lower than the tuning measurement, and the tuning
+  measurement was the lucky one.** Setting 2 passed 4 of 5 the same
+  afternoon, and 2 of 8 here. Five Runs could not have told: the two
+  intervals overlap at their ends (0.3755 to 0.9638 against 0.0715 to
+  0.5907). At a pass rate near a quarter, a Diagnosis at k = 8 draws every
+  Run failing about once in ten (0.75^8 is 0.100), and the Attribution is
+  then `systematic`.
+- **The Diagnosis was interrupted, and resumed by hand.** After seven Runs
+  the provider could not be reached: a transport failure, in a minute when
+  the same machine was failing to reach other hosts. The benchmark leaves a
+  failed replicate alone by design, so the resume was by hand, four minutes
+  later, and it collected the eighth Run. A resume never repeats a finished
+  Run. The discarded Sample's four requests are in the cost and its time is
+  not, and the cost line says so.
+- **The benchmark's result file did not record the resume.** `bench report`
+  read "0 scored, 1 not scored" from a file whose own last line said "1 of 1
+  complete". The next run had re-scored the replicate and written nothing.
+  That is fixed, with a test, and the file committed here is the one the
+  fixed benchmark wrote from the Diagnosis on disk. No number in the
+  Diagnosis changed.
+- **It does not show accuracy.** One Diagnosis of one Task.
+
+### 2026-12-26 — `flaky-verifier-a`, k = 8, recorded again under profile a2
+
+Evidence: `docs/evidence/live-2026-12-26/flaky-verifier-a/`, with the result
+file beside the Diagnosis. The first live Diagnosis of this Task was recorded
+under a1 and stays above as recorded.
+
+| Measure | Value |
+| --- | --- |
+| Runs | 8 (0 Voids) |
+| Passed / failed | 5 / 3 |
+| Pass rate | 0.6250 (95% Wilson 0.3057 to 0.8632) |
+| Verifier verdicts that did not reproduce | 7 of 8 Runs (3 failing, 4 passing) |
+| Failing Runs whose Actions passed when re-issued | 3 of 3 (9, 7 and 8 of 12 replays) |
+| Attribution | Environment (direct), 3 of 3 failing Runs |
+| Deciding step | None: the Verifier was the difference |
+| Expected | Environment (direct), no Deciding step |
+| Correct | Yes |
+| Cost | 16 requests, 4,472 tokens, 204.1 s |
+
+What this does and does not show:
+
+- **It shows** the first live result again, under the Agent the repository
+  ships. The counts are the a1 recording's by coincidence (5 of 8 passed, 3
+  of 3 Environment (direct), 16 requests); the draw is another: 7 unstable
+  verdicts against 6, and the Verifier accepted each failing Run's workspace
+  in 3 or 4 of its 5 re-checks.
+- **Still one Task, and a one-step write.** The Model was not challenged
+  here; this Task is about the Verifier.
+
+Both were run by `flakedx bench live` from one command, and the two result
+files give one table with `flakedx bench report docs/evidence/live-2026-12-26/*/result.json`:
+2 of 2 scored, each with the expected Attribution. The interval on 2 of 2 is
+34.24% to 100%. The day's ledger closed at 97 of 100 requests, all spent on
+live Diagnoses and tuning measurements.
+
 ## Offline, Policy Models
 
 Recorded per task once the offline benchmark (ticket 15) has run at scale.
