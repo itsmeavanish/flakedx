@@ -1196,3 +1196,54 @@ test('a resumed --max-stage 1b Diagnosis reuses the replays record and never rep
     assert.equal(entry['anyPass'], false);
   }
 });
+
+test('a replays record that disagrees with a replay\u2019s Tape is not trusted: the stage runs again from what the Tapes say', async (t) => {
+  // Until 2026-12-26 each replay's answers and cost were read from its Tape and
+  // its outcome from the record, so a record edited from fail to pass moved a
+  // Run from Model to Environment (direct) while the Tape beside it still
+  // recorded a failing Verifier (independent review, finding 10).
+  const taskDir = fileURLToPath(new URL('../../tasks/model-stochastic-a', import.meta.url));
+  const outDir = makeOutDir(t);
+  // To the end: a Model verdict needs the Probe to have ruled out a steered key.
+  const first = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 6,
+    scriptedReplays: 3,
+    services: realTimeServices(66),
+  });
+  assert.equal(first.exitCode, 0);
+  assert.equal(first.diagnosis.attribution?.value, 'model');
+
+  // The record says one replay passed; every replay's Tape says it failed.
+  const edited = readReplays(first.diagnosisDir);
+  const samples = edited[0]!['samples'] as Array<Record<string, unknown>>;
+  samples[0]!['outcome'] = 'pass';
+  edited[0]!['anyPass'] = true;
+  fs.writeFileSync(path.join(first.diagnosisDir, 'experiments', 'replays.json'), JSON.stringify(edited));
+
+  const lines: string[] = [];
+  const again = await runDiagnose({
+    taskDir,
+    resumeDir: first.diagnosisDir,
+    services: realTimeServices(67),
+    onProgress: (line) => lines.push(line),
+  });
+  assert.equal(again.exitCode, 0);
+  assert.ok(lines.includes('stage 1b: the experiment record on disk disagrees with a replay Tape; the stage runs again'));
+  assert.equal(lines.includes('it is reused'), false);
+  // The stage ran again and wrote what its Tapes say: nothing passed.
+  assert.ok(again.diagnosis.replays !== null);
+  assert.equal(again.diagnosis.replays.entries.length, edited.length);
+  assert.deepEqual(again.diagnosis.replays.entries.map((entry) => entry.passes), edited.map(() => 0));
+  assert.equal(again.diagnosis.attribution?.value, 'model');
+  for (const entry of readReplays(first.diagnosisDir)) assert.equal(entry['anyPass'], false);
+
+  // A replay Tape that cannot be read says nothing the record can lean on either.
+  const replaysDir = path.join(again.diagnosisDir, 'experiments', 'replays');
+  const parent = String(readReplays(first.diagnosisDir)[0]!['parentSampleId']);
+  fs.rmSync(path.join(replaysDir, parent, '1'), { recursive: true });
+  const redone = await runDiagnose({ taskDir, resumeDir: first.diagnosisDir, services: realTimeServices(68) });
+  assert.equal(redone.exitCode, 0);
+  assert.equal(fs.existsSync(path.join(replaysDir, parent, '1', 'events.jsonl')), true);
+});

@@ -312,6 +312,8 @@ Experiment records:
 
 `durationMs` on a reverify entry is how long the Run's re-checks took in all, on the injected clock: each from the restore before it to its Verifier's exit. On a probe entry it is how long the key's live repetitions took, each from the restore before it to the snapshot after it. Both are zero where nothing ran. A record written before the field existed carries none: it is not trusted on resume, and the stage runs again, as for any record that does not match (it costs no requests).
 
+The replays are the one experiment whose Samples leave Tapes. On a resume `experiments/replays.json` is reused only while every replay's Tape verifies, finishes, and says the outcome the record gives it; otherwise the stage runs again, and the finding the procedure reads takes each replay's outcome from its Tape, as it takes its answers (amended 2026-12-26, independent review finding 10: until then the outcome came from the record, so a record that disagreed with the Tape beside it moved a verdict).
+
 ## 18. Diagnosis shape
 
 ```

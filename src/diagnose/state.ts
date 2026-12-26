@@ -121,6 +121,18 @@ export function finishedCost(read: TapeReadResult): SampleCost | null {
   };
 }
 
+/**
+ * A Tape's `sample_finished` outcome, `pass` or `fail`. Null when the Tape
+ * does not finish with one: a Void, an unfinished Sample, or one that does
+ * not verify through to its end.
+ */
+export function finishedOutcome(read: TapeReadResult): Outcome | null {
+  const last = read.events[read.events.length - 1];
+  if (last === undefined || last.kind !== 'sample_finished') return null;
+  const outcome = (last.data as { outcome?: unknown }).outcome;
+  return outcome === 'pass' || outcome === 'fail' ? outcome : null;
+}
+
 /** A Tape's `sample_finished` summary, or null when there is none to trust. */
 function summarise(read: TapeReadResult): SampleSummary | null {
   const started = read.events[0];
