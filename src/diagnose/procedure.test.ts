@@ -429,6 +429,11 @@ const NOT_EXECUTED = "no Reaction split (the Model's next decision could not be 
 const UNRECHECKED_CAVEAT =
   'the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.';
 
+/** Said once per Diagnosis when the Probe holds a material key (independent review, finding 11). */
+const MATERIAL_CAVEAT =
+  'A key is material when the canonical forms of its answers differ, and that form is a set of masks with known gaps: ' +
+  'a bare date, a long numeric id and a difference of case survive them, so two answers can differ materially on one of those alone.';
+
 test('an Action beside the call was requested before the answer existed: it is no reaction, so no Reaction split', () => {
   // The Model asked for the write in the decision that asked the key. The loop
   // had not run the call; nothing about the answer can have changed the write.
@@ -551,6 +556,40 @@ test('a Verifier that could not be re-checked is named beside every verdict on t
   assert.deepEqual(rechecked.attribution?.perRun[0]?.caveats, []);
 });
 
+test('what "material" rests on is said once per Diagnosis, whenever the Probe holds a material key', () => {
+  // The Probe classes a key by the canonical form of its answers, and that form
+  // lets a bare date, a long numeric id and a difference of case through: a
+  // tool that prints a request id makes its key semantic, and an Answer split
+  // follows. Until 2026-12-26 nothing in a report said so (independent review,
+  // finding 11). It is a property of the experiment, not of any Run, so it is
+  // said in the Diagnosis's caveats, after the Runs' own, and beside no verdict.
+  const passing = consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE);
+  const steered = decideProcedure(steeringInput([passing], consultingRun('s-f', 'fail', FETCHED, WROTE_SEVEN)));
+  assert.equal(steered.attribution?.perRun[0]?.verdict, 'environment-indirect');
+  assert.deepEqual(steered.caveats, [`Run s-f: ${STEERED_CAVEAT}`, MATERIAL_CAVEAT, AGENT_CAVEAT]);
+  assert.deepEqual(steered.attribution?.perRun[0]?.caveats, [STEERED_CAVEAT], 'not repeated beside the verdict');
+
+  // A material key that steered nothing: still said, because a Model verdict's "volatile key" rests on the same form.
+  const unsteered = decideProcedure(steeringInput([passing], consultingRun('s-f', 'fail', FETCHED, null)));
+  assert.equal(unsteered.attribution?.perRun[0]?.verdict, 'model');
+  assert.equal(unsteered.caveats.includes(MATERIAL_CAVEAT), true);
+
+  // No material key, or no Probe at all: nothing rests on the form, and nothing is said.
+  const writing = [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')];
+  const said = (probe: ProcedureInput['probe']): readonly string[] => decideProcedure({ ...inputOf({ runs: writing }), probe }).caveats;
+  const limits = [
+    "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
+    'State outside the sandbox and the time of day are never tested.',
+    AGENT_CAVEAT,
+  ];
+  assert.deepEqual(
+    said({ entries: [key({ tool: 'fetch', classification: 'stable' }), key({ tool: 'fetch', classification: 'cosmetic', args: { n: 1 } })], problems: [] }),
+    limits,
+  );
+  assert.deepEqual(said({ entries: [], problems: [] }), limits);
+  assert.equal(said(null).includes(MATERIAL_CAVEAT), false);
+});
+
 test('a steered Step is the Deciding step, with the Answer split and the Reaction split beside it', () => {
   const result = decideProcedure(
     steeringInput([
@@ -572,12 +611,12 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
   );
   // What the steered verdict carries: its one caveat, and no Detection limit,
   // which is a Model verdict's. The caveat reaches the Diagnosis's own list
-  // beside its Run, before the method's limits.
+  // beside its Run; what "material" rests on follows once; then the method's limits.
   assert.deepEqual(
     [result.attribution?.perRun[0]?.caveats, result.attribution?.perRun[0]?.detectionLimit, result.attribution?.perRun[0]?.trials],
     [[STEERED_CAVEAT], null, null],
   );
-  assert.deepEqual(result.caveats, [`Run s-f: ${STEERED_CAVEAT}`, AGENT_CAVEAT]);
+  assert.deepEqual(result.caveats, [`Run s-f: ${STEERED_CAVEAT}`, MATERIAL_CAVEAT, AGENT_CAVEAT]);
   const view = (text: string) => ({ text, isError: false, stateDigest: POST_OK });
   assert.deepEqual(result.decidingSteps, [
     {
@@ -637,12 +676,13 @@ test('what each verdict carries: only Model a Detection limit, Model and Environ
     ],
   );
   // The Diagnosis's caveats carry each Run's beside its name, a steered
-  // verdict's and a Model verdict's alike, in the Runs' order; then the
-  // method's limits, which are said because a Model verdict is present; then
-  // the Agent every report names.
+  // verdict's and a Model verdict's alike, in the Runs' order; then what
+  // "material" rests on; then the method's limits, which are said because a
+  // Model verdict is present; then the Agent every report names.
   assert.deepEqual(result.caveats, [
     `Run s-f2: ${STEERED_CAVEAT}`,
     `Run s-f3: ${noReactionSplit}`,
+    MATERIAL_CAVEAT,
     "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
     'State outside the sandbox and the time of day are never tested.',
     AGENT_CAVEAT,
@@ -771,12 +811,14 @@ test('a Model verdict carries the caveats the spec lists, each with its reason, 
     "the Run's caveats are its own, and reach the Diagnosis's list beside its name",
   );
   // In reading order: what the experiments left out, what this verdict does
-  // not rule out, the method's own limits, and the Agent every report names.
+  // not rule out, what "material" rests on, the method's own limits, and the
+  // Agent every report names.
   assert.deepEqual(result.caveats, [
     '1 of 4 Request keys were not probed: at most 30 keys off the failing paths are taken, and a key whose pre-state survives nowhere is skipped. An unprobed key is never reported as stable.',
     "Run s-f: Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no comparison (no passing Run asked the same Request key).",
     'Run s-f: Step 2: cosmetic key ping (call 1): its answers differ only in volatile parts, but a language model may still react to variation that carries no information.',
     'Run s-f: Step 3: key lookup (call 1) was not probed: its pre-state could not be reconstructed, so its volatility is unknown.',
+    MATERIAL_CAVEAT,
     'Material keys seen only on passing paths, so no failing Run was compared against them: oracle.',
     "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
     'State outside the sandbox and the time of day are never tested.',

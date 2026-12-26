@@ -130,6 +130,22 @@ function unrecheckedCaveats(reverify: ReverifyEntry | null): string[] {
 }
 
 /**
+ * What "material" rests on, said once in the Diagnosis's caveats whenever the
+ * Probe holds a material key (contracts section 18, amended 2026-12-26). A key
+ * is classed by the canonical form of its answers, and that form is a set of
+ * masks with known gaps; a steered verdict, and a Model verdict's "volatile
+ * key", both rest on it. Until 2026-12-26 no report said so. It is a property
+ * of the experiment rather than of any Run, so it stands beside no verdict.
+ */
+const MATERIAL_CAVEAT =
+  'A key is material when the canonical forms of its answers differ, and that form is a set of masks with known gaps: ' +
+  'a bare date, a long numeric id and a difference of case survive them, so two answers can differ materially on one of those alone.';
+
+function materialCaveat(input: ProcedureInput): string[] {
+  return input.probe !== null && input.probe.entries.some((one) => isMaterial(one.classification)) ? [MATERIAL_CAVEAT] : [];
+}
+
+/**
  * The caveat beside a Verifier route whose re-checks mostly confirm the Run's
  * failure (contracts section 18, amended 2026-12-26). The Verifier passed the
  * Run's final workspace in some re-checks, so its verdict there is unstable
@@ -255,6 +271,7 @@ function caveatsOf(
   }
   out.push(
     ...decided.flatMap((one) => one.caveats.map((caveat) => `Run ${one.run.sampleId}: ${caveat}`)),
+    ...materialCaveat(input),
     ...methodLimits(decided, input),
   );
   if (!input.completeness.complete) out.push(stoppedCaveat(input.completeness.reason));

@@ -100,6 +100,21 @@ test('canonical differences are semantic', () => {
   assert.equal(classifyKey(recorded, live, []), 'semantic');
 });
 
+test('answers that differ only by a numeric id, a bare date or a case are material too: the canonical form\u2019s known gaps', () => {
+  // What a tool prints can carry a number, a date or a case the masks do not
+  // fold, and a Task author cannot mask them in free text (`volatileFields`
+  // mask JSON only). The class is right by contracts section 15; the report
+  // says what "material" rests on (independent review, finding 11).
+  const gaps: readonly (readonly [string, string])[] = [
+    ['request 48213376 accepted: 3 rows written', 'request 91750421 accepted: 3 rows written'],
+    ['snapshot of 2026-12-25 is ready', 'snapshot of 2026-12-26 is ready'],
+    ['Build OK', 'build ok'],
+  ];
+  for (const [one, other] of gaps) {
+    assert.equal(classifyKey([answer(one, 'digest-a', false)], [answer(other, 'digest-a', false)], []), 'semantic', `${one} against ${other}`);
+  }
+});
+
 test('differing post-state digests are material even when the canonical text is equal', () => {
   // The tool did something different to the workspace: that is a semantic
   // difference, not a cosmetic one (the ticket's CAREFUL rule).

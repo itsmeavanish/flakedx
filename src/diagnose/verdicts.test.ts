@@ -702,6 +702,11 @@ const STEERED_CAVEAT =
   'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
   'exist in this version.';
 
+/** Said once in the Diagnosis's caveats when the Probe holds a material key (independent review, finding 11): not beside any verdict. */
+const MATERIAL_CAVEAT =
+  'A key is material when the canonical forms of its answers differ, and that form is a set of masks with known gaps: ' +
+  'a bare date, a long numeric id and a difference of case survive them, so two answers can differ materially on one of those alone.';
+
 test('model-stochastic-a, a fixed seed: Model and never Environment, with no Deciding step, its Detection limit and every caveat the spec requires', async (t) => {
   forbidSockets(t);
   const taskDir = controlTaskDir();
@@ -1210,10 +1215,12 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
 
   // The method's limits are said beside Model verdicts, and there is none. So
   // the Diagnosis's caveats are each steered verdict's one caveat, beside its
-  // Run, and the Agent caveat every report carries. The Diagnosis's Detection
-  // limit is Stage 0's own.
+  // Run; then what "material" rests on, said once because a verdict here rests
+  // on it; and the Agent caveat every report carries. The Diagnosis's
+  // Detection limit is Stage 0's own.
   assert.deepEqual(diagnosis.caveats, [
     ...failing.map((run) => `Run ${run.sampleId}: ${STEERED_CAVEAT}`),
+    MATERIAL_CAVEAT,
     AGENT_CAVEAT,
   ]);
   assertLimit(diagnosis.detectionLimit, 6, 'the Diagnosis');
@@ -1319,10 +1326,10 @@ test('volatile-steering-a, a fixed seed: Environment (indirect), with the regist
     failing.length * passing.length,
   );
   assert.match(markdown, /The failing Runs agree on the Deciding step: lookup_runtime \(call 1\)\./);
-  // Every caveat in the Diagnosis's list is on the page: each steered verdict's, then the Agent's.
+  // Every caveat in the Diagnosis's list is on the page: each steered verdict's, what "material" rests on, then the Agent's.
   assert.ok(
     markdown.includes(
-      `## Caveats\n\n${[...failing.map((run) => `Run ${run.sampleId}: ${STEERED_CAVEAT}`), AGENT_CAVEAT].map((caveat) => `- ${caveat}`).join('\n')}\n`,
+      `## Caveats\n\n${[...failing.map((run) => `Run ${run.sampleId}: ${STEERED_CAVEAT}`), MATERIAL_CAVEAT, AGENT_CAVEAT].map((caveat) => `- ${caveat}\n`).join('')}`,
     ),
   );
 });
@@ -1413,8 +1420,11 @@ test('volatile-steering-a on the other draws a fixed seed can give: every Run pa
       ['none', []],
     ],
   );
+  // Each verdict's own caveat beside its Run; then what "material" rests on,
+  // said once because each "volatile key" here rests on it; then the method's limits.
   assert.deepEqual(failed.caveats, [
     ...failing.map((run) => `Run ${run.sampleId}: ${volatileKey}`),
+    MATERIAL_CAVEAT,
     ...METHOD_LIMITS,
     AGENT_CAVEAT,
   ]);
