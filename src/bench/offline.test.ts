@@ -54,7 +54,7 @@ const MODEL = { attribution: 'model', decidingStep: null };
 function writeTask(
   dir: string,
   id: string,
-  options: { expected?: object; noExpected?: boolean; policy?: 'pass' | 'voiding' | 'breaking' | 'none'; verifierExit?: 0 | 1 } = {},
+  options: { expected?: object; noExpected?: boolean; policy?: 'pass' | 'voiding' | 'breaking' | 'breaking-once' | 'none'; verifierExit?: 0 | 1 } = {},
 ): string {
   const policy = options.policy ?? 'pass';
   fs.mkdirSync(path.join(dir, 'workspace'), { recursive: true });
@@ -112,6 +112,35 @@ function writeTask(
     ],
     breaking: [
       "export default () => { throw new Error('the policy broke when it was made'); };",
+    ],
+    // Like `pass`, but the first Model call it is ever asked for fails, as a
+    // transport does once and then recovers. The module is loaded once per
+    // process, so a resume in the same process finds it working.
+    'breaking-once': [
+      'let asked = false;',
+      'export default () => {',
+      '  let call = 0;',
+      '  return {',
+      "    meta: { provider: 'policy', model: 'breaking-once-policy',",
+      '      sampling: { temperature: null, maxOutputTokens: 256, reasoningEffort: null } },',
+      '    complete: async () => {',
+      '      if (!asked) {',
+      '        asked = true;',
+      "        throw new Error('the provider could not be reached');",
+      '      }',
+      '      call += 1;',
+      '      if (call === 1) {',
+      '        return {',
+      "          decision: { text: 'Writing done.txt.', actions: [{ id: 'c-1', name: 'write_file', args: { path: 'done.txt', content: 'x' } }], malformed: null },",
+      '          raw: null,',
+      '          usage: { inputTokens: 10, outputTokens: 5 },',
+      "          stopReason: 'tool_calls',",
+      '        };',
+      '      }',
+      "      return { decision: { text: 'Done.', actions: [], malformed: null }, raw: null, usage: { inputTokens: 10, outputTokens: 5 }, stopReason: 'end' };",
+      '    },',
+      '  };',
+      '};',
     ],
   };
   if (policy !== 'none') fs.writeFileSync(path.join(dir, 'policy.mts'), policies[policy].join('\n'));
@@ -385,6 +414,52 @@ test('a replicate that failed is kept as it is, counted, and never run again; th
   assert.equal(again.exitCode, 2);
   assert.deepEqual(snapshot(dir), before);
   assert.equal(replicateDirs(out, 'voiding').length, 1);
+});
+
+test('a failed replicate that a person finishes by hand is scored again from what is on disk, and the result file says so', async (t) => {
+  // Until 2026-12-26 the next run re-scored such a replicate for its closing
+  // line and wrote nothing: the result file kept the failure. Seen on the
+  // first live control, whose Diagnosis a transport failure interrupted.
+  const tasks = makeDir(t, 'fdx-bench-by-hand-');
+  const out = makeDir(t, 'fdx-bench-by-hand-out-');
+  const taskDir = writeTask(path.join(tasks, 'once'), 'breaking-once', { policy: 'breaking-once' });
+  const first = await runOfflineBenchmark({
+    tasksDir: tasks, replicates: 1, outDir: out, services: realTimeServices(27), ask: { k: 2 },
+  });
+  assert.equal(first.exitCode, 2);
+  const dir = replicateDirs(out, 'breaking-once')[0]!;
+  const failed = await loadResult(realTimeServices(1), out, 'breaking-once');
+  assert.deepEqual(
+    [failed?.replicates[0]?.complete, failed?.replicates[0]?.correct, failed?.replicates[0]?.stopped],
+    [false, null, 'a failure: unexpected: the provider could not be reached'],
+  );
+
+  // The benchmark never runs a failed replicate again; a person resumes it.
+  const byHand = await runDiagnose({ taskDir, resumeDir: dir, services: realTimeServices(28) });
+  assert.equal(byHand.exitCode, 0);
+  assert.equal(byHand.diagnosis.completeness.complete, true);
+  assert.equal(byHand.diagnosis.attribution?.value, 'not-flaky');
+
+  // The same command runs nothing, and what it writes now agrees with what it says.
+  const lines: string[] = [];
+  const before = snapshot(dir);
+  const again = await runOfflineBenchmark({
+    tasksDir: tasks, replicates: 1, outDir: out, services: realTimeServices(29), ask: { k: 2 },
+    onProgress: (line) => lines.push(line),
+  });
+  assert.equal(again.exitCode, 0);
+  const said = (text: string): boolean => lines.some((line) => line.includes(text));
+  assert.ok(said('breaking-once: 1 of 1 replicates already there; none to run'));
+  assert.ok(said('breaking-once: 1 of 1 replicate(s) complete; Attribution correct 1 of 1 scored;'));
+  assert.deepEqual(snapshot(dir), before);
+  const result = await loadResult(realTimeServices(1), out, 'breaking-once');
+  assert.deepEqual(
+    [result?.replicates[0]?.complete, result?.replicates[0]?.correct, result?.replicates[0]?.stopped],
+    [true, true, null],
+  );
+  assert.deepEqual(result?.scored, { attributionCorrect: 1, attributionTotal: 1, decidingCorrect: 0, decidingTotal: 0 });
+  // And the table no longer names what killed it.
+  assert.equal(scoreTable([result!]).includes('could not be reached'), false);
 });
 
 test('a Diagnosis that dies of a failure is recorded with what killed it, and the benchmark goes on', async (t) => {
