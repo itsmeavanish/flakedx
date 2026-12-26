@@ -193,8 +193,39 @@ test("stage 1a ran and found a flaky Verifier: the report shows the stage, its r
     markdown,
     /Flaky: 1 of 3 Runs failed\. The Verifier is flaky: 2 of 3 verdicts did not reproduce\. Attribution: Environment \(direct\) — 1 of 1 failing Run\./,
   );
-  assert.match(markdown, /## Deciding steps\n\n- Run s-b — verifier: no Step\. The workspace was not the difference; the Verifier was: its verdict did not reproduce \(pass, fail, fail, fail, fail\)\./);
+  // The fixture's Verifier passed the workspace in one re-check of five: most confirm the failure, and the Step says so.
+  assert.match(
+    markdown,
+    /## Deciding steps\n\n- Run s-b — verifier: no Step\. The Verifier's verdict did not reproduce — it passed the Run's final workspace in 1 of 5 re-checks and failed it in 4 — but most re-checks confirm the failure: a lenient Verifier can let wrong work through, and the failure may be the work's\. Re-checks, in order: pass, fail, fail, fail, fail\./,
+  );
   assert.match(markdown, /The failing Runs agree: none has a Deciding step\./);
+});
+
+test('a Verifier route says which way the Verifier was unstable: most re-checks accepting the workspace, or most confirming the failure', () => {
+  // Until 2026-12-26 both read "The workspace was not the difference; the Verifier was", which only the first supports (review, finding 2).
+  const verdictOf = (sampleId: string): RunVerdict => ({
+    sampleId,
+    verdict: 'environment-direct',
+    basis: [],
+    detectionLimit: null,
+    trials: null,
+    caveats: [],
+  });
+  const over = (repeats: readonly ('pass' | 'fail')[]): string =>
+    diagnosisToMarkdown({
+      ...decided('environment-direct', [verdictOf('s-f1')], 2),
+      decidingSteps: [{ sampleId: 's-f1', kind: 'verifier', actions: [], evidence: { kind: 'verifier', repeats } }],
+    });
+  assert.match(
+    over(['pass', 'pass', 'pass', 'fail', 'fail']),
+    /- Run s-f1 — verifier: no Step\. The Verifier passed the Run's final workspace in 3 of 5 re-checks: the workspace was acceptable to it, and its verdict here was the difference\. Re-checks, in order: pass, pass, pass, fail, fail\./,
+  );
+  assert.match(
+    over(['pass', 'fail', 'fail', 'fail', 'fail']),
+    /- Run s-f1 — verifier: no Step\. The Verifier's verdict did not reproduce — it passed the Run's final workspace in 1 of 5 re-checks and failed it in 4 — but most re-checks confirm the failure: a lenient Verifier can let wrong work through, and the failure may be the work's\./,
+  );
+  // An even split, or one differing re-check alone, is never called "the workspace was acceptable".
+  assert.doesNotMatch(over(['pass', 'pass', 'fail', 'fail', 'fail']), /the workspace was acceptable to it/);
 });
 
 test("stage 1a ran and the Verifier is stable: the report says so and lists nothing", () => {
@@ -655,7 +686,7 @@ test('each failing Run’s Deciding steps are listed with their evidence, and th
   // The Verifier route, and the replay route that found no Step.
   assert.match(
     markdown,
-    /## Deciding steps\n\n- Run s-f1 — verifier: no Step\. The workspace was not the difference; the Verifier was: its verdict did not reproduce \(pass, fail, fail, fail, fail\)\.\n- Run s-f1 — replay: no Step\. 2 of 3 replays passed, but no Step of the Run differs in every passing replay\.\n/,
+    /## Deciding steps\n\n- Run s-f1 — verifier: no Step\. The Verifier's verdict did not reproduce — it passed the Run's final workspace in 1 of 5 re-checks and failed it in 4 — but most re-checks confirm the failure: a lenient Verifier can let wrong work through, and the failure may be the work's\. Re-checks, in order: pass, fail, fail, fail, fail\.\n- Run s-f1 — replay: no Step\. 2 of 3 replays passed, but no Step of the Run differs in every passing replay\.\n/,
   );
   // A Step by tool name and occurrence, with the failing answer beside a passing one.
   assert.match(markdown, /- Run s-f2 — replay: Step 1 — build_report \(call 1\)\. The Step differs from the Run in every passing replay and in no failing replay \(2 passing, 1 failing\)\.\n/);

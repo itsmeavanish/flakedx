@@ -1055,7 +1055,13 @@ test('a Deciding step by the replay route shows the failing Run\u2019s Observati
 test('a Deciding step by the Verifier shows the verdict the Run was given beside what the re-checks said', () => {
   const block = decidingBlocks(sectionOf(diagnosisToHtml(EVERY_ROUTE), 'deciding-steps'))[0]!;
   const text = textOf(block);
-  assert.match(text, /Run s-f1 — verifier: no Step\. The workspace was not the difference; the Verifier was: its verdict did not reproduce\./);
+  // This fixture's Verifier passed the workspace in one re-check of five: most
+  // confirm the failure, and the Step says so rather than asserting the
+  // workspace was not the difference (review, finding 2).
+  assert.match(
+    text,
+    /Run s-f1 — verifier: no Step\. The Verifier's verdict did not reproduce — it passed the Run's final workspace in 1 of 5 re-checks and failed it in 4 — but most re-checks confirm the failure: a lenient Verifier can let wrong work through, and the failure may be the work's\./,
+  );
   // The Run's own verdict, then each re-check: the words, coloured, so the
   // Run's "fail" sits beside the re-checks that said "pass".
   assert.match(block, /<th scope="row">Given at the end of the Run<\/th>\s*<td><span class="fail">fail<\/span><\/td>/);
@@ -1516,8 +1522,11 @@ test('the committed live Diagnosis renders: its headline, every verdict beside i
     );
   }
 
-  // The Verifier was the difference, for every failing Run, and the Runs agree.
-  assert.equal(text.split('verifier: no Step. The workspace was not the difference; the Verifier was: its verdict did not reproduce.').length - 1, 3);
+  // The Verifier was the difference, for every failing Run: this Verifier fails
+  // good work, so most re-checks passed each workspace, and each Deciding step
+  // says so in those words. Nothing warns about a lenient Verifier.
+  assert.equal(text.split("verifier: no Step. The Verifier passed the Run's final workspace in ").length - 1, 3);
+  assert.equal(text.includes('a lenient Verifier'), false);
   assert.match(text, /The failing Runs agree: none has a Deciding step\./);
 
   // The cost as it was recorded: before ticket 27, so Stage 0's time alone,

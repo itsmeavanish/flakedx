@@ -133,6 +133,32 @@ export function noNextActionText(reason: NoNextAction | undefined): string {
   }
 }
 
+/**
+ * The Deciding step of a Verifier route (contracts section 21, amended
+ * 2026-12-26). The route holds whenever the Verifier's verdict on the Run's
+ * final workspace did not reproduce; which way it did not reproduce is said,
+ * because the two read very differently. Until 2026-12-26 every such Step read
+ * "The workspace was not the difference; the Verifier was", which only the
+ * first case supports (review, finding 2).
+ */
+export function verifierStepSaid(repeats: readonly string[]): string {
+  const r = repeats.length;
+  // Only a failing Run has a Deciding step: a re-check that passed is one that differed from the Run's verdict.
+  const passed = repeats.filter((one) => one === 'pass').length;
+  if (r === 0) return 'verifier: no Step. The Verifier could not be re-checked on this workspace.';
+  if (2 * passed > r) {
+    return (
+      `verifier: no Step. The Verifier passed the Run's final workspace in ${passed} of ${r} re-checks: ` +
+      'the workspace was acceptable to it, and its verdict here was the difference.'
+    );
+  }
+  return (
+    `verifier: no Step. The Verifier's verdict did not reproduce — it passed the Run's final workspace in ` +
+    `${passed} of ${r} re-checks and failed it in ${r - passed} — but most re-checks confirm the failure: ` +
+    "a lenient Verifier can let wrong work through, and the failure may be the work's."
+  );
+}
+
 /** What the comparison is and is not, said after it; the lead says where it is read from. */
 export const DIVERGENCE_NOTE =
   'Read from the Tapes: the earliest Step at which the Run differs from every passing Run that reached it. A difference, not a demonstrated cause.';

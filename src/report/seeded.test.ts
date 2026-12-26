@@ -174,16 +174,23 @@ test('flaky-verifier-a: a Verifier that does not reproduce, shown beside each Ru
   assert.equal(text.includes('A Model verdict names what varies'), false, 'no Model verdict, so nothing to disclaim');
 
   // The Verifier was the difference: the failing Run's given verdict beside
-  // its re-checks, with their real outcomes.
+  // its re-checks, with their real outcomes. This Verifier fails good work, so
+  // most re-checks passed the workspace, and the Deciding step says so in
+  // those words (a Verifier whose re-checks mostly confirm the failure reads
+  // differently, with a warning about wrong work).
   const failing = runs.find((run) => run.outcome === 'fail');
   assert.ok(failing !== undefined);
-  assert.ok(
-    text.includes(
-      `Run ${failing.sampleId} — verifier: no Step. The workspace was not the difference; the Verifier was: its verdict did not reproduce.`,
-    ),
-  );
   const verifier = diagnosis.decidingSteps.find((entry) => entry.kind === 'verifier');
   assert.ok(verifier?.evidence.kind === 'verifier');
+  const passed = verifier.evidence.repeats.filter((one) => one === 'pass').length;
+  assert.ok(passed >= 3, `most re-checks passed the Run's workspace (${passed} of 5)`);
+  assert.ok(
+    text.includes(
+      `Run ${failing.sampleId} — verifier: no Step. The Verifier passed the Run's final workspace in ${passed} of 5 re-checks: ` +
+        'the workspace was acceptable to it, and its verdict here was the difference.',
+    ),
+  );
+  assert.equal(text.includes('a lenient Verifier'), false, 'nothing about a lenient Verifier: most re-checks accepted the workspace');
   assert.ok(
     sectionOf(html, 'deciding-steps').includes(
       `<th scope="row">Given at the end of the Run</th>\n      <td><span class="fail">fail</span></td>`,

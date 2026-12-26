@@ -100,7 +100,11 @@ const LIVE_PROBE_MS = 20;
 /** What one fixture Scripted replay took; it consults no Model, so it spent no request. */
 const REPLAY_MS = 30;
 
-/** Stage 1a's record over these Runs: every verdict reproduces, except the unstable ones' (2 of 5). */
+/**
+ * Stage 1a's record over these Runs: every verdict reproduces, except the unstable ones', where 3 of 5 re-checks
+ * contradict it. That is the direction of the seeded Flaky Verifier, which fails good work; a Verifier that
+ * passes bad work shows the mirror image (1 or 2 of 5) and carries its own caveat.
+ */
 function reverifyOf(runs: readonly DiagnosisRun[], unstable: readonly string[] = []): ReverifyEntry[] {
   return runs.map((one) => {
     const isUnstable = unstable.includes(one.sampleId);
@@ -108,7 +112,7 @@ function reverifyOf(runs: readonly DiagnosisRun[], unstable: readonly string[] =
       sampleId: one.sampleId,
       originalOutcome: one.outcome,
       repeats: Array.from({ length: REVERIFY_REPEATS }, (_, index) =>
-        isUnstable && (index === 1 || index === 3) ? other(one.outcome) : one.outcome,
+        isUnstable && (index === 0 || index === 2 || index === 4) ? other(one.outcome) : one.outcome,
       ),
       unstable: isUnstable,
       durationMs: RECHECK_MS,
@@ -252,7 +256,7 @@ test('the verdict table, row 1: a verifier-unstable failing Run is Environment (
   assert.deepEqual(
     result.attribution?.perRun[0]?.basis,
     [
-      'verifier verdict did not reproduce (2 of 5 repeats differed)',
+      'verifier verdict did not reproduce (3 of 5 repeats differed)',
       '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)',
     ],
   );
@@ -261,9 +265,39 @@ test('the verdict table, row 1: a verifier-unstable failing Run is Environment (
       sampleId: 's-f',
       kind: 'verifier',
       actions: [],
-      evidence: { kind: 'verifier', repeats: ['fail', 'pass', 'fail', 'pass', 'fail'] },
+      evidence: { kind: 'verifier', repeats: ['pass', 'fail', 'pass', 'fail', 'pass'] },
     },
   ]);
+});
+
+test('a Verifier that passed the failing Run’s workspace in a minority of re-checks still decides the Run, and the verdict says which way it is unstable', () => {
+  // The Verifier's draw is what made this Outcome vary, so the route holds. But
+  // most re-checks confirm the failure, and a lenient Verifier can let wrong
+  // work through (review, finding 2). The majority rule the review proposed was
+  // not adopted: a Verifier that fails good work and one that passes bad look
+  // alike in the re-checks alone, and which one it is turns on whether the work
+  // is right, which only the Verifier says. What was false is the sentence
+  // "the workspace was not the difference"; that is the report's to put right.
+  const runs = [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')];
+  const withRepeats = (repeats: readonly Outcome[]): ReverifyEntry[] =>
+    reverifyOf(runs).map((one) => (one.sampleId === 's-f' ? { ...one, repeats, unstable: true } : one));
+  const lenient = decideProcedure(inputOf({ runs, reverify: withRepeats(['fail', 'pass', 'fail', 'pass', 'fail']) }));
+  assert.equal(lenient.attribution?.value, 'environment-direct');
+  const caveat =
+    "the Verifier passed this Run's final workspace in 2 of 5 re-checks and failed it in 3: most re-checks confirm the failure, " +
+    "and a lenient Verifier can let wrong work through, so the work may be the Model's.";
+  assert.deepEqual(lenient.attribution?.perRun[0]?.caveats, [caveat]);
+  assert.deepEqual(lenient.decidingSteps.map((one) => one.kind), ['verifier']);
+  assert.deepEqual(lenient.caveats, [`Run s-f: ${caveat}`, AGENT_CAVEAT]);
+
+  // One passing re-check is unstable all the same, and the verdict is the Verifier route's.
+  const barely = decideProcedure(inputOf({ runs, reverify: withRepeats(['fail', 'fail', 'pass', 'fail', 'fail']) }));
+  assert.equal(barely.attribution?.value, 'environment-direct');
+  assert.match(barely.attribution?.perRun[0]?.caveats[0] ?? '', /in 1 of 5 re-checks and failed it in 4/);
+
+  // Most re-checks passing the workspace is the other direction: nothing of this kind is left open.
+  const strict = decideProcedure(inputOf({ runs, reverify: reverifyOf(runs, ['s-f']) }));
+  assert.deepEqual(strict.attribution?.perRun[0]?.caveats, []);
 });
 
 // ---- steering evidence ------------------------------------------------------
@@ -1009,14 +1043,14 @@ test('a Run that is both verifier-unstable and replay-passing reports both route
   assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-direct');
   assert.deepEqual(
     result.attribution?.perRun[0]?.basis,
-    ['verifier verdict did not reproduce (2 of 5 repeats differed)', '2 of 3 scripted replays passed'],
+    ['verifier verdict did not reproduce (3 of 5 repeats differed)', '2 of 3 scripted replays passed'],
   );
   // The Verifier route names no Step; the replay route found no Step whose
   // difference separates passing from failing (write_file answered alike everywhere).
   assert.deepEqual(
     result.decidingSteps.map((entry) => [entry.kind, entry.actions, entry.evidence]),
     [
-      ['verifier', [], { kind: 'verifier', repeats: ['fail', 'pass', 'fail', 'pass', 'fail'] }],
+      ['verifier', [], { kind: 'verifier', repeats: ['pass', 'fail', 'pass', 'fail', 'pass'] }],
       [
         'none',
         [],

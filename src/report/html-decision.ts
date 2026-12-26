@@ -23,6 +23,7 @@ import {
   named,
   stepsWithActions,
   trialsInWords,
+  verifierStepSaid,
 } from './wording.ts';
 
 /**
@@ -161,7 +162,7 @@ function articleBody(entry: DiagnosisDecidingStep, runs: readonly DiagnosisRun[]
     case 'verifier': {
       const run = runs.find((one) => one.sampleId === entry.sampleId);
       return [
-        `<h3>${escapeText(`${runLabel(entry)}verifier: no Step. The workspace was not the difference; the Verifier was: its verdict did not reproduce.`)}</h3>`,
+        `<h3>${escapeText(`${runLabel(entry)}${verifierStepSaid(evidence.repeats)}`)}</h3>`,
         '<p>The verdict the Run was given, and what each re-check from a fresh restore said:</p>',
         '<table class="rechecks">',
         '  <tr>',

@@ -129,6 +129,29 @@ function unrecheckedCaveats(reverify: ReverifyEntry | null): string[] {
   return reverify !== null && reverify.repeats.length === 0 ? [UNRECHECKED_CAVEAT] : [];
 }
 
+/**
+ * The caveat beside a Verifier route whose re-checks mostly confirm the Run's
+ * failure (contracts section 18, amended 2026-12-26). The Verifier passed the
+ * Run's final workspace in some re-checks, so its verdict there is unstable
+ * and the route holds: the Verifier's draw is what made this Outcome vary.
+ * It failed the workspace in most, though, and a lenient Verifier can let
+ * wrong work through, so the route cannot say the work was right. The two
+ * readings — a Verifier that fails good work and one that passes bad — look
+ * alike in the re-checks alone; which one it is turns on whether the work is
+ * right, and only the Verifier says that.
+ */
+function lenientCaveats(reverify: ReverifyEntry | null): string[] {
+  if (reverify === null || !reverify.unstable) return [];
+  const r = reverify.repeats.length;
+  const d = reverify.repeats.filter((outcome) => outcome !== reverify.originalOutcome).length;
+  // Most re-checks contradict the verdict: the Verifier usually accepts this workspace.
+  if (r === 0 || 2 * d > r) return [];
+  return [
+    `the Verifier passed this Run's final workspace in ${d} of ${r} re-checks and failed it in ${r - d}: ` +
+      "most re-checks confirm the failure, and a lenient Verifier can let wrong work through, so the work may be the Model's.",
+  ];
+}
+
 /** A failing Run with everything the procedure decided about it. */
 interface RunDecision {
   readonly run: DiagnosisRun;
@@ -406,9 +429,10 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-direct',
       basis,
-      // Both routes are measured; what stays open is only the route that was
-      // not: a Verifier that could not be re-checked on this workspace.
-      caveats: unrecheckedCaveats(reverify ?? null),
+      // Both routes are measured. What stays open is said: a Verifier that
+      // could not be re-checked, and one whose re-checks mostly confirm the
+      // failure though some passed the workspace.
+      caveats: [...unrecheckedCaveats(reverify ?? null), ...lenientCaveats(reverify ?? null)],
       carries: null,
       divergence: null,
       // A Run reached by both routes reports both (spec section J: one row per route).

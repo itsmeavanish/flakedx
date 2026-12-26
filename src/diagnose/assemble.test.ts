@@ -286,9 +286,14 @@ test('stage 1a ran: the finding is recorded, and an unstable failing Run is Envi
     [{ sampleId: 's-b', kind: 'verifier', actions: [], evidence: { kind: 'verifier', repeats: ['pass', 'fail', 'fail', 'fail', 'fail'] } }],
   );
   // The finding lives in the `reverify` field for the report to render, not
-  // duplicated as a caveat; what is a caveat is the stage that did not run.
+  // duplicated as a caveat; what is a caveat is the stage that did not run —
+  // and, since 2026-12-26, the direction of the instability: this fixture's
+  // Verifier passed the failing Run's workspace in one re-check of five, so
+  // most confirm the failure.
   assert.deepEqual(diagnosis.caveats, [
     'Stages 1b (Scripted replay) and 2 (Probe) did not run: this Diagnosis was not asked to run them.',
+    "Run s-b: the Verifier passed this Run's final workspace in 1 of 5 re-checks and failed it in 4: most re-checks confirm the failure, " +
+      "and a lenient Verifier can let wrong work through, so the work may be the Model's.",
     AGENT_CAVEAT,
   ]);
   assert.equal(diagnosis.caveats.some((caveat) => caveat.includes('Verifier is flaky')), false);

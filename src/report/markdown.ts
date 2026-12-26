@@ -30,6 +30,7 @@ import {
   stageAtLeast,
   stepsWithActions,
   trialsInWords,
+  verifierStepSaid,
 } from './wording.ts';
 
 /**
@@ -331,8 +332,7 @@ function decidingStepLines(entry: DiagnosisDecidingStep): string[] {
   switch (evidence.kind) {
     case 'verifier':
       return [
-        `- Run ${entry.sampleId} — verifier: no Step. The workspace was not the difference; the Verifier was: ` +
-          `its verdict did not reproduce (${evidence.repeats.join(', ')}).`,
+        `- Run ${entry.sampleId} — ${verifierStepSaid(evidence.repeats)} Re-checks, in order: ${evidence.repeats.join(', ') || 'none'}.`,
       ];
     case 'none':
       // A replay passed but no Step separates (the replay route of Environment
