@@ -918,3 +918,55 @@ The offline benchmark was re-run at N = 20 per Task on the fixed code. The
 first attempt I stopped myself, thirteen replicates in, having misread which
 commit the branch sat on; the numbers in `docs/honest-numbers.md` are from one
 clean run after it.
+
+## 2026-12-26 — ticket 16: the live pass on two Tasks, under the Agent the repository ships
+
+Both live Tasks were recorded at k = 8 and every stage with `flakedx bench
+live`, from one command, in eight minutes.
+
+| | `control-live-a` | `flaky-verifier-a` |
+| --- | --- | --- |
+| Runs | 2 of 8 passed | 5 of 8 passed |
+| Verifier verdicts that did not reproduce | 0 of 8 | 7 of 8 |
+| Failing Runs whose Actions passed when re-issued | 0 of 6 | 3 of 3 |
+| Attribution | Model, 6 of 6 failing Runs | Environment (direct), 3 of 3 |
+| Expected | Model | Environment (direct) |
+| Cost | 38 requests, 19,330 tokens, 231.5 s | 16 requests, 4,472 tokens, 204.1 s |
+
+**The control is the first live Model verdict, and the first live Task at
+more than one Step.** Seven of its eight Runs computed the right total; six
+of them replied with it instead of writing the file. The Verifier was stable
+on all eight final workspaces, the six failing Runs' Actions failed on their
+own in 72 replays, and nothing opaque was asked. Each verdict names where its
+Run first differs: Step 4, a reply with no tool call, where both passing Runs
+called `write_file`.
+
+**The tuning measurement was the lucky draw.** Setting 2 had passed 4 of 5
+the same afternoon. It passed 2 of 8 when it counted. Both are in the honest
+numbers. And the Task's own wording invites the slip: "Then reply with a
+short summary and no tool calls." The failing Runs do only that. A control
+whose failure were not invited by its instruction would be a stronger one.
+Setting 3, with a second required file, did not change the slip, only made
+it likelier: 1 of 6 passed, and every failing Run replied without writing.
+
+**The network failed in the middle, and then so did the benchmark.** After
+seven control Runs the provider could not be reached, in a minute when the
+same machine could not reach GitHub either. The Diagnosis stopped with a
+transport failure. The benchmark never runs a failed replicate again, by
+design, so I resumed it by hand; it collected the eighth Run in 36 seconds.
+Then the same `bench live` command said "1 of 1 replicate(s) complete;
+Attribution correct 1 of 1 scored", and left its result file saying "0
+scored, 1 not scored" with the transport failure still named. The benchmark
+had re-scored the replicate finished by hand for its closing line, and wrote
+the file only after running one. `bench report` reads the file, so the table
+disagreed with the run that wrote it. It is fixed, with a test built on a
+Policy Model that fails once and recovers, and the result file committed is
+the one the fixed benchmark wrote. No number in either Diagnosis changed.
+
+The day's ledger closed at 97 of 100. Fifty-four requests are on the two
+Diagnoses. Fourteen more were charged and are on none: the ledger counts
+every wire attempt, and an attempt the provider declines to serve leaves no
+Tape.
+
+The evidence is under `docs/evidence/live-2026-12-26/`: 605 files, scanned,
+0 findings.
