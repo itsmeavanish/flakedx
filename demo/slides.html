@@ -176,16 +176,16 @@ build failed: the report compiler timed out reading the template index</pre></di
 
 <section class="slide" id="s8">
   <div class="kicker">Beat 5 · on a real Model</div>
-  <h2><span class="verdict env">Environment (direct)</span>the one live Diagnosis.</h2>
-  <p><code>flaky-verifier-a</code>, k = 8 · Groq <code>openai/gpt-oss-20b</code>, free tier · Agent profile a1</p>
+  <h2><span class="verdict model">Model</span>on the control, <span class="verdict env">Environment (direct)</span>on the flaky Verifier.</h2>
+  <p>Two Tasks, k = 8 each · Groq <code>openai/gpt-oss-20b</code>, free tier · Agent profile a2 · 26 December 2026</p>
   <div class="nums">
-    <div class="num"><b>5 / 3</b><span>Runs passed / failed</span></div>
-    <div class="num"><b>6 of 8</b><span>Verifier verdicts that did not reproduce: 3 failing, 3 passing Runs</span></div>
-    <div class="num"><b>3 of 3</b><span>failing Runs whose Actions passed when re-issued</span></div>
-    <div class="num"><b>16</b><span>requests, of about 100 a day. 4,501 tokens, 91 s</span></div>
+    <div class="num"><b>2 / 6</b><span>control: Runs passed / failed. Seven computed the right total; six replied with it instead of writing the file</span></div>
+    <div class="num"><b>6 of 6</b><span>control: failing Runs judged Model. The Verifier was stable on all eight, and 0 of 72 replays passed</span></div>
+    <div class="num"><b>5 / 3</b><span>flaky Verifier: Runs passed / failed. Its verdict did not reproduce on 7 of 8 Runs</span></div>
+    <div class="num"><b>54</b><span>requests for both, of about 100 a day. 23,802 tokens, 436 s</span></div>
   </div>
-  <p>As expected. Re-checking only the failing Runs would have reported a smaller problem than exists.</p>
-  <div class="note"><p><b>What it does not show.</b> Accuracy: one Task, one Diagnosis. Anything about a hard task: this one is a one-step file write. <b>Not yet measured:</b> the control's Diagnosis at k = 8 under profile a2.</p></div>
+  <p>Both as expected. The control is the first live Model verdict, and the first live Task at more than one Step.</p>
+  <div class="note"><p><b>What it does not show.</b> Accuracy: one Diagnosis of each Task. The control's tuning measurement, 4 of 5 passed, was a lucky draw: it passed 2 of 8 when it counted. And its instruction invites the slip it diagnoses.</p></div>
   <a class="nav prev" href="#7">‹</a><a class="nav next" href="#9">›</a>
 </section>
 
@@ -215,7 +215,7 @@ build failed: the report compiler timed out reading the template index</pre></di
     <div class="box">
       <div class="label">Committed · N = 20 per Task, 80 Diagnoses</div>
       <p style="margin-top:8px"><b>76 of 80</b> correct (95.00%; 95% Wilson 87.84% to 98.04%).</p>
-      <p class="small">Deciding step: 39 of 39 agree where both sides name one.</p>
+      <p class="small">Deciding step: 38 of 38 agree where both sides name one. Three such runs are committed: 208 of 220.</p>
     </div>
   </div>
   <ul style="margin-top:18px">
@@ -230,13 +230,15 @@ build failed: the report compiler timed out reading the template index</pre></di
   <div class="kicker">Limits</div>
   <h2>What a Diagnosis does not say.</h2>
   <ul>
-    <li>Results describe FlakeDx's reference Agent, not any other agent. The committed live Diagnosis is under profile a1, which has a known defect.</li>
+    <li>Results describe FlakeDx's reference Agent, not any other agent. The first live Diagnosis is under profile a1, which has a known defect; the other two are under a2.</li>
     <li>"Model" includes anything behind the model API, the provider's decoding included.</li>
     <li>Twelve failed replays bound the replay pass rate at about 22%, not at zero. Every Model verdict prints its Detection limit.</li>
     <li>Timing is untested until Paced replay exists. State outside the sandbox and the time of day are never tested.</li>
     <li>A steered Step is observed on the Tape, not tested.</li>
     <li>Tasks have at most five Steps and one opaque tool. One provider, one Model.</li>
-    <li>Offline, 8 of 140 replicates passed all ten Runs where about 4 were expected. No dependence was found and none is ruled out.</li>
+    <li>The live control passed 2 of 8: thin for a Model verdict at k = 8, and its instruction invites the slip it diagnoses.</li>
+    <li>Offline, 12 of 220 replicates passed all ten Runs where about 6 were expected. No dependence was found and none is ruled out.</li>
+    <li>Three findings of an independent review are open: a bound rounded to the nearest can sit 0.00005 below itself; a failing replay that fails differently defeats a separating set; a replay-route Deciding step names every Action of its Step.</li>
   </ul>
   <a class="nav prev" href="#10">‹</a><a class="nav next" href="#12">›</a>
 </section>
@@ -245,11 +247,11 @@ build failed: the report compiler timed out reading the template index</pre></di
   <div class="kicker">Not yet measured</div>
   <h2>What is not yet measured.</h2>
   <ul>
-    <li>The live control's Diagnosis at k = 8 under profile a2.</li>
-    <li>The live Diagnosis of <code>flaky-verifier-a</code> under a2: the committed one is a1.</li>
+    <li>A live control whose failure its own instruction does not invite.</li>
     <li>The offline benchmark at N = 100 per Task, which can settle the all-pass excess.</li>
     <li>Paced replay, the Frozen world and Transplants: the experiments that would test timing, steering and a Model verdict's Deciding step.</li>
     <li>Two of the plan's six Seeded classes: Model plus bystander, and Systematic defect.</li>
+    <li>Live, the Intermittent Tool and Volatile steering Tasks (ticket 23).</li>
   </ul>
   <p class="small">True on 26 December 2026. Change this slide when one of them is recorded.</p>
   <a class="nav prev" href="#11">‹</a><a class="nav next" href="#13">›</a>

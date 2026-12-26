@@ -4,9 +4,16 @@
 file says what to do and what to say while it runs, beat by beat. The slides
 are `slides.html`; each slide names its beat.
 
+```
+bash demo/demo.sh            run it all, and print the timing
+bash demo/demo.sh --quick    the same without the benchmark it would run itself
+bash demo/demo.sh --open     run it all, and open each HTML report in the browser
+```
+
 Run it once before the day. The draw is fresh each time, so the numbers on the
 terminal will differ from the ones quoted here; the shape of the output will
-not.
+not. `--quick` is for a slow machine: it skips only the benchmark at one
+replicate per Task. Every Diagnosis still runs.
 
 ## To have ready
 
@@ -18,10 +25,10 @@ not.
 
 ## How long it takes
 
-Timed twice on 2026-12-26, on a Windows 11 machine with Node 25.2.1 and other
-work running beside it, each time in one run from start to finish: **182 s**
-(3 minutes 2 seconds) and then **130 s** (2 minutes 10 seconds). The table is
-the longer of the two, the worst case seen.
+Timed five times on 2026-12-26, on a Windows 11 machine with Node 25.2.1 and
+other work running beside it, each time in one run from start to finish. In
+full: **182 s** (3 minutes 2 seconds), **130 s**, **143 s** and **128 s**. With
+`--quick`: **82 s**. The table is the longest full run, the worst case seen.
 
 | Beat | What runs | Seconds |
 | --- | --- | --- |
@@ -34,9 +41,10 @@ the longer of the two, the worst case seen.
 | 6 | The benchmark at one replicate per Task, then the committed table | 80 |
 
 The two beats with a Probe (beats 4 and 6) take most of the time, and they are
-the ones that move with the machine: in the shorter run the same two beats took
-16 s and 89 s, and beat 4 took 16 s in each of the day's other two runs. The
-budget is five minutes; the longest run seen is three.
+the ones that move with the machine and with how many Runs fail: across the
+four full runs beat 2 took 15 to 63 s and beat 6 took 50 to 88 s. The budget
+is five minutes; the longest run seen is three. If the machine is slow, use
+`--quick`, which leaves the three Diagnoses and took 82 s.
 
 ## If the network fails
 
@@ -156,18 +164,25 @@ from the Cassette, does not exist in this version.
 
 ### Beat 5. On a real Model
 
-Slide 8. The script prints one line from the live Diagnosis that is committed.
+Slide 8. The script prints one line from each of the two live Diagnoses that
+are committed.
 
-Say: this one was real. `openai/gpt-oss-20b` on Groq's free tier did the Task
-eight times, and every experiment after that cost nothing. Five of eight Runs
-passed. The Verifier's verdict did not reproduce on six of the eight Runs,
-three of them passing Runs, so re-checking only the failures would have
-reported a smaller problem than exists. Environment (direct), as expected, for
-16 requests of a day's allowance of about 100.
+Say: these were real. `openai/gpt-oss-20b` on Groq's free tier did each Task
+eight times, and every experiment after that cost nothing. The control is
+the one with a Model in it. Two of eight Runs passed. Seven worked out the
+right total; six of those replied with it instead of writing the file. The
+Verifier was stable on all eight, and the failing Runs' Actions failed on
+their own in 72 replays, so nothing in the Environment was shown to differ.
+Model, as expected, and each verdict names Step 4, a reply with no tool call.
+The other is the flaky Verifier: five of eight passed, its verdict did not
+reproduce on seven of the eight, and Environment (direct), as expected.
+Fifty-four requests for the two, of a day's allowance of about 100.
 
-Then the two things it does not show. It is one Diagnosis of one Task, so it
-is not an accuracy. And the Task is a one-step file write, so the Model was
-not challenged; that is what the control is for.
+Then what the control does not show. It is one Diagnosis, so it is not an
+accuracy. Its tuning measurement, four of five passed, was a lucky draw: two
+of eight when it counted. And the Task's own instruction ends "Then reply
+with a short summary and no tool calls", which invites the slip. The verdict
+is right; the control is thinner than it was meant to be.
 
 ### Slide 9. The flake was ours
 
@@ -182,8 +197,9 @@ request, sent over and over, two shapes of the history:
 | as profile a1 sent it, `reasoning` included | 5 of 9 |
 | without `reasoning` | 0 of 9 |
 
-Profile a2 never resends the field. The Diagnosis in beat 5 was recorded under
-a1 and stays in the repository labelled a1.
+Profile a2 never resends the field. The first live Diagnosis was recorded under
+a1 and stays in the repository labelled a1; the two in beat 5 were recorded
+under a2.
 
 The point for an examiner: the reference Agent is part of the apparatus. A
 Diagnosis describes one Agent profile, and only that one.
@@ -196,14 +212,25 @@ Say: a demo proves that it runs, not that it is right. To ask whether it is
 right, each Task is Diagnosed many times on fresh draws and scored against the
 answer it was built to have.
 
-The script first does that at one replicate per Task. Read the table: four of
-four, with the interval 51.01% to 100%. Say: that is what one replicate can
-say. Almost nothing.
+The script first does that at one replicate per Task. (With `--quick` it does
+not, and only the committed table is printed.) Read what the table says,
+which is one of two things:
 
-Then it prints the committed run at twenty replicates per Task: Attribution
+- Most draws score **4 of 4**, with the interval 51.01% to 100%. Say: that is
+  what one replicate can say. Almost nothing.
+- Sometimes one of the four Tasks draws ten passes and reads `not-flaky`. The
+  table then says **3 of 4**, and names the Task under "Off the diagonal". It
+  happened in one of the four full runs recorded above. By design it happens
+  in about one run in nine; at the all-pass rate the committed runs saw, in
+  about one in five. Say the same thing, and point at the line: one replicate,
+  and the procedure's own honesty, moved the score by a quarter.
+
+Then it prints the committed run at twenty replicates per Task, the one made
+on 26 December after an independent review of the procedure: Attribution
 correct in 76 of 80 (95.00%; 95% Wilson 87.84% to 98.04%). All four misses are
 the same reading: ten Runs, ten passes, `not-flaky`. No replicate was given the
-wrong cause.
+wrong cause. Two earlier runs are committed beside it; across the three, 220
+Diagnoses, and still none.
 
 Then the label, which the table prints itself: this is a simulation against
 each Task's Policy Model, which the project's author wrote. It is a regression
@@ -223,11 +250,14 @@ honest numbers, the devlog.
 
 - **The script stops before "Done".** Each Diagnosis's last lines are on the
   terminal; exit code 2 is an apparatus or configuration failure and the
-  devlog wants the message verbatim. Show the committed live Diagnosis instead:
-  `docs/evidence/live-2026-12-25-flaky-verifier-a/report.md`. The slides carry
-  every number.
+  devlog wants the message verbatim. Show the committed live Diagnoses instead:
+  `docs/evidence/live-2026-12-26/control-live-a/d-b8ca2d0eeb9a/report.md` and
+  `docs/evidence/live-2026-12-26/flaky-verifier-a/d-28be026ce7e5/report.md`.
+  The slides carry every number.
 - **A Diagnosis comes out `not-flaky` twice.** For a Task that fails three in
   ten, two all-pass draws in a row happen about once in 1,250 Diagnoses. Say
   so, and move on: the script continues with the next Task.
+- **The one-replicate table says 3 of 4.** One Task drew ten passes. See beat
+  6 above: it is the honest result for that draw, not a fault.
 - **The terminal is too small.** Open `runs/demo/<timestamp>/<label>-1/d-…/report.html`
   in a browser, or print the `report.md` beside it.

@@ -4,6 +4,10 @@
 #
 #   bash demo/demo.sh            run it all, and print the timing
 #   bash demo/demo.sh --open     the same, and open each HTML report in the browser
+#   bash demo/demo.sh --quick    the same, without the benchmark it would run itself
+#
+# --quick is for a slow machine. It skips only the benchmark at one replicate
+# per Task and prints the committed table instead; every Diagnosis still runs.
 #
 # What to say while it runs is in demo/README.md, beat by beat, beside the
 # slides (demo/slides.html).
@@ -31,7 +35,13 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 
 OPEN=0
-if [ "${1:-}" = "--open" ]; then OPEN=1; fi
+QUICK=0
+for arg in "$@"; do
+  case "$arg" in
+    --open) OPEN=1 ;;
+    --quick) QUICK=1 ;;
+  esac
+done
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
 OUT="runs/demo/$STAMP"
@@ -77,18 +87,18 @@ first_run() { awk "$FIRST_RUN" "$@"; }
 # Runs one Diagnosis until it is flaky, at most twice. Leaves its directory in DIR.
 #   diagnose <task-dir> <label>
 diagnose() {
-  local task="$1" label="$2" log code attempt
-  for attempt in 1 2; do
-    log="$OUT/$label-$attempt.log"
-    printf '$ node bin/flakedx.ts diagnose %s --out %s\n' "$task" "$OUT/$label-$attempt"
-    node bin/flakedx.ts diagnose "$task" --out "$OUT/$label-$attempt" > "$log" 2>&1
+  local task="$1" label="$2" log code draw
+  for draw in 1 2; do
+    log="$OUT/$label-$draw.log"
+    printf '$ node bin/flakedx.ts diagnose %s --out %s\n' "$task" "$OUT/$label-$draw"
+    node bin/flakedx.ts diagnose "$task" --out "$OUT/$label-$draw" > "$log" 2>&1
     code=$?
     cat "$log"
     if [ "$code" -ne 0 ]; then
       printf 'The Diagnosis stopped with exit code %s. What it said is above.\n' "$code"
       return "$code"
     fi
-    DIR="$(ls -d "$OUT/$label-$attempt"/d-* 2>/dev/null | head -n 1)"
+    DIR="$(ls -d "$OUT/$label-$draw"/d-* 2>/dev/null | head -n 1)"
     if grep -q '^attribution: not-flaky' "$log"; then
       printf 'Every Run passed, so the Diagnosis says not-flaky. The draw is fresh each time: drawing again.\n'
       continue
@@ -135,24 +145,28 @@ if [ -n "$DIR" ]; then
 fi
 mark
 
-say "5. On a real Model: the live evidence that is committed"
-sed -n '3p' docs/evidence/live-2026-12-25-flaky-verifier-a/report.md
+say "5. On a real Model: the live evidence that is committed, under the Agent the repository ships"
+sed -n '3p' docs/evidence/live-2026-12-26/control-live-a/d-b8ca2d0eeb9a/report.md
+sed -n '3p' docs/evidence/live-2026-12-26/flaky-verifier-a/d-28be026ce7e5/report.md
 grep -E '^arm [ab]:' docs/evidence/turn2-rejection-2026-12-25.txt
-printf 'Recorded under Agent profile a1, on Groq openai/gpt-oss-20b, free tier. The control at k = 8 is not yet recorded.\n'
+printf 'Both recorded under Agent profile a2, on Groq openai/gpt-oss-20b, free tier, on 2026-12-26: 54 requests on the two Diagnoses.\n'
 mark
 
 say "6. Measure the procedure: one replicate per Task, then the committed run at twenty"
-run node bin/flakedx.ts bench offline --replicates 1 --out "$OUT/bench" > "$OUT/bench.log" 2>&1
-grep -E 'seeded Task|replicate\(s\) complete' "$OUT/bench.log" | sed 's/; result .*//'
-printf '$ node bin/flakedx.ts bench report %s/bench/*/result.json\n' "$OUT"
-node bin/flakedx.ts bench report "$OUT"/bench/*/result.json | sed -n '/^Confusion matrix/,/^Deciding step, scored/p' | sed '$d'
-printf "Simulation against each Task's Policy Model, which the project author wrote. Not an accuracy on real Models.\n"
-mark
+if [ "$QUICK" -eq 1 ]; then
+  printf 'Skipped (--quick): the benchmark at one replicate per Task. The committed table follows.\n'
+else
+  run node bin/flakedx.ts bench offline --replicates 1 --out "$OUT/bench" > "$OUT/bench.log" 2>&1
+  grep -E 'seeded Task|replicate\(s\) complete' "$OUT/bench.log" | sed 's/; result .*//'
+  printf '$ node bin/flakedx.ts bench report %s/bench/*/result.json\n' "$OUT"
+  node bin/flakedx.ts bench report "$OUT"/bench/*/result.json | sed -n '/^Confusion matrix/,/^Deciding step, scored/p' | sed '$d'
+  printf "Simulation against each Task's Policy Model, which the project author wrote. Not an accuracy on real Models.\n"
+  mark
+fi
 
 printf 'The same table from the run that is committed, at N = 20 per Task:\n'
-printf '$ node bin/flakedx.ts bench report docs/evidence/offline-2026-12-25-n20-4-tasks/*/result.json\n'
-run node bin/flakedx.ts bench report docs/evidence/offline-2026-12-25-n20-4-tasks/*/result.json > "$OUT/n20.txt"
-sed -n '/^Confusion matrix/,/^Deciding step, scored/p' | sed '$d' "$OUT/n20.txt"
+run node bin/flakedx.ts bench report docs/evidence/offline-2026-12-26-n20-4-tasks/*/result.json > "$OUT/n20.txt"
+sed -n '/^Confusion matrix/,/^Deciding step, scored/p' "$OUT/n20.txt" | sed '$d'
 grep -E '^  Both sides name a Deciding step' "$OUT/n20.txt"
 printf 'The same label: simulation against Policy Models, not an accuracy on real Models.\n'
 mark
