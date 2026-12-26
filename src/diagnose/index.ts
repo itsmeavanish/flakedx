@@ -12,7 +12,7 @@ import {
   type JsonValue,
   type Services,
 } from '../core/index.ts';
-import { AGENT_PROFILE, runSample, type SampleResult } from '../agent/index.ts';
+import { AGENT_PROFILE, AGENT_PROFILE_VERSION, runSample, type SampleResult } from '../agent/index.ts';
 import {
   classifyKey,
   collectProbeKeys,
@@ -49,6 +49,8 @@ import {
   buildStateFile,
   deriveState,
   finishedCost,
+  finishedOutcome,
+  otherAgentProfiles,
   samplesDir,
   stageAtLeast,
   type DerivedState,
@@ -126,6 +128,15 @@ interface RequestRecord {
   taskHash: string;
   flakedxVersion: string;
   config: DiagnoseConfig;
+}
+
+/** Who recorded the Samples a resume refuses, each other profile once; a Tape that records none is said so. */
+function recordedBy(profiles: readonly (string | null)[]): string {
+  return profiles
+    .map((profile) =>
+      profile === null ? 'an Agent whose profile its Tape does not record' : `FlakeDx's reference Agent at profile ${profile}`,
+    )
+    .join(' and ');
 }
 
 /** Runs one Diagnosis of one Task, start or resume to its end. */
@@ -212,6 +223,17 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       throw new ConfigurationError(
         `this Diagnosis was recorded by FlakeDx ${record.flakedxVersion} and cannot be ` +
           `resumed by ${FLAKEDX_VERSION}`,
+      );
+    }
+    // One Diagnosis is the Runs of one Agent (contracts section 17): every Tape
+    // says which profile produced it, and Runs of two Agents cannot share a
+    // pass rate, a set of verdicts, or the caveat that names one Agent.
+    const foreign = state.samples.filter((sample) => sample.agentProfileVersion !== AGENT_PROFILE_VERSION);
+    if (foreign.length > 0) {
+      throw new ConfigurationError(
+        `${foreign.length} of this Diagnosis's ${state.samples.length} Samples ${foreign.length === 1 ? 'was' : 'were'} recorded by ` +
+          `${recordedBy(otherAgentProfiles(state, AGENT_PROFILE_VERSION))}, not by the reference Agent at profile ` +
+          `${AGENT_PROFILE_VERSION} that is running now; a Diagnosis is of one Agent, so start a new Diagnosis instead`,
       );
     }
     // The recorded ask is the ask; only the budget cap may be moved, because
@@ -373,9 +395,14 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
         }
         reverify = result.entries;
         stage1aStatus = 'done';
+        // A stage that re-checked nothing has made no finding: the line says so, not "stable" (review, finding 4).
+        const notRechecked = result.entries.filter((entry) => entry.repeats.length === 0).length;
         progress(
-          `stage 1a: the Verifier is ${result.flakyVerifier ? 'flaky' : 'stable'}; ` +
-            `${result.unstableRuns.length} of ${valid.length} Runs unstable`,
+          notRechecked === result.entries.length
+            ? 'stage 1a: no Run could be re-checked, so the Verifier is neither shown stable nor shown flaky'
+            : `stage 1a: the Verifier is ${result.flakyVerifier ? 'flaky' : 'stable'}; ` +
+                `${result.unstableRuns.length} of ${valid.length} Runs unstable` +
+                (notRechecked > 0 ? `; ${notRechecked} of ${valid.length} Runs could not be re-checked` : ''),
         );
       } catch (error) {
         // An abort inside Stage 1a still leaves an honest, incomplete record
@@ -647,12 +674,13 @@ async function readRunSummaries(
 }
 
 /**
- * Stage 1b's finding as the procedure reads it: the record, with every
- * replay's answers read back from its Tape under
- * `experiments/replays/<parent>/<n>/`, and what each Tape says the replay
- * spent, for the cost. A replay's Tape that does not verify cannot be
- * compared with its Run, so it is an apparatus failure, like a Run's; so is
- * one with no finish event, whose time no record holds.
+ * Stage 1b's finding as the procedure reads it: the record, with everything
+ * about each replay read back from its Tape under
+ * `experiments/replays/<parent>/<n>/` — its outcome, its answers, and what it
+ * spent, for the cost. A replay's Tape that does not verify cannot be compared
+ * with its Run, so it is an apparatus failure, like a Run's; so is one with no
+ * finish event, whose time no record holds. (On a resume these make the stage
+ * run again instead; this is reached only with Tapes just written.)
  */
 async function readReplayFindings(
   services: Services,
@@ -663,24 +691,22 @@ async function readReplayFindings(
   for (const entry of entries) {
     const samples = [];
     for (const [index, sample] of entry.samples.entries()) {
-      const read = await readTape(
-        path.join(diagnosisDir, 'experiments', 'replays', entry.parentSampleId, String(index + 1)),
-        services,
-      );
+      const read = await readTape(replaySampleDir(diagnosisDir, entry, index), services);
       if (!read.ok) {
         throw new ApparatusError(
           `the Tape of replay ${sample.sampleId} of Run ${entry.parentSampleId} does not verify; its answers cannot be compared`,
         );
       }
       const cost = finishedCost(read);
-      if (cost === null) {
+      const outcome = finishedOutcome(read);
+      if (cost === null || outcome === null) {
         throw new ApparatusError(
           `the Tape of replay ${sample.sampleId} of Run ${entry.parentSampleId} has no finish event; what it spent cannot be read`,
         );
       }
       samples.push({
         sampleId: sample.sampleId,
-        outcome: sample.outcome,
+        outcome,
         answers: (await answeredActions(read)).map((one) => one.answer),
         cost,
       });
@@ -763,9 +789,11 @@ function replaysRecordFile(diagnosisDir: string): string {
 
 /**
  * Runs Stage 1b, or reuses the record a previous process already wrote for
- * exactly these failing Runs and this replay count: like Stage 1a, the record
- * is the result, trusted once its shape checks out, and anything else makes
- * the stage simply run again — it costs no requests.
+ * exactly these failing Runs and this replay count. Like Stage 1a, the record
+ * is the result once its shape checks out; and, as for no other experiment's
+ * record, only while every replay's Tape agrees with it (contracts section
+ * 17, amended 2026-12-26). Anything else makes the stage simply run again —
+ * it costs no requests.
  */
 async function runStage1b(
   services: Services,
@@ -788,8 +816,11 @@ async function runStage1b(
         entry.anyPass === entry.samples.some((sample) => sample.outcome === 'pass'),
     )
   ) {
-    progress('stage 1b: the experiment record on disk already covers these Runs; it is reused');
-    return { entries: existing };
+    if (await replaysAgreeWithTapes(services, diagnosisDir, existing)) {
+      progress('stage 1b: the experiment record on disk already covers these Runs; it is reused');
+      return { entries: existing };
+    }
+    progress('stage 1b: the experiment record on disk disagrees with a replay Tape; the stage runs again');
   }
   // The stage owns its directory wholesale: a crash inside it leaves replay
   // Tapes beside no record, and those Tapes cannot be rewritten (a Sample
@@ -808,6 +839,31 @@ async function runStage1b(
   });
   await writeJsonAtomic(services, replaysRecordFile(diagnosisDir), replaysRecordJson(result.entries));
   return result;
+}
+
+/**
+ * Whether every replay's Tape says what the record says it came to: the
+ * outcome of its `sample_finished`, read as its answers are. A Tape that
+ * cannot be read, does not verify, or has no finish says nothing the record
+ * can lean on, so there too the record is not trusted.
+ */
+async function replaysAgreeWithTapes(
+  services: Services,
+  diagnosisDir: string,
+  entries: readonly ReplayEntry[],
+): Promise<boolean> {
+  for (const entry of entries) {
+    for (const [index, sample] of entry.samples.entries()) {
+      const read = await readTape(replaySampleDir(diagnosisDir, entry, index), services).catch(() => null);
+      if (read === null || !read.ok || finishedOutcome(read) !== sample.outcome) return false;
+    }
+  }
+  return true;
+}
+
+/** Where the record's `index`-th replay of a Run has its Tape, under `experiments/replays/<parent>/<n>/`. */
+function replaySampleDir(diagnosisDir: string, entry: ReplayEntry, index: number): string {
+  return path.join(diagnosisDir, 'experiments', 'replays', entry.parentSampleId, String(index + 1));
 }
 
 /** The record as `experiments/replays.json` holds it (contracts section 17). */
@@ -1215,7 +1271,7 @@ export type {
   ReplayFindingEntry,
   ReplayFindingSample,
 } from './procedure.ts';
-export { buildStateFile, deriveState, finishedCost, samplesDir, stageAtLeast, STAGES } from './state.ts';
+export { buildStateFile, deriveState, finishedCost, finishedOutcome, otherAgentProfiles, samplesDir, stageAtLeast, STAGES } from './state.ts';
 export type { DerivedState, SampleCost, SampleSummary, Stage, StageStatus } from './state.ts';
 export type {
   AnswerView,
@@ -1237,6 +1293,7 @@ export type {
   DiagnoseConfig,
   ModelTrials,
   NextActionView,
+  NoNextAction,
   ProbeByClass,
   RunVerdict,
   Stage0,

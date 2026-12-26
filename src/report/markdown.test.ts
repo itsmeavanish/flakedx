@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assembleDiagnosis } from '../diagnose/index.ts';
+import { AGENT_PROFILE_VERSION } from '../agent/index.ts';
 import type {
   DecidingStepEvidence,
   Diagnosis,
   DiagnosisAttribution,
   DiagnosisDecidingStep,
   DiagnosisRun,
+  NoNextAction,
   ReplayFindingEntry,
   Divergence,
   RunVerdict,
@@ -34,6 +36,7 @@ function summary(sampleId: string, outcome: 'pass' | 'fail' | null, voidReason: 
     tokens: 60,
     durationMs: 100,
     finishedAtMs: 0,
+    agentProfileVersion: AGENT_PROFILE_VERSION,
   };
 }
 
@@ -192,8 +195,39 @@ test("stage 1a ran and found a flaky Verifier: the report shows the stage, its r
     markdown,
     /Flaky: 1 of 3 Runs failed\. The Verifier is flaky: 2 of 3 verdicts did not reproduce\. Attribution: Environment \(direct\) — 1 of 1 failing Run\./,
   );
-  assert.match(markdown, /## Deciding steps\n\n- Run s-b — verifier: no Step\. The workspace was not the difference; the Verifier was: its verdict did not reproduce \(pass, fail, fail, fail, fail\)\./);
+  // The fixture's Verifier passed the workspace in one re-check of five: most confirm the failure, and the Step says so.
+  assert.match(
+    markdown,
+    /## Deciding steps\n\n- Run s-b — verifier: no Step\. The Verifier's verdict did not reproduce — it passed the Run's final workspace in 1 of 5 re-checks and failed it in 4 — but most re-checks confirm the failure: a lenient Verifier can let wrong work through, and the failure may be the work's\. Re-checks, in order: pass, fail, fail, fail, fail\./,
+  );
   assert.match(markdown, /The failing Runs agree: none has a Deciding step\./);
+});
+
+test('a Verifier route says which way the Verifier was unstable: most re-checks accepting the workspace, or most confirming the failure', () => {
+  // Until 2026-12-26 both read "The workspace was not the difference; the Verifier was", which only the first supports (review, finding 2).
+  const verdictOf = (sampleId: string): RunVerdict => ({
+    sampleId,
+    verdict: 'environment-direct',
+    basis: [],
+    detectionLimit: null,
+    trials: null,
+    caveats: [],
+  });
+  const over = (repeats: readonly ('pass' | 'fail')[]): string =>
+    diagnosisToMarkdown({
+      ...decided('environment-direct', [verdictOf('s-f1')], 2),
+      decidingSteps: [{ sampleId: 's-f1', kind: 'verifier', actions: [], evidence: { kind: 'verifier', repeats } }],
+    });
+  assert.match(
+    over(['pass', 'pass', 'pass', 'fail', 'fail']),
+    /- Run s-f1 — verifier: no Step\. The Verifier passed the Run's final workspace in 3 of 5 re-checks: the workspace was acceptable to it, and its verdict here was the difference\. Re-checks, in order: pass, pass, pass, fail, fail\./,
+  );
+  assert.match(
+    over(['pass', 'fail', 'fail', 'fail', 'fail']),
+    /- Run s-f1 — verifier: no Step\. The Verifier's verdict did not reproduce — it passed the Run's final workspace in 1 of 5 re-checks and failed it in 4 — but most re-checks confirm the failure: a lenient Verifier can let wrong work through, and the failure may be the work's\./,
+  );
+  // An even split, or one differing re-check alone, is never called "the workspace was acceptable".
+  assert.doesNotMatch(over(['pass', 'pass', 'fail', 'fail', 'fail']), /the workspace was acceptable to it/);
 });
 
 test("stage 1a ran and the Verifier is stable: the report says so and lists nothing", () => {
@@ -262,6 +296,32 @@ test('a Diagnosis that stopped inside stage 1b records no finding for it', () =>
   assert.doesNotMatch(markdown, /replay pass rate is at most/);
 });
 
+test('a Stage 1a that could not re-check every Run says how many it did, and never "stable" or "every Run" over the rest', () => {
+  // Until 2026-12-26 a stage that could restore no workspace printed the whole experiment over nothing:
+  // "every Run's verdict reproduced over five re-checks" (review, finding 4).
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'pass', null)];
+  const unchecked = (ids: readonly string[]) =>
+    reverifyOf(samples).map((one) => (ids.includes(one.sampleId) ? { ...one, repeats: [], unstable: false, durationMs: 0 } : one));
+  const none = diagnosisToMarkdown(diagnosisOf({ samples, maxStage: '1a', reverify: unchecked(['s-a', 's-b', 's-c']) }));
+  assert.match(
+    none,
+    /## Stage 1a — Verifier replay\n\nNo Run's final workspace could be restored from what the Verifier left behind, so the Verifier was re-checked on none\.\n\nThe Verifier is neither shown stable nor shown flaky: no re-check was made\.\n/,
+  );
+  assert.doesNotMatch(none, /stable:|every Run/, none);
+  const partly = diagnosisToMarkdown(diagnosisOf({ samples, maxStage: '1a', reverify: unchecked(['s-a']) }));
+  assert.match(
+    partly,
+    /## Stage 1a — Verifier replay\n\n2 of 3 Runs' final workspaces were restored and the Verifier ran five more times on each, from a fresh restore and a fresh seed; 1 was beyond restore, so not re-checked\.\n\nEvery re-checked verdict reproduced \(2 of 3 Runs\); the 1 not re-checked is shown neither way\.\n/,
+  );
+  assert.doesNotMatch(partly, /stable:|every Run/, partly);
+  // A stage that re-checked every Run says what it always said.
+  const all = diagnosisToMarkdown(diagnosisOf({ samples, maxStage: '1a', reverify: reverifyOf(samples) }));
+  assert.match(
+    all,
+    /## Stage 1a — Verifier replay\n\nEvery Run's final workspace was restored and the Verifier ran five more times, each from a fresh restore and a fresh seed\.\n\nThe Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore\.\n\nNo Run is verifier-unstable\.\n/,
+  );
+});
+
 test('an incomplete report says so and invents no rate', () => {
   const markdown = diagnosisToMarkdown(
     diagnosisOf({ samples: [summary('s-x', null, 'budget')], complete: false, reason: 'budget' }),
@@ -269,6 +329,24 @@ test('an incomplete report says so and invents no rate', () => {
   assert.match(markdown, /Incomplete: the request budget ran out/);
   assert.match(markdown, /No valid Run completed/);
   assert.doesNotMatch(markdown, /Wilson interval/);
+});
+
+test('why a Diagnosis is incomplete is said once, whoever words the reason', () => {
+  // The orchestrator's reason for a failure already says "stopped by"; a report
+  // that said it again read "stopped by stopped by a failure" (review, finding 16).
+  const stopped = diagnosisOf({
+    samples: [summary('s-a', 'fail', null)],
+    maxStage: '1b',
+    complete: false,
+    reason: 'stopped by a failure',
+    reverify: reverifyOf([summary('s-a', 'fail', null)]),
+  });
+  const markdown = diagnosisToMarkdown(stopped);
+  assert.match(markdown, /- Incomplete: stopped by a failure at stage 1b/);
+  assert.doesNotMatch(markdown, /stopped by stopped by/);
+  // A reason that is a bare word still gets the two words before it.
+  const bare = diagnosisToMarkdown(diagnosisOf({ samples: [summary('s-x', null, 'budget')], complete: false, reason: 'daily-limit' }));
+  assert.match(bare, /- Incomplete: stopped by daily-limit at stage 0/);
 });
 
 // ---- the Cost section --------------------------------------------------------
@@ -519,9 +597,9 @@ test('every verdict sits beside its basis; a Model verdict beside its Detection 
   // The limit's own line, with what it counts: 1 - q^(1/44), the contract's definition.
   assert.ok(
     markdown.includes(
-      `  - Detection limit over 44 trials (12 replays, 20 live probes, 12 recorded answers at the Request keys on this Run's path): ` +
-        `a misbehaviour rate of ${(1 - 0.5 ** (1 / 44)).toFixed(4)} would still be missed half the time, ` +
-        `${(1 - 0.05 ** (1 / 44)).toFixed(4)} in 19 of 20 diagnoses.\n` +
+      `  - Detection limit over 44 trials (12 replays, 20 live probes, 12 recorded answers at the Request keys on this Run's path that were not a replay's): ` +
+        `a misbehaviour rate of ${(1 - 0.5 ** (1 / 44)).toFixed(4)} would still be missed half the time; a rate of ` +
+        `${(1 - 0.05 ** (1 / 44)).toFixed(4)} would be missed about once in 20 diagnoses.\n` +
         '  - caveat: Step 1: volatile key build_report (call 1) is intermittent, but was not shown to steer: no Reaction split.\n',
     ),
   );
@@ -636,7 +714,7 @@ test('each failing Run’s Deciding steps are listed with their evidence, and th
   // The Verifier route, and the replay route that found no Step.
   assert.match(
     markdown,
-    /## Deciding steps\n\n- Run s-f1 — verifier: no Step\. The workspace was not the difference; the Verifier was: its verdict did not reproduce \(pass, fail, fail, fail, fail\)\.\n- Run s-f1 — replay: no Step\. 2 of 3 replays passed, but no Step of the Run differs in every passing replay\.\n/,
+    /## Deciding steps\n\n- Run s-f1 — verifier: no Step\. The Verifier's verdict did not reproduce — it passed the Run's final workspace in 1 of 5 re-checks and failed it in 4 — but most re-checks confirm the failure: a lenient Verifier can let wrong work through, and the failure may be the work's\. Re-checks, in order: pass, fail, fail, fail, fail\.\n- Run s-f1 — replay: no Step\. 2 of 3 replays passed, but no Step of the Run differs in every passing replay\.\n/,
   );
   // A Step by tool name and occurrence, with the failing answer beside a passing one.
   assert.match(markdown, /- Run s-f2 — replay: Step 1 — build_report \(call 1\)\. The Step differs from the Run in every passing replay and in no failing replay \(2 passing, 1 failing\)\.\n/);
@@ -714,6 +792,71 @@ test('when the failing Runs name the same Deciding step, or none, the report say
     ],
   });
   assert.match(none, /The failing Runs agree: none has a Deciding step\. \(Run s-f2 has no verdict yet\.\)/);
+});
+
+test('with two undecided Runs, the sentence that names them has its verb plural', () => {
+  // "Run s-f2, Run s-f3 has no verdict yet" was the sentence until 2026-12-26 (review, finding 18).
+  const verdictOf = (sampleId: string, verdict: 'model' | null): NonNullable<Diagnosis['attribution']>['perRun'][number] => ({
+    sampleId,
+    verdict,
+    basis: [],
+    detectionLimit: null,
+    trials: null,
+    caveats: [],
+  });
+  const pending = diagnosisToMarkdown({
+    ...decided('undetermined', [verdictOf('s-f1', 'model'), verdictOf('s-f2', null), verdictOf('s-f3', null)], 4),
+    decidingSteps: [
+      { sampleId: 's-f1', kind: 'none', actions: [], evidence: { kind: 'none', route: 'model', note: 'None found in this tier.' } },
+    ],
+  });
+  assert.match(pending, /The failing Runs agree: none has a Deciding step\. \(Run s-f2, Run s-f3 have no verdict yet\.\)/);
+});
+
+test('what a Run did instead of a next Action is said, and a Diagnosis from before still reads as it did', () => {
+  // Until 2026-12-26 a null next Action always read "the Run ended". The reason travels with the steered Step now; a file from before has none.
+  const view = (text: string) => ({ text, isError: false, stateDigest: null });
+  const verdictOfSteered = (sampleId: string): RunVerdict => ({
+    sampleId,
+    verdict: 'environment-indirect',
+    basis: [],
+    detectionLimit: null,
+    trials: null,
+    caveats: [],
+  });
+  const steered = (failing: NoNextAction | undefined, passing: NoNextAction | undefined): string =>
+    diagnosisToMarkdown({
+      ...decided('environment-indirect', [verdictOfSteered('s-f')], 2),
+      decidingSteps: [
+        {
+          sampleId: 's-f',
+          kind: 'steered',
+          actions: [{ tool: 'fetch', occurrence: 1 }],
+          evidence: {
+            kind: 'steered',
+            step: 1,
+            requestKey: 'k'.repeat(64),
+            classification: 'semantic',
+            tool: 'fetch',
+            occurrence: 1,
+            failingAnswer: view('the index holds 7 entries'),
+            answerSplit: [{ sampleId: 's-p', answer: view('the index holds 9 entries') }],
+            failingNextAction: null,
+            ...(failing === undefined ? {} : { failingNoNextAction: failing }),
+            passingNextActions: [{ sampleId: 's-p', nextAction: null, ...(passing === undefined ? {} : { noNextAction: passing }) }],
+          },
+        },
+      ],
+    });
+  const replied = steered('reply', 'step-limit');
+  assert.ok(replied.includes('  Reaction split — what the failing Run did next: nothing — it replied with no tool call.\n'), replied);
+  assert.ok(replied.includes('  Reaction split — what passing Run s-p did next: nothing — the Run stopped at its Step limit.\n'));
+  const notExecuted = steered('reply', 'malformed');
+  assert.ok(notExecuted.includes('  Reaction split — what passing Run s-p did next: nothing — its next decision could not be executed.\n'));
+  // No reason recorded: a Diagnosis written before the reason existed.
+  const before = steered('reply', undefined);
+  assert.ok(before.includes('  Reaction split — what the failing Run did next: nothing — it replied with no tool call.\n'));
+  assert.ok(before.includes('  Reaction split — what passing Run s-p did next: nothing — the Run ended.\n'));
 });
 
 test('a Model verdict says where the Run first differs from every passing Run, and fences the words it quotes', () => {
@@ -883,11 +1026,13 @@ test('the stage 2 section shows the class counts, the material evidence and the 
   assert.equal(probe.keys, 2);
   assert.deepEqual(probe.byClass, { stable: 1, cosmetic: 0, semantic: 0, intermittent: 1, unprobed: 0 });
   assert.deepEqual(probe.materialOnFailingPaths, ['b'.repeat(64)]);
-  // detectionLimit(3) from the definition: 1 - 0.5^(1/3) and 1 - 0.05^(1/3)
-  // (0.7937005259840998^3 = 0.5; 0.3684031498640387^3 = 0.05).
-  assert.ok(probe.detectionLimit.trials === 3);
-  assert.ok(Math.abs(probe.detectionLimit.at50 - (1 - 0.5 ** (1 / 3))) < 1e-12);
-  assert.ok(Math.abs(probe.detectionLimit.at95 - (1 - 0.05 ** (1 / 3))) < 1e-12);
+  // The limit is over the live repetitions that ran: the key on the failing
+  // path got 2, though the ask was 3. Until 2026-12-26 the report printed the
+  // ask (review, finding 8). detectionLimit(2) from the definition: 1 - 0.5^(1/2) and 1 - 0.05^(1/2).
+  assert.ok(probe.detectionLimit !== null);
+  assert.equal(probe.detectionLimit.trials, 2);
+  assert.ok(Math.abs(probe.detectionLimit.at50 - (1 - 0.5 ** (1 / 2))) < 1e-12);
+  assert.ok(Math.abs(probe.detectionLimit.at95 - (1 - 0.05 ** (1 / 2))) < 1e-12);
 
   const markdown = diagnosisToMarkdown(diagnosis);
   assert.match(markdown, /## Stage 2 — Probe/);
@@ -900,20 +1045,61 @@ test('the stage 2 section shows the class counts, the material evidence and the 
   assert.match(markdown, /a recorded answer, an error \(state eeeeeeee\):/);
   assert.match(markdown, /a live answer \(state ffffffff\):/);
   assert.ok(markdown.includes('exit code 1\n--- stderr ---\nbuild failed: the report compiler timed out'));
-  assert.match(markdown, /Detection limit over 3 live repetitions per failing-path key: a misbehaviour rate of 0\.2063 would still be missed half the time, 0\.6316 in 19 of 20 diagnoses\./);
+  assert.match(markdown, /Detection limit over 2 live repetitions per failing-path key: a misbehaviour rate of 0\.2929 would still be missed half the time; a rate of 0\.7764 would be missed about once in 20 diagnoses\./);
   // Nothing was unprobed: no never-stable line.
   assert.doesNotMatch(markdown, /never reported as stable/);
   // The stable key off the failing paths is not shown as evidence.
   assert.doesNotMatch(markdown, /fetch_index/);
 });
 
-test('unprobed keys are counted and never called stable', () => {
+test('unprobed keys are counted and never called stable, and the section says which questions were asked again', () => {
   const finding = probeFinding();
+  // The key off the failing paths, not probed: the one on it was asked twice,
+  // and the limit stays over those two.
   const entries = [...finding.entries];
   entries[1] = { ...entries[1]!, live: [], classification: 'unprobed' };
-  const markdown = diagnosisToMarkdown(diagnosisOf2({ entries, problems: [] }));
+  const diagnosis = diagnosisOf2({ entries, problems: [] });
+  const markdown = diagnosisToMarkdown(diagnosis);
+  const section = sectionOf(markdown, '## Stage 2 — Probe');
   assert.match(markdown, /Of 2 Request key\(s\): 0 stable, 0 cosmetic, 0 semantic, 1 intermittent, 1 unprobed\./);
   assert.match(markdown, /1 key\(s\) were not probed; an unprobed key is never reported as stable\./);
+  assert.ok(
+    section.includes(
+      '\n1 of 2 recorded questions to opaque tools were asked of the Environment again — the pre-state restored, the tool executed live, ' +
+        'a fresh restore and a fresh draw seed each time — and the answers pooled with every answer the Tapes already held; 1 was not probed.\n',
+    ),
+  );
+  assert.match(section, /Detection limit over 2 live repetitions per failing-path key/);
+
+  // The key on the failing paths, not probed: no live repetition ran there, so
+  // there is no limit to print over one (review, finding 8).
+  const unprobedOnPath = [...finding.entries];
+  unprobedOnPath[0] = { ...unprobedOnPath[0]!, live: [], classification: 'unprobed' };
+  const none = diagnosisOf2({ entries: unprobedOnPath, problems: [] });
+  assert.equal(none.probe?.detectionLimit, null);
+  const section2 = sectionOf(diagnosisToMarkdown(none), '## Stage 2 — Probe');
+  assert.equal(section2.includes('Detection limit over'), false);
+  assert.match(section2, /No material key sat on a failing path\./);
+});
+
+test('a Stage 2 that asked no question again says so, and prints no limit over repetitions that did not run', () => {
+  // Until 2026-12-26 the section opened with "every recorded question … was
+  // asked again" and carried a limit from the configuration, whether or not
+  // anything was (review, finding 8).
+  const unprobedAll = diagnosisOf2({
+    entries: probeFinding().entries.map((entry) => ({ ...entry, live: [], classification: 'unprobed' as const })),
+    problems: [],
+  });
+  assert.equal(unprobedAll.probe?.detectionLimit, null);
+  const section = sectionOf(diagnosisToMarkdown(unprobedAll), '## Stage 2 — Probe');
+  assert.ok(section.includes('\nNo recorded question to an opaque tool was asked of the Environment again: all 2 Request keys were not probed, and nothing was executed live.\n'));
+  assert.equal(section.includes('Detection limit over'), false);
+  assert.equal(section.includes('asked of the Environment again —'), false, 'nothing is described as executed live');
+
+  // One key, not probed.
+  const [only] = probeFinding().entries;
+  const single = diagnosisOf2({ entries: [{ ...only!, live: [], classification: 'unprobed' }], problems: [] });
+  assert.ok(diagnosisToMarkdown(single).includes('all 1 Request key was not probed, and nothing was executed live.'));
 });
 
 test('a Probe with no question to ask says so, and claims no live repetition', () => {

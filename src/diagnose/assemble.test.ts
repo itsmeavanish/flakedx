@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { JsonValue } from '../core/index.ts';
-import type { ReverifyEntry } from '../experiments/index.ts';
+import { AGENT_PROFILE_VERSION } from '../agent/index.ts';
+import type { ProbeEntry, ReverifyEntry } from '../experiments/index.ts';
 import { assembleDiagnosis } from './index.ts';
 import { summarizeRun } from './index.ts';
 import { BLOB_INLINE_MAX_BYTES, deriveSteps, type TapeEvent, type TapeReadResult } from '../tape/index.ts';
@@ -27,6 +28,7 @@ function summary(sampleId: string, outcome: 'pass' | 'fail' | null, voidReason: 
     tokens: 60,
     durationMs: 100,
     finishedAtMs: 0,
+    agentProfileVersion: AGENT_PROFILE_VERSION,
   };
 }
 
@@ -276,7 +278,7 @@ test('stage 1a ran: the finding is recorded, and an unstable failing Run is Envi
   });
 
   assert.equal(diagnosis.completeness.reachedStage, '1a');
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: true, unstableRuns: ['s-b'] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: true, unstableRuns: ['s-b'], notRechecked: [] });
   // Decisive at stage 1a: a verdict that did not reproduce is Environment
   // (direct) whatever the later stages would have said.
   assert.equal(diagnosis.attribution?.value, 'environment-direct');
@@ -286,9 +288,14 @@ test('stage 1a ran: the finding is recorded, and an unstable failing Run is Envi
     [{ sampleId: 's-b', kind: 'verifier', actions: [], evidence: { kind: 'verifier', repeats: ['pass', 'fail', 'fail', 'fail', 'fail'] } }],
   );
   // The finding lives in the `reverify` field for the report to render, not
-  // duplicated as a caveat; what is a caveat is the stage that did not run.
+  // duplicated as a caveat; what is a caveat is the stage that did not run —
+  // and, since 2026-12-26, the direction of the instability: this fixture's
+  // Verifier passed the failing Run's workspace in one re-check of five, so
+  // most confirm the failure.
   assert.deepEqual(diagnosis.caveats, [
     'Stages 1b (Scripted replay) and 2 (Probe) did not run: this Diagnosis was not asked to run them.',
+    "Run s-b: the Verifier passed this Run's final workspace in 1 of 5 re-checks and failed it in 4: most re-checks confirm the failure, " +
+      "and a lenient Verifier can let wrong work through, so the work may be the Model's.",
     AGENT_CAVEAT,
   ]);
   assert.equal(diagnosis.caveats.some((caveat) => caveat.includes('Verifier is flaky')), false);
@@ -311,7 +318,7 @@ test('stage 1a ran and nothing is unstable: the finding says so, and the Runs st
     volatileFields: [],
   });
 
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   assert.equal(diagnosis.attribution?.value, 'undetermined');
   assert.deepEqual(diagnosis.attribution?.perRun[0]?.basis, ['verifier verdict reproduced (0 of 5 repeats differed)', 'no verdict: stages 1b (Scripted replay) and 2 (Probe) did not run']);
   assert.equal(diagnosis.caveats.some((caveat) => caveat.includes('Verifier is stable')), false);
@@ -346,6 +353,76 @@ test('Runs whose final workspace could not be restored are a caveat, not a silen
     diagnosis.caveats.includes('1 of 3 Runs could not be re-checked: their final workspace could not be restored from what the Verifier left behind.'),
     true,
   );
+});
+
+test('a Stage 1a that re-checked nothing has made no finding, and the Diagnosis says so', () => {
+  // Until 2026-12-26 `flakyVerifier` was false whenever no re-check was unstable, including when none could be made (review, finding 4).
+  const samples = [summary('s-a', 'pass', null), summary('s-b', 'fail', null), summary('s-c', 'pass', null)];
+  const unchecked = (ids: readonly string[]): ReverifyEntry[] =>
+    reverifyOf(samples).map((one) => (ids.includes(one.sampleId) ? { ...one, repeats: [], unstable: false, durationMs: 0 } : one));
+  const at1a = (reverify: ReverifyEntry[]): ReturnType<typeof assembleDiagnosis> =>
+    assembleDiagnosis({
+      diagnosisId: 'd-000000000009',
+      task: TASK,
+      config: configOf(3, '1a'),
+      state: stateOf(samples),
+      runs: runsOf(samples),
+      complete: true,
+      stoppedReason: null,
+      reachedStage: '1a',
+      reverify,
+      replays: null,
+      probe: null,
+      volatileFields: [],
+    });
+
+  // Nothing re-checked: null, not false — a finding the stage could not make.
+  assert.deepEqual(at1a(unchecked(['s-a', 's-b', 's-c'])).reverify, {
+    flakyVerifier: null,
+    unstableRuns: [],
+    notRechecked: ['s-a', 's-b', 's-c'],
+  });
+  // Partly: the finding is over the Runs that were re-checked, and the others are named.
+  assert.deepEqual(at1a(unchecked(['s-a'])).reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: ['s-a'] });
+  // Every Run re-checked: as it always was, with the empty list said.
+  assert.deepEqual(at1a(reverifyOf(samples)).reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
+});
+
+test('the Probe\u2019s Detection limit is over the live repetitions that ran on failing paths, and there is none when none did', () => {
+  // Until 2026-12-26 the limit came from the configuration, over repetitions that may never have run (review, finding 8).
+  const onPath = (
+    key: string,
+    tool: string,
+    live: number,
+    classification: ProbeEntry['classification'] = 'intermittent',
+  ): ProbeEntry => ({
+    requestKey: key,
+    questionKey: 'c'.repeat(64),
+    tool,
+    args: {},
+    onFailingPaths: true,
+    recorded: [],
+    live: Array.from({ length: live }, () => ({ text: 'a live answer', stateDigest: 'e'.repeat(64), isError: false })),
+    classification,
+    durationMs: live * LIVE_PROBE_MS,
+  });
+  const limitOver = (entries: readonly ProbeEntry[]) => atStage2({ probe: { entries, problems: [] } }).probe?.detectionLimit ?? null;
+
+  // A key off the failing paths, asked three times: nothing on a failing path was asked again.
+  assert.equal(limitOver(probeOf(3).entries), null);
+  // Keys on failing paths asked three times, twice and not at all: the limit is
+  // over the two that ran, at the fewest of them.
+  const fewest = limitOver([
+    onPath('a'.repeat(64), 'fetch_index', 3, 'stable'),
+    onPath('b'.repeat(64), 'build_report', 2),
+    onPath('d'.repeat(64), 'send_report', 0, 'unprobed'),
+  ]);
+  assert.ok(fewest !== null);
+  assert.equal(fewest.trials, 2);
+  assert.ok(Math.abs(fewest.at50 - (1 - 0.5 ** (1 / 2))) < 1e-15);
+  assert.ok(Math.abs(fewest.at95 - (1 - 0.05 ** (1 / 2))) < 1e-15);
+  // Keys on failing paths, none of them asked: no limit, not one over zero.
+  assert.equal(limitOver([onPath('b'.repeat(64), 'build_report', 0, 'unprobed')]), null);
 });
 
 // ---- Stage 1b: the Scripted replay finding in the Diagnosis -----------------

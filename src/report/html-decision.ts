@@ -5,6 +5,7 @@ import type {
   DiagnosisRun,
   Divergence,
   NextActionView,
+  NoNextAction,
   RunVerdict,
   StepSeparation,
 } from '../diagnose/index.ts';
@@ -18,9 +19,11 @@ import {
   divergenceOwn,
   divergenceSaid,
   hasModelVerdict,
+  noNextActionText,
   named,
   stepsWithActions,
   trialsInWords,
+  verifierStepSaid,
 } from './wording.ts';
 
 /**
@@ -159,7 +162,7 @@ function articleBody(entry: DiagnosisDecidingStep, runs: readonly DiagnosisRun[]
     case 'verifier': {
       const run = runs.find((one) => one.sampleId === entry.sampleId);
       return [
-        `<h3>${escapeText(`${runLabel(entry)}verifier: no Step. The workspace was not the difference; the Verifier was: its verdict did not reproduce.`)}</h3>`,
+        `<h3>${escapeText(`${runLabel(entry)}${verifierStepSaid(evidence.repeats)}`)}</h3>`,
         '<p>The verdict the Run was given, and what each re-check from a fresh restore said:</p>',
         '<table class="rechecks">',
         '  <tr>',
@@ -223,12 +226,12 @@ function articleBody(entry: DiagnosisDecidingStep, runs: readonly DiagnosisRun[]
           {
             heading: 'What the failing Run did next',
             answers: [],
-            html: nextActionBlock(evidence.failingNextAction),
+            html: nextActionBlock(evidence.failingNextAction, evidence.failingNoNextAction),
           },
           ...evidence.passingNextActions.map((one) => ({
             heading: `What passing Run ${one.sampleId} did next`,
             answers: [],
-            html: nextActionBlock(one.nextAction),
+            html: nextActionBlock(one.nextAction, one.noNextAction),
           })),
         ]),
       ];
@@ -283,9 +286,9 @@ function comparison(sides: readonly Side[]): string {
   return ['<div class="split">', ...columns, alone, '</div>'].filter((line) => line !== '').join('\n');
 }
 
-/** What a Run did next: the tool and its arguments, or that the Run ended. */
-function nextActionBlock(next: NextActionView | null): string {
-  if (next === null) return '    <p>nothing — the Run ended.</p>';
+/** What a Run did next: the tool and its arguments, or — with no Action — what it did instead. */
+function nextActionBlock(next: NextActionView | null, instead: NoNextAction | undefined): string {
+  if (next === null) return `    <p>${escapeText(noNextActionText(instead))}.</p>`;
   return [
     `    <p class="legend"><code>${escapeText(next.tool)}</code>, arguments:</p>`,
     `    ${pre(JSON.stringify(next.args, null, 2) ?? String(next.args))}`,

@@ -98,11 +98,8 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
     },
     reverify:
       input.reverify === null
-        ? { flakyVerifier: false, unstableRuns: [] }
-        : {
-            flakyVerifier: input.reverify.some((entry) => entry.unstable),
-            unstableRuns: input.reverify.filter((entry) => entry.unstable).map((entry) => entry.sampleId),
-          },
+        ? { flakyVerifier: false, unstableRuns: [], notRechecked: [] }
+        : reverifySummary(input.reverify),
     replays:
       input.replays === null
         ? null
@@ -130,6 +127,20 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
 
 /** What a stage's executions are called, for the sentence that says they are not counted. */
 const EXECUTIONS = { '1a': 're-checks', '1b': 'replays', '2': 'live repetitions' } as const;
+
+/**
+ * Stage 1a's summary for the Diagnosis. With no Run re-checked there is no
+ * finding to make, so `flakyVerifier` is null rather than false: the reports
+ * must not read "stable" there (review, finding 4).
+ */
+function reverifySummary(entries: readonly ReverifyEntry[]): Diagnosis['reverify'] {
+  const rechecked = entries.filter((entry) => entry.repeats.length > 0);
+  return {
+    flakyVerifier: rechecked.length === 0 ? null : rechecked.some((entry) => entry.unstable),
+    unstableRuns: rechecked.filter((entry) => entry.unstable).map((entry) => entry.sampleId),
+    notRechecked: entries.filter((entry) => entry.repeats.length === 0).map((entry) => entry.sampleId),
+  };
+}
 
 /** What the Diagnosis spent and how long it took, over every Sample of it, with what could not be counted said in words. */
 function costOf(state: DerivedState, input: AssembleInput): DiagnosisCost {
@@ -219,7 +230,7 @@ function uncountedOf(state: DerivedState, input: AssembleInput): string[] {
  * Stage 2's summary for the Diagnosis (the shape tickets 11 and 12 agree on):
  * the key and class counts, the material keys on failing paths — with their
  * pooled answers, since the report is generated from this JSON alone — and
- * the Detection limit over the failing-path repetitions.
+ * the Detection limit over the live repetitions that ran.
  */
 function probeSummary(input: AssembleInput): Diagnosis['probe'] {
   if (input.probe === null) return null;
@@ -244,15 +255,16 @@ function probeSummary(input: AssembleInput): Diagnosis['probe'] {
       // the claim rests on, recorded first then live.
       answers: distinctAnswers(entry.recorded, entry.live),
     }));
+  // The limit is over what ran: the fewest live repetitions any probed key on
+  // a failing path received, and none at all when none was probed.
+  const probed = entries.filter((entry) => entry.onFailingPaths && entry.live.length > 0);
+  const fewest = probed.length === 0 ? 0 : Math.min(...probed.map((entry) => entry.live.length));
   return {
     keys: entries.length,
     byClass,
     materialOnFailingPaths: material.map((one) => one.requestKey),
     material,
-    detectionLimit: {
-      trials: input.config.probeFailingReps,
-      ...detectionLimit(input.config.probeFailingReps),
-    },
+    detectionLimit: fewest === 0 ? null : { trials: fewest, ...detectionLimit(fewest) },
   };
 }
 

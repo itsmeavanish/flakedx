@@ -100,7 +100,11 @@ const LIVE_PROBE_MS = 20;
 /** What one fixture Scripted replay took; it consults no Model, so it spent no request. */
 const REPLAY_MS = 30;
 
-/** Stage 1a's record over these Runs: every verdict reproduces, except the unstable ones' (2 of 5). */
+/**
+ * Stage 1a's record over these Runs: every verdict reproduces, except the unstable ones', where 3 of 5 re-checks
+ * contradict it. That is the direction of the seeded Flaky Verifier, which fails good work; a Verifier that
+ * passes bad work shows the mirror image (1 or 2 of 5) and carries its own caveat.
+ */
 function reverifyOf(runs: readonly DiagnosisRun[], unstable: readonly string[] = []): ReverifyEntry[] {
   return runs.map((one) => {
     const isUnstable = unstable.includes(one.sampleId);
@@ -108,7 +112,7 @@ function reverifyOf(runs: readonly DiagnosisRun[], unstable: readonly string[] =
       sampleId: one.sampleId,
       originalOutcome: one.outcome,
       repeats: Array.from({ length: REVERIFY_REPEATS }, (_, index) =>
-        isUnstable && (index === 1 || index === 3) ? other(one.outcome) : one.outcome,
+        isUnstable && (index === 0 || index === 2 || index === 4) ? other(one.outcome) : one.outcome,
       ),
       unstable: isUnstable,
       durationMs: RECHECK_MS,
@@ -252,7 +256,7 @@ test('the verdict table, row 1: a verifier-unstable failing Run is Environment (
   assert.deepEqual(
     result.attribution?.perRun[0]?.basis,
     [
-      'verifier verdict did not reproduce (2 of 5 repeats differed)',
+      'verifier verdict did not reproduce (3 of 5 repeats differed)',
       '0 of 12 scripted replays passed; the replay pass rate is at most 0.2209 (95%, one-sided)',
     ],
   );
@@ -261,9 +265,39 @@ test('the verdict table, row 1: a verifier-unstable failing Run is Environment (
       sampleId: 's-f',
       kind: 'verifier',
       actions: [],
-      evidence: { kind: 'verifier', repeats: ['fail', 'pass', 'fail', 'pass', 'fail'] },
+      evidence: { kind: 'verifier', repeats: ['pass', 'fail', 'pass', 'fail', 'pass'] },
     },
   ]);
+});
+
+test('a Verifier that passed the failing Run’s workspace in a minority of re-checks still decides the Run, and the verdict says which way it is unstable', () => {
+  // The Verifier's draw is what made this Outcome vary, so the route holds. But
+  // most re-checks confirm the failure, and a lenient Verifier can let wrong
+  // work through (review, finding 2). The majority rule the review proposed was
+  // not adopted: a Verifier that fails good work and one that passes bad look
+  // alike in the re-checks alone, and which one it is turns on whether the work
+  // is right, which only the Verifier says. What was false is the sentence
+  // "the workspace was not the difference"; that is the report's to put right.
+  const runs = [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')];
+  const withRepeats = (repeats: readonly Outcome[]): ReverifyEntry[] =>
+    reverifyOf(runs).map((one) => (one.sampleId === 's-f' ? { ...one, repeats, unstable: true } : one));
+  const lenient = decideProcedure(inputOf({ runs, reverify: withRepeats(['fail', 'pass', 'fail', 'pass', 'fail']) }));
+  assert.equal(lenient.attribution?.value, 'environment-direct');
+  const caveat =
+    "the Verifier passed this Run's final workspace in 2 of 5 re-checks and failed it in 3: most re-checks confirm the failure, " +
+    "and a lenient Verifier can let wrong work through, so the work may be the Model's.";
+  assert.deepEqual(lenient.attribution?.perRun[0]?.caveats, [caveat]);
+  assert.deepEqual(lenient.decidingSteps.map((one) => one.kind), ['verifier']);
+  assert.deepEqual(lenient.caveats, [`Run s-f: ${caveat}`, AGENT_CAVEAT]);
+
+  // One passing re-check is unstable all the same, and the verdict is the Verifier route's.
+  const barely = decideProcedure(inputOf({ runs, reverify: withRepeats(['fail', 'fail', 'pass', 'fail', 'fail']) }));
+  assert.equal(barely.attribution?.value, 'environment-direct');
+  assert.match(barely.attribution?.perRun[0]?.caveats[0] ?? '', /in 1 of 5 re-checks and failed it in 4/);
+
+  // Most re-checks passing the workspace is the other direction: nothing of this kind is left open.
+  const strict = decideProcedure(inputOf({ runs, reverify: reverifyOf(runs, ['s-f']) }));
+  assert.deepEqual(strict.attribution?.perRun[0]?.caveats, []);
 });
 
 // ---- steering evidence ------------------------------------------------------
@@ -367,6 +401,195 @@ test('steering evidence: the table, as data', () => {
   }
 });
 
+// ---- what counts as a reaction (review of 2026-12-26, findings 1 and 3) --------
+
+/** A Run whose one decision asked the opaque `fetch` and, in the same Step, `write_file`. */
+function decidingAtOnce(sampleId: string, outcome: Outcome, answer: string, content: string): DiagnosisRun {
+  return run(
+    sampleId,
+    outcome,
+    step(
+      1,
+      action('fetch', {}, { text: answer }),
+      action('write_file', { path: 'out.txt', content }, { text: 'ok', pre: null, post: null }),
+    ),
+  );
+}
+
+/** A Run that asked the opaque `fetch` once and then made one decision with no Action in it. */
+function decidingNothingNext(sampleId: string, outcome: Outcome, answer: string, later: Partial<DiagnosisStep>): DiagnosisRun {
+  return run(sampleId, outcome, step(1, action('fetch', {}, { text: answer })), { ...step(2), ...later });
+}
+
+const ENDED = 'no Reaction split (the Run ended before the Model could react)';
+const AT_STEP_LIMIT = 'no Reaction split (the Run stopped at its Step limit before the Model could react)';
+const NOT_EXECUTED = "no Reaction split (the Model's next decision could not be executed, so it asked for no Action)";
+
+/** The caveat beside every verdict on a Run whose Verifier could not be re-checked (contracts section 18, amended 2026-12-26). */
+const UNRECHECKED_CAVEAT =
+  'the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.';
+
+/** Said once per Diagnosis when the Probe holds a material key (independent review, finding 11). */
+const MATERIAL_CAVEAT =
+  'A key is material when the canonical forms of its answers differ, and that form is a set of masks with known gaps: ' +
+  'a bare date, a long numeric id and a difference of case survive them, so two answers can differ materially on one of those alone.';
+
+test('an Action beside the call was requested before the answer existed: it is no reaction, so no Reaction split', () => {
+  // The Model asked for the write in the decision that asked the key. The loop
+  // had not run the call; nothing about the answer can have changed the write.
+  const result = decideProcedure(
+    steeringInput(
+      [decidingAtOnce('s-p', 'pass', FETCHED_OTHERWISE, 'nine')],
+      decidingAtOnce('s-f', 'fail', FETCHED, 'seven'),
+    ),
+  );
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [`Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: ${ENDED}.`]);
+  assert.deepEqual(result.decidingSteps.map((entry) => entry.kind), ['none']);
+});
+
+test('the Action of a later Step is the reaction, whatever was asked beside the call', () => {
+  // Both Runs asked for the same write beside the call. What each wrote in its
+  // next decision is the reaction: the same write beside the call would have
+  // made the two look alike.
+  const later = (content: string): DiagnosisStep =>
+    step(2, action('write_file', { path: 'out.txt', content }, { text: 'ok', pre: null, post: null }));
+  const failing = run('s-f', 'fail', decidingAtOnce('s-x', 'fail', FETCHED, 'beside').steps[0]!, later('seven'));
+  const passing = run('s-p', 'pass', decidingAtOnce('s-x', 'pass', FETCHED_OTHERWISE, 'beside').steps[0]!, later('nine'));
+  const result = decideProcedure(steeringInput([passing], failing));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-indirect');
+  const evidence = result.decidingSteps[0]?.evidence;
+  assert.ok(evidence?.kind === 'steered');
+  assert.deepEqual(evidence.failingNextAction, WROTE_SEVEN);
+  // The Deciding step names the Action whose answer differed, not every Action of its Step (review, finding 12).
+  assert.deepEqual(result.decidingSteps[0]?.actions, [{ tool: 'fetch', occurrence: 1 }]);
+});
+
+test('a Run cut off at its Step limit right after the call never reacted: no Reaction split, and the caveat says so', () => {
+  const cutOff: DiagnosisRun = { ...consultingRun('s-f', 'fail', FETCHED, null), stopped: 'step-limit' };
+  const result = decideProcedure(steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)], cutOff));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [`Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: ${AT_STEP_LIMIT}.`]);
+});
+
+test('a Run that simply ended after the call did not react either', () => {
+  const result = decideProcedure(steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)], consultingRun('s-f', 'fail', FETCHED, null)));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [`Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: ${ENDED}.`]);
+});
+
+test('a reply is a reaction: told the answer, the failing Run answered in words where every passing Run acted', () => {
+  const replied = decidingNothingNext('s-f', 'fail', FETCHED, { text: 'The index holds 7 entries; there is nothing to write.' });
+  const result = decideProcedure(steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)], replied));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-indirect');
+  const evidence = result.decidingSteps[0]?.evidence;
+  assert.ok(evidence?.kind === 'steered');
+  assert.deepEqual([evidence.failingNextAction, evidence.failingNoNextAction], [null, 'reply']);
+  // The steered verdict's caveat says the Step is observed, not tested; the reply is on the Tape.
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [STEERED_CAVEAT]);
+});
+
+test('a next decision that could not be executed is no reaction: there is no Action the answer could have changed', () => {
+  // Stricter than the review proposed. A malformed decision produced no Action, so
+  // nothing on the Tape shows a next Action that changed with the answer; the
+  // verdict is the Model's, and its caveat says what the next decision was.
+  const malformed = decidingNothingNext('s-f', 'fail', FETCHED, { isError: true, observations: ['tool "wrtie_file" is not a tool'] });
+  const result = decideProcedure(steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)], malformed));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.deepEqual(result.attribution?.perRun[0]?.caveats, [
+    `Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: ${NOT_EXECUTED}.`,
+  ]);
+  assert.deepEqual(result.decidingSteps.map((entry) => entry.kind), ['none']);
+});
+
+test('two Runs that both replied asked for the same thing next: no Reaction split', () => {
+  const passing = decidingNothingNext('s-p', 'pass', FETCHED_OTHERWISE, { text: 'Nothing to write.' });
+  const failing = decidingNothingNext('s-f', 'fail', FETCHED, { text: 'The index holds 7 entries.' });
+  const result = decideProcedure(steeringInput([passing], failing));
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  assert.match(result.attribution?.perRun[0]?.caveats.join(' ') ?? '', /no Reaction split \(what the failing Run did next matched a passing Run's\)/);
+});
+
+test('what each side did instead of an Action travels with the steered Step', () => {
+  // The failing Run replied; one passing Run acted, the other was cut off at its Step limit.
+  const replied = decidingNothingNext('s-f', 'fail', FETCHED, { text: 'Nothing to write.' });
+  const cutOffPassing: DiagnosisRun = { ...consultingRun('s-p2', 'pass', FETCHED_OTHERWISE, null), stopped: 'step-limit' };
+  const result = decideProcedure(
+    steeringInput([consultingRun('s-p1', 'pass', FETCHED_OTHERWISE, WROTE_NINE), cutOffPassing], replied),
+  );
+  const evidence = result.decidingSteps[0]?.evidence;
+  assert.ok(evidence?.kind === 'steered');
+  assert.deepEqual(evidence.passingNextActions, [
+    { sampleId: 's-p1', nextAction: WROTE_NINE },
+    { sampleId: 's-p2', nextAction: null, noNextAction: 'step-limit' },
+  ]);
+});
+
+test('a Verifier that could not be re-checked is named beside every verdict on that Run, not only a Model verdict', () => {
+  // First match wins: a Verifier verdict that did not reproduce would outrank a
+  // steered key and a passing replay, and for this Run that row was never
+  // tested. Until 2026-12-26 only the Model verdict on such a Run said so
+  // (review, finding 9).
+  const couldNotRecheck = (runs: readonly DiagnosisRun[]): ReverifyEntry[] =>
+    reverifyOf(runs).map((one) => (one.sampleId === 's-f' ? { ...one, repeats: [], unstable: false, durationMs: 0 } : one));
+  const steeredInput2 = steeringInput([consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE)]);
+  const steered = decideProcedure({ ...steeredInput2, reverify: couldNotRecheck(steeredInput2.runs) });
+  assert.equal(steered.attribution?.perRun[0]?.verdict, 'environment-indirect');
+  assert.deepEqual(steered.attribution?.perRun[0]?.caveats, [UNRECHECKED_CAVEAT, STEERED_CAVEAT]);
+
+  const writing = [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')];
+  const byReplay = decideProcedure({
+    ...inputOf({ runs: writing, replays: replaysOf(writing, { 's-f': [{ outcome: 'pass' }] }) }),
+    reverify: couldNotRecheck(writing),
+  });
+  assert.equal(byReplay.attribution?.perRun[0]?.verdict, 'environment-direct');
+  assert.deepEqual(byReplay.attribution?.perRun[0]?.caveats, [UNRECHECKED_CAVEAT]);
+  // The Diagnosis's own list carries each beside its Run, after the experiment's own gap.
+  assert.deepEqual(byReplay.caveats, [
+    '1 of 2 Runs could not be re-checked: their final workspace could not be restored from what the Verifier left behind.',
+    `Run s-f: ${UNRECHECKED_CAVEAT}`,
+    AGENT_CAVEAT,
+  ]);
+
+  // A Verifier that was re-checked leaves nothing of this kind open, whichever route decided.
+  const rechecked = decideProcedure(inputOf({ runs: writing, replays: replaysOf(writing, { 's-f': [{ outcome: 'pass' }] }) }));
+  assert.deepEqual(rechecked.attribution?.perRun[0]?.caveats, []);
+});
+
+test('what "material" rests on is said once per Diagnosis, whenever the Probe holds a material key', () => {
+  // The Probe classes a key by the canonical form of its answers, and that form
+  // lets a bare date, a long numeric id and a difference of case through: a
+  // tool that prints a request id makes its key semantic, and an Answer split
+  // follows. Until 2026-12-26 nothing in a report said so (independent review,
+  // finding 11). It is a property of the experiment, not of any Run, so it is
+  // said in the Diagnosis's caveats, after the Runs' own, and beside no verdict.
+  const passing = consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_NINE);
+  const steered = decideProcedure(steeringInput([passing], consultingRun('s-f', 'fail', FETCHED, WROTE_SEVEN)));
+  assert.equal(steered.attribution?.perRun[0]?.verdict, 'environment-indirect');
+  assert.deepEqual(steered.caveats, [`Run s-f: ${STEERED_CAVEAT}`, MATERIAL_CAVEAT, AGENT_CAVEAT]);
+  assert.deepEqual(steered.attribution?.perRun[0]?.caveats, [STEERED_CAVEAT], 'not repeated beside the verdict');
+
+  // A material key that steered nothing: still said, because a Model verdict's "volatile key" rests on the same form.
+  const unsteered = decideProcedure(steeringInput([passing], consultingRun('s-f', 'fail', FETCHED, null)));
+  assert.equal(unsteered.attribution?.perRun[0]?.verdict, 'model');
+  assert.equal(unsteered.caveats.includes(MATERIAL_CAVEAT), true);
+
+  // No material key, or no Probe at all: nothing rests on the form, and nothing is said.
+  const writing = [writingRun('s-p', 'pass'), writingRun('s-f', 'fail')];
+  const said = (probe: ProcedureInput['probe']): readonly string[] => decideProcedure({ ...inputOf({ runs: writing }), probe }).caveats;
+  const limits = [
+    "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
+    'State outside the sandbox and the time of day are never tested.',
+    AGENT_CAVEAT,
+  ];
+  assert.deepEqual(
+    said({ entries: [key({ tool: 'fetch', classification: 'stable' }), key({ tool: 'fetch', classification: 'cosmetic', args: { n: 1 } })], problems: [] }),
+    limits,
+  );
+  assert.deepEqual(said({ entries: [], problems: [] }), limits);
+  assert.equal(said(null).includes(MATERIAL_CAVEAT), false);
+});
+
 test('a steered Step is the Deciding step, with the Answer split and the Reaction split beside it', () => {
   const result = decideProcedure(
     steeringInput([
@@ -388,12 +611,12 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
   );
   // What the steered verdict carries: its one caveat, and no Detection limit,
   // which is a Model verdict's. The caveat reaches the Diagnosis's own list
-  // beside its Run, before the method's limits.
+  // beside its Run; what "material" rests on follows once; then the method's limits.
   assert.deepEqual(
     [result.attribution?.perRun[0]?.caveats, result.attribution?.perRun[0]?.detectionLimit, result.attribution?.perRun[0]?.trials],
     [[STEERED_CAVEAT], null, null],
   );
-  assert.deepEqual(result.caveats, [`Run s-f: ${STEERED_CAVEAT}`, AGENT_CAVEAT]);
+  assert.deepEqual(result.caveats, [`Run s-f: ${STEERED_CAVEAT}`, MATERIAL_CAVEAT, AGENT_CAVEAT]);
   const view = (text: string) => ({ text, isError: false, stateDigest: POST_OK });
   assert.deepEqual(result.decidingSteps, [
     {
@@ -412,7 +635,7 @@ test('a steered Step is the Deciding step, with the Answer split and the Reactio
         failingNextAction: WROTE_SEVEN,
         passingNextActions: [
           { sampleId: 's-p1', nextAction: WROTE_NINE },
-          { sampleId: 's-p2', nextAction: null },
+          { sampleId: 's-p2', nextAction: null, noNextAction: 'ended' },
         ],
       },
     },
@@ -442,7 +665,7 @@ test('what each verdict carries: only Model a Detection limit, Model and Environ
   assert.equal(result.attribution?.value, 'mixed');
   const noReactionSplit =
     "Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: " +
-    "no Reaction split (the failing Run's next Action matched a passing Run's).";
+    "no Reaction split (what the failing Run did next matched a passing Run's).";
   // Verdict by verdict, in collection order of the failing Runs.
   assert.deepEqual(
     result.attribution?.perRun.map((one) => [one.sampleId, one.verdict, one.caveats, one.detectionLimit === null, one.trials === null]),
@@ -453,12 +676,13 @@ test('what each verdict carries: only Model a Detection limit, Model and Environ
     ],
   );
   // The Diagnosis's caveats carry each Run's beside its name, a steered
-  // verdict's and a Model verdict's alike, in the Runs' order; then the
-  // method's limits, which are said because a Model verdict is present; then
-  // the Agent every report names.
+  // verdict's and a Model verdict's alike, in the Runs' order; then what
+  // "material" rests on; then the method's limits, which are said because a
+  // Model verdict is present; then the Agent every report names.
   assert.deepEqual(result.caveats, [
     `Run s-f2: ${STEERED_CAVEAT}`,
     `Run s-f3: ${noReactionSplit}`,
+    MATERIAL_CAVEAT,
     "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
     'State outside the sandbox and the time of day are never tested.',
     AGENT_CAVEAT,
@@ -587,12 +811,14 @@ test('a Model verdict carries the caveats the spec lists, each with its reason, 
     "the Run's caveats are its own, and reach the Diagnosis's list beside its name",
   );
   // In reading order: what the experiments left out, what this verdict does
-  // not rule out, the method's own limits, and the Agent every report names.
+  // not rule out, what "material" rests on, the method's own limits, and the
+  // Agent every report names.
   assert.deepEqual(result.caveats, [
     '1 of 4 Request keys were not probed: at most 30 keys off the failing paths are taken, and a key whose pre-state survives nowhere is skipped. An unprobed key is never reported as stable.',
     "Run s-f: Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no comparison (no passing Run asked the same Request key).",
     'Run s-f: Step 2: cosmetic key ping (call 1): its answers differ only in volatile parts, but a language model may still react to variation that carries no information.',
     'Run s-f: Step 3: key lookup (call 1) was not probed: its pre-state could not be reconstructed, so its volatility is unknown.',
+    MATERIAL_CAVEAT,
     'Material keys seen only on passing paths, so no failing Run was compared against them: oracle.',
     "Timing is untested: the replays ran back to back, without the Model's original pauses (Paced replay does not exist in this version).",
     'State outside the sandbox and the time of day are never tested.',
@@ -616,7 +842,7 @@ test('a Model verdict beside a Verifier that could not be re-checked says what t
     result.attribution?.perRun[0]?.caveats,
     [
       'the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.',
-      "Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no Answer split (no passing Run recorded a materially different answer); no Reaction split (the failing Run's next Action matched a passing Run's).",
+      "Step 1: volatile key fetch (call 1) is semantic, but was not shown to steer: no Answer split (no passing Run recorded a materially different answer); no Reaction split (what the failing Run did next matched a passing Run's).",
     ],
   );
 });
@@ -643,6 +869,36 @@ test('the basis of a Model verdict says when the path holds no Request key at al
   );
   assert.equal(unsteered.attribution?.perRun[0]?.verdict, 'model');
   assert.equal(unsteered.attribution?.perRun[0]?.basis[2], 'no material key on the path steered the Model');
+});
+
+test('the Detection limit counts each execution once: a replay’s answer is not counted again as a recorded answer', () => {
+  // The Probe pools every answer the Tapes hold for a key, a replay's among
+  // them; each replay is already a trial of its own. Until 2026-12-26 every
+  // replay was counted twice, and the limit was more optimistic than the
+  // executions warranted (review, finding 7).
+  const runs = [consultingRun('s-p', 'pass', FETCHED_OTHERWISE, WROTE_SEVEN), consultingRun('s-f', 'fail', FETCHED, WROTE_SEVEN)];
+  const replays = replaysOf(runs);
+  const own = (sampleId: string, text: string) => ({ sampleId, step: 1, text, stateDigest: POST_OK, isError: false });
+  const pooled = [
+    own('s-f', FETCHED),
+    own('s-p', FETCHED_OTHERWISE),
+    ...replays[0]!.samples.map((one) => ({ sampleId: one.sampleId, step: null, text: FETCHED, stateDigest: POST_OK, isError: false })),
+  ];
+  const result = decideProcedure(
+    inputOf({
+      runs,
+      replays,
+      probe: { entries: [{ ...key({ tool: 'fetch', classification: 'semantic' }), recorded: pooled }], problems: [] },
+    }),
+  );
+  assert.equal(result.attribution?.perRun[0]?.verdict, 'model');
+  // 12 replays, 20 live probes, and the 2 recorded answers that were not a replay's.
+  assert.deepEqual(result.attribution?.perRun[0]?.trials, { replays: 12, liveProbes: 20, recordedAnswers: 2 });
+  const limit = result.attribution?.perRun[0]?.detectionLimit;
+  assert.equal(limit?.trials, 34);
+  assert.ok(limit !== undefined && limit !== null);
+  assert.ok(Math.abs(limit.at50 - limitOver(34).at50) < 1e-12, `at50 ${limit.at50}`);
+  assert.ok(Math.abs(limit.at95 - limitOver(34).at95) < 1e-12, `at95 ${limit.at95}`);
 });
 
 test('the Detection limit counts a key asked at two Steps once, and the Diagnosis carries the weakest Model verdict\u2019s', () => {
@@ -829,14 +1085,14 @@ test('a Run that is both verifier-unstable and replay-passing reports both route
   assert.equal(result.attribution?.perRun[0]?.verdict, 'environment-direct');
   assert.deepEqual(
     result.attribution?.perRun[0]?.basis,
-    ['verifier verdict did not reproduce (2 of 5 repeats differed)', '2 of 3 scripted replays passed'],
+    ['verifier verdict did not reproduce (3 of 5 repeats differed)', '2 of 3 scripted replays passed'],
   );
   // The Verifier route names no Step; the replay route found no Step whose
   // difference separates passing from failing (write_file answered alike everywhere).
   assert.deepEqual(
     result.decidingSteps.map((entry) => [entry.kind, entry.actions, entry.evidence]),
     [
-      ['verifier', [], { kind: 'verifier', repeats: ['fail', 'pass', 'fail', 'pass', 'fail'] }],
+      ['verifier', [], { kind: 'verifier', repeats: ['pass', 'fail', 'pass', 'fail', 'pass'] }],
       [
         'none',
         [],

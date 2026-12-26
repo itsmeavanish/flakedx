@@ -6,8 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, type Server } from 'node:http';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
+import { AGENT_PROFILE_VERSION } from '../agent/index.ts';
 import { utcDate } from '../providers/index.ts';
-import { runDiagnose, type Diagnosis } from './index.ts';
+import { readTape, TapeWriter, type SampleStarted } from '../tape/index.ts';
+import { deriveState, otherAgentProfiles, runDiagnose, type Diagnosis } from './index.ts';
 import { diagnosisToHtml, diagnosisToMarkdown } from '../report/index.ts';
 import { LOCK_NAME } from './index.ts';
 import { FLAKEDX_VERSION } from './index.ts';
@@ -121,6 +123,26 @@ function makeOutDir(t: T): string {
 
 function readJson(file: string): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+}
+
+/**
+ * Writes a finished Sample's Tape again from its own events, with another Agent
+ * profile in its first: a sound chain, as the code of that profile would have
+ * left it.
+ */
+async function recordAs(services: Services, sampleDir: string, agentProfileVersion: string): Promise<void> {
+  const read = await readTape(sampleDir, services);
+  assert.equal(read.ok, true);
+  const first = read.events[0];
+  assert.ok(first?.kind === 'sample_started');
+  const later = read.events.slice(1).map((event) => [event.kind, event.data] as const);
+  fs.rmSync(path.join(sampleDir, 'events.jsonl'));
+  const writer = await TapeWriter.open({
+    sampleDir,
+    services,
+    started: { ...(first.data as unknown as SampleStarted), agentProfileVersion },
+  });
+  for (const [kind, data] of later) await writer.append(kind, data);
 }
 
 test('a Diagnosis collects k valid Runs, writes every artifact, and releases the lock', async (t) => {
@@ -288,6 +310,36 @@ test('a changed Task hash or FlakeDx version is refused on resume', async (t) =>
     runDiagnose({ taskDir, resumeDir: first.diagnosisDir, services: realTimeServices(47) }),
     /recorded by FlakeDx 9\.9\.0/,
   );
+});
+
+test('a resume refuses Samples another Agent profile recorded, before it takes the lock or rewrites anything', async (t) => {
+  // Until 2026-12-26 a resume checked the Task hash and the FlakeDx version and
+  // never the profile each Tape records, so Runs of two Agents could be pooled
+  // under one Attribution that named only one (independent review, finding 5).
+  const taskDir = makeTaskDir(t);
+  const outDir = makeOutDir(t);
+  const first = await runDiagnose({ taskDir, outDir, k: 2, services: realTimeServices(51) });
+  assert.equal(first.exitCode, 0);
+  const samples = fs.readdirSync(path.join(first.diagnosisDir, 'samples')).sort();
+  const [kept, reRecorded] = samples as [string, string];
+  await recordAs(realTimeServices(52), path.join(first.diagnosisDir, 'samples', reRecorded), 'a1');
+
+  // The state reads what each Tape says: one Sample of another profile.
+  const state = await deriveState(virtualServices(), first.diagnosisDir);
+  assert.deepEqual(otherAgentProfiles(state, AGENT_PROFILE_VERSION), ['a1']);
+  // Refused with both profiles named; nothing ran, nothing was rewritten, no lock is left.
+  const before = fs.readdirSync(first.diagnosisDir).sort();
+  await assert.rejects(
+    runDiagnose({ taskDir, resumeDir: first.diagnosisDir, services: realTimeServices(53) }),
+    /1 of this Diagnosis's 2 Samples was recorded by FlakeDx's reference Agent at profile a1, not by the reference Agent at profile a2 that is running now; a Diagnosis is of one Agent, so start a new Diagnosis instead/,
+  );
+  assert.deepEqual(fs.readdirSync(first.diagnosisDir).sort(), before);
+  assert.equal(fs.existsSync(path.join(first.diagnosisDir, LOCK_NAME)), false);
+  // The other Sample's Tape is as it was.
+  const again = await deriveState(virtualServices(), first.diagnosisDir);
+  const profiles = (samples: readonly { sampleId: string; agentProfileVersion: string | null }[]): string[] =>
+    samples.map((sample) => `${sample.sampleId} ${sample.agentProfileVersion}`).sort();
+  assert.deepEqual(profiles(again.samples), [`${kept} ${AGENT_PROFILE_VERSION}`, `${reRecorded} a1`].sort());
 });
 
 test('a live lock refuses a resume unless forced', async (t) => {
@@ -605,7 +657,7 @@ test('a Task with a deterministic Verifier reports no Run unstable, whatever the
   const diagnosis = outcome.diagnosis;
   assert.equal(diagnosis.completeness.reachedStage, '1a');
   assert.ok(diagnosis.stage0.fails >= 1, 'the mix must include a failing Run');
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   const record = readReverify(outcome.diagnosisDir);
   assert.equal(record.length, 4);
   for (const entry of record) assert.equal(entry['unstable'], false);
@@ -628,7 +680,7 @@ test('an all-fail Task still runs stage 1a, per the procedure', async (t) => {
   const diagnosis = outcome.diagnosis;
   assert.equal(diagnosis.completeness.reachedStage, '1a');
   assert.equal(diagnosis.stage0.fails, 2);
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   // Nothing is unstable and stages 1b and 2 did not run: no verdict is possible yet.
   assert.equal(diagnosis.attribution?.value, 'undetermined');
   assert.deepEqual(diagnosis.runs.map((run) => run.verdict), [null, null]);
@@ -665,7 +717,7 @@ test('a Task that is not flaky stops at stage 0 even when asked for 1a', async (
   assert.equal(outcome.exitCode, 0);
   const diagnosis = outcome.diagnosis;
   assert.deepEqual(diagnosis.completeness, { complete: true, reachedStage: '0', reason: null });
-  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [] });
+  assert.deepEqual(diagnosis.reverify, { flakyVerifier: false, unstableRuns: [], notRechecked: [] });
   assert.equal(fs.existsSync(path.join(outcome.diagnosisDir, 'experiments', 'reverify.json')), false);
   const stages = readJson(path.join(outcome.diagnosisDir, 'state.json'))['stages'] as Record<
     string,
@@ -1143,4 +1195,55 @@ test('a resumed --max-stage 1b Diagnosis reuses the replays record and never rep
     assert.equal((entry['samples'] as unknown[]).length, 3);
     assert.equal(entry['anyPass'], false);
   }
+});
+
+test('a replays record that disagrees with a replay\u2019s Tape is not trusted: the stage runs again from what the Tapes say', async (t) => {
+  // Until 2026-12-26 each replay's answers and cost were read from its Tape and
+  // its outcome from the record, so a record edited from fail to pass moved a
+  // Run from Model to Environment (direct) while the Tape beside it still
+  // recorded a failing Verifier (independent review, finding 10).
+  const taskDir = fileURLToPath(new URL('../../tasks/model-stochastic-a', import.meta.url));
+  const outDir = makeOutDir(t);
+  // To the end: a Model verdict needs the Probe to have ruled out a steered key.
+  const first = await runDiagnose({
+    taskDir,
+    outDir,
+    k: 6,
+    scriptedReplays: 3,
+    services: realTimeServices(66),
+  });
+  assert.equal(first.exitCode, 0);
+  assert.equal(first.diagnosis.attribution?.value, 'model');
+
+  // The record says one replay passed; every replay's Tape says it failed.
+  const edited = readReplays(first.diagnosisDir);
+  const samples = edited[0]!['samples'] as Array<Record<string, unknown>>;
+  samples[0]!['outcome'] = 'pass';
+  edited[0]!['anyPass'] = true;
+  fs.writeFileSync(path.join(first.diagnosisDir, 'experiments', 'replays.json'), JSON.stringify(edited));
+
+  const lines: string[] = [];
+  const again = await runDiagnose({
+    taskDir,
+    resumeDir: first.diagnosisDir,
+    services: realTimeServices(67),
+    onProgress: (line) => lines.push(line),
+  });
+  assert.equal(again.exitCode, 0);
+  assert.ok(lines.includes('stage 1b: the experiment record on disk disagrees with a replay Tape; the stage runs again'));
+  assert.equal(lines.includes('it is reused'), false);
+  // The stage ran again and wrote what its Tapes say: nothing passed.
+  assert.ok(again.diagnosis.replays !== null);
+  assert.equal(again.diagnosis.replays.entries.length, edited.length);
+  assert.deepEqual(again.diagnosis.replays.entries.map((entry) => entry.passes), edited.map(() => 0));
+  assert.equal(again.diagnosis.attribution?.value, 'model');
+  for (const entry of readReplays(first.diagnosisDir)) assert.equal(entry['anyPass'], false);
+
+  // A replay Tape that cannot be read says nothing the record can lean on either.
+  const replaysDir = path.join(again.diagnosisDir, 'experiments', 'replays');
+  const parent = String(readReplays(first.diagnosisDir)[0]!['parentSampleId']);
+  fs.rmSync(path.join(replaysDir, parent, '1'), { recursive: true });
+  const redone = await runDiagnose({ taskDir, resumeDir: first.diagnosisDir, services: realTimeServices(68) });
+  assert.equal(redone.exitCode, 0);
+  assert.equal(fs.existsSync(path.join(replaysDir, parent, '1', 'events.jsonl')), true);
 });

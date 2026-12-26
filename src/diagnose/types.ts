@@ -158,8 +158,12 @@ export interface DiagnosisProbe {
   readonly materialOnFailingPaths: readonly string[];
   /** Those same material keys, with their pooled differing answers. */
   readonly material: readonly DiagnosisProbeMaterial[];
-  /** The Detection limit over the failing-path repetitions (`probeFailingReps`). */
-  readonly detectionLimit: DetectionLimitTrials;
+  /**
+   * The Detection limit over the fewest live repetitions any probed key on a
+   * failing path received; null when none was probed. Until 2026-12-26 it was
+   * the configured count, printed even when nothing ran (review, finding 8).
+   */
+  readonly detectionLimit: DetectionLimitTrials | null;
 }
 
 /** The Detection limit over a number of trials (contracts section 16). */
@@ -177,7 +181,7 @@ export interface ModelTrials {
   readonly replays: number;
   /** The Probe's live answers at the Request keys on the Run's path. */
   readonly liveProbes: number;
-  /** The answers already on the Tapes for those keys. */
+  /** The answers already on the Tapes for those keys, less this Run's own replays': each of those is counted once, as the replay it is (amended 2026-12-26). */
   readonly recordedAnswers: number;
 }
 
@@ -233,11 +237,18 @@ export interface AnswerView {
   readonly stateDigest: string | null;
 }
 
-/** An Action a Model took next: a tool and its arguments; null when the Run ended instead. */
+/** An Action a Model took next: a tool and its arguments; null when its next decision asked for none. */
 export interface NextActionView {
   readonly tool: string;
   readonly args: JsonValue;
 }
+
+/**
+ * Why a Run's Model took no next Action (contracts section 18, amended
+ * 2026-12-26): it replied, its next decision could not be executed, the Run
+ * ended, or the Run stopped at its Step limit before it could decide again.
+ */
+export type NoNextAction = 'reply' | 'malformed' | 'ended' | 'step-limit';
 
 /** One Step that separates a failing Run from its passing replays. */
 export interface StepSeparation {
@@ -276,12 +287,22 @@ export type DecidingStepEvidence =
       readonly failingAnswer: AnswerView;
       /** Each passing Run's materially different answer to the same Request key. */
       readonly answerSplit: readonly { readonly sampleId: string; readonly answer: AnswerView }[];
-      /** What the failing Run did next. */
+      /**
+       * What the failing Run did next: the first Action of its first decision
+       * after the answer. Null when that decision asked for none — or, in a
+       * Diagnosis written before 2026-12-26, when the Run ended; until then an
+       * Action requested in the same decision as the call was also read here,
+       * before the answer existed.
+       */
       readonly failingNextAction: NextActionView | null;
+      /** Why `failingNextAction` is null, when it is; absent beside an Action, and in every Diagnosis written before 2026-12-26. */
+      readonly failingNoNextAction?: NoNextAction;
       /** What each passing Run that asked the same key did next. */
       readonly passingNextActions: readonly {
         readonly sampleId: string;
         readonly nextAction: NextActionView | null;
+        /** Why `nextAction` is null, when it is; absent beside an Action, and in every Diagnosis written before 2026-12-26. */
+        readonly noNextAction?: NoNextAction;
       }[];
     }
   /** No Deciding step, and why: `replay` when a replay passed yet no Step separates passing from failing; `model` for a Model verdict, which names none in this tier. */
@@ -336,7 +357,18 @@ export interface Diagnosis {
   readonly request: { readonly config: DiagnoseConfig };
   readonly completeness: { readonly complete: boolean; readonly reachedStage: Stage; readonly reason: string | null };
   readonly stage0: Stage0;
-  readonly reverify: { readonly flakyVerifier: boolean; readonly unstableRuns: string[] };
+  /**
+   * Stage 1a's finding (contracts section 18, amended 2026-12-26). Until then
+   * `flakyVerifier` was false whenever no re-check was unstable, including
+   * when none could be made, and the reports read that as "stable".
+   */
+  readonly reverify: {
+    /** Whether any re-checked Run's verdict did not reproduce. Null when the stage ran and no Run could be re-checked: a finding the stage could not make. False when the stage did not run. */
+    readonly flakyVerifier: boolean | null;
+    readonly unstableRuns: string[];
+    /** The Runs the stage could not re-check, their final workspace being beyond restore. Absent in a Diagnosis written before 2026-12-26, where none was. */
+    readonly notRechecked?: readonly string[];
+  };
   readonly replays: DiagnosisReplays | null;
   readonly probe: DiagnosisProbe | null;
   readonly runs: DiagnosisRun[];

@@ -8,6 +8,7 @@ import type {
   DiagnosisDecidingStep,
   Divergence,
   ModelTrials,
+  NoNextAction,
 } from '../diagnose/index.ts';
 
 /**
@@ -114,6 +115,82 @@ export function hasModelVerdict(diagnosis: Diagnosis): boolean {
 
 // ---- where a Model verdict's Run first differs (ticket 26) --------------------
 
+/**
+ * Why a Run's Model took no next Action, as the Reaction split shows it. An
+ * absent reason is a Diagnosis written before 2026-12-26, when a null there
+ * meant only that the Run ended.
+ */
+export function noNextActionText(reason: NoNextAction | undefined): string {
+  switch (reason) {
+    case 'reply':
+      return 'nothing — it replied with no tool call';
+    case 'malformed':
+      return 'nothing — its next decision could not be executed';
+    case 'step-limit':
+      return 'nothing — the Run stopped at its Step limit';
+    default:
+      return 'nothing — the Run ended';
+  }
+}
+
+/**
+ * Stage 1a's two sentences: what was re-checked, and what the re-checks
+ * showed. Never "every Run" or "stable" while a Run was not re-checked
+ * (review, finding 4): until 2026-12-26 a stage that could restore no
+ * workspace printed the whole experiment — "every Run's verdict reproduced
+ * over five re-checks" — over nothing.
+ */
+export function reverifySaid(
+  reverify: Diagnosis['reverify'],
+  runs: number,
+): { readonly whatRan: string; readonly finding: string } {
+  const notRechecked = reverify.notRechecked ?? [];
+  const rechecked = runs - notRechecked.length;
+  const one = notRechecked.length === 1;
+  const whatRan =
+    notRechecked.length === 0
+      ? "Every Run's final workspace was restored and the Verifier ran five more times, each from a fresh restore and a fresh seed."
+      : rechecked === 0
+        ? "No Run's final workspace could be restored from what the Verifier left behind, so the Verifier was re-checked on none."
+        : `${rechecked} of ${runs} Runs' final workspaces were restored and the Verifier ran five more times on each, from a fresh ` +
+          `restore and a fresh seed; ${notRechecked.length} ${one ? 'was' : 'were'} beyond restore, so not re-checked.`;
+  const finding =
+    reverify.flakyVerifier === null
+      ? 'The Verifier is neither shown stable nor shown flaky: no re-check was made.'
+      : reverify.flakyVerifier
+        ? `The Verifier is flaky: ${reverify.unstableRuns.length} of ${runs} Runs' verdicts did not reproduce over five re-checks each.`
+        : notRechecked.length === 0
+          ? "The Verifier is stable: every Run's verdict reproduced over five re-checks from a fresh restore."
+          : `Every re-checked verdict reproduced (${rechecked} of ${runs} Runs); the ${notRechecked.length} not re-checked ${one ? 'is' : 'are'} shown neither way.`;
+  return { whatRan, finding };
+}
+
+/**
+ * The Deciding step of a Verifier route (contracts section 21, amended
+ * 2026-12-26). The route holds whenever the Verifier's verdict on the Run's
+ * final workspace did not reproduce; which way it did not reproduce is said,
+ * because the two read very differently. Until 2026-12-26 every such Step read
+ * "The workspace was not the difference; the Verifier was", which only the
+ * first case supports (review, finding 2).
+ */
+export function verifierStepSaid(repeats: readonly string[]): string {
+  const r = repeats.length;
+  // Only a failing Run has a Deciding step: a re-check that passed is one that differed from the Run's verdict.
+  const passed = repeats.filter((one) => one === 'pass').length;
+  if (r === 0) return 'verifier: no Step. The Verifier could not be re-checked on this workspace.';
+  if (2 * passed > r) {
+    return (
+      `verifier: no Step. The Verifier passed the Run's final workspace in ${passed} of ${r} re-checks: ` +
+      'the workspace was acceptable to it, and its verdict here was the difference.'
+    );
+  }
+  return (
+    `verifier: no Step. The Verifier's verdict did not reproduce — it passed the Run's final workspace in ` +
+    `${passed} of ${r} re-checks and failed it in ${r - passed} — but most re-checks confirm the failure: ` +
+    "a lenient Verifier can let wrong work through, and the failure may be the work's."
+  );
+}
+
 /** What the comparison is and is not, said after it; the lead says where it is read from. */
 export const DIVERGENCE_NOTE =
   'Read from the Tapes: the earliest Step at which the Run differs from every passing Run that reached it. A difference, not a demonstrated cause.';
@@ -166,7 +243,8 @@ export function divergenceSaid(divergence: Divergence): {
     case 'malformed':
       return {
         ...at('at'),
-        after: ` this Run made ${divergence.run}, where every passing Run that reached it went on (${many}).`,
+        // "Did otherwise", as the reply case says: a passing Run that reached the Step may have replied there (review, finding 13).
+        after: ` this Run made ${divergence.run}, where every passing Run that reached it did otherwise (${many}).`,
       };
     default:
       return {
@@ -189,14 +267,47 @@ export function detectionLimitText(
   return `Detection limit over ${limit.trials} trials${trialsInWords}: ${limitRates(limit)}`;
 }
 
+/**
+ * What Stage 2 asked, in one sentence, from the counts (contracts section 21,
+ * amended 2026-12-26): every key, some of them with the rest named, or none.
+ * Until then the section opened with "every recorded question … was asked
+ * again" whether or not any was (review, finding 8).
+ */
+export function probeAskedSaid(probe: NonNullable<Diagnosis['probe']>): string {
+  const asked = probe.keys - probe.byClass.unprobed;
+  const how =
+    ' — the pre-state restored, the tool executed live, a fresh restore and a fresh draw seed each time — ' +
+    'and the answers pooled with every answer the Tapes already held';
+  if (probe.byClass.unprobed === 0) return `Every recorded question to an opaque tool was asked of the Environment again${how}`;
+  if (asked === 0) {
+    return (
+      `No recorded question to an opaque tool was asked of the Environment again: all ${probe.keys} Request ` +
+      `${probe.keys === 1 ? 'key was' : 'keys were'} not probed, and nothing was executed live`
+    );
+  }
+  return (
+    `${asked} of ${probe.keys} recorded questions to opaque tools were asked of the Environment again${how}; ` +
+    `${probe.byClass.unprobed} ${probe.byClass.unprobed === 1 ? 'was' : 'were'} not probed`
+  );
+}
+
 /** The Probe's Detection limit: over the live repetitions each key on a failing path got, not over trials. */
 export function probeLimitText(limit: { readonly trials: number; readonly at50: number; readonly at95: number }): string {
   return `Detection limit over ${limit.trials} live repetitions per failing-path key: ${limitRates(limit)}`;
 }
 
-/** The two rates a Detection limit is made of: the one missed half the time, and the one missed in 19 of 20. */
+/**
+ * The two rates a Detection limit is made of: the one missed half the time,
+ * and the one found in 19 of 20 Diagnoses — `(1 − at95)^trials` is 0.05 — so
+ * missed about once in 20. Until 2026-12-26 the second clause read "…, at95
+ * in 19 of 20 diagnoses" under the first clause's verb, which said the
+ * opposite (review, finding 6).
+ */
 function limitRates(limit: { readonly at50: number; readonly at95: number }): string {
-  return `a misbehaviour rate of ${fixed(limit.at50)} would still be missed half the time, ${fixed(limit.at95)} in 19 of 20 diagnoses.`;
+  return (
+    `a misbehaviour rate of ${fixed(limit.at50)} would still be missed half the time; ` +
+    `a rate of ${fixed(limit.at95)} would be missed about once in 20 diagnoses.`
+  );
 }
 
 /** What a Model verdict's trials count, as a list: "12 replays, 0 live probes, 0 recorded answers …"; null when the count is not recorded. */
@@ -204,7 +315,7 @@ export function trialsNamed(trials: ModelTrials | null): string | null {
   if (trials === null) return null;
   return (
     `${trials.replays} replays, ${trials.liveProbes} live probes, ` +
-    `${trials.recordedAnswers} recorded answers at the Request keys on this Run's path`
+    `${trials.recordedAnswers} recorded answers at the Request keys on this Run's path that were not a replay's`
   );
 }
 
@@ -275,7 +386,9 @@ export function agreementText(diagnosis: Diagnosis): string {
   const withSteps = perRun.filter((one) => one.actions.length > 0);
   const pending = failing.filter((sampleId) => !decided.includes(sampleId));
   const pendingText =
-    pending.length === 0 ? '' : ` (${pending.map((sampleId) => `Run ${sampleId}`).join(', ')} has no verdict yet.)`;
+    pending.length === 0
+      ? ''
+      : ` (${pending.map((sampleId) => `Run ${sampleId}`).join(', ')} ${pending.length === 1 ? 'has' : 'have'} no verdict yet.)`;
   const agree = perRun.every((one) => sameActions(one.actions, perRun[0]?.actions ?? []));
   if (agree) {
     return withSteps.length > 0
@@ -290,6 +403,18 @@ export function agreementText(diagnosis: Diagnosis): string {
 }
 
 // ---- the cost ----------------------------------------------------------------
+
+/**
+ * Why a Diagnosis is incomplete, as the words after "Incomplete:": the reason
+ * with "stopped by" before it — unless the reason already says so, as the
+ * orchestrator's own phrase for a failure does ("stopped by a failure"), which
+ * printed as "stopped by stopped by a failure" until 2026-12-26 (review,
+ * finding 16).
+ */
+export function incompleteBecause(reason: string | null): string {
+  const why = reason ?? 'the unknown';
+  return /^(stopped|halted|cut|aborted)\b/.test(why) ? why : `stopped by ${why}`;
+}
 
 /**
  * The cost in words (ticket 27). The duration line says exactly what it

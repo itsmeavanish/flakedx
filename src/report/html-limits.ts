@@ -1,7 +1,7 @@
 import type { Diagnosis } from '../diagnose/index.ts';
 import { escapeText } from './escape.ts';
 import { stat, statsTable } from './html-parts.ts';
-import { costText, fixed, hasModelVerdict, stageAtLeast, trialsNamed } from './wording.ts';
+import { costText, fixed, hasModelVerdict, incompleteBecause, stageAtLeast, trialsNamed } from './wording.ts';
 
 /**
  * What the Diagnosis does not claim: the caveats with their reasons, the
@@ -33,7 +33,8 @@ export function detectionLimitSection(diagnosis: Diagnosis): string {
   for (const one of modelVerdicts) {
     rows.push(limitRow(`Run ${one.sampleId}'s Model verdict`, one.detectionLimit!, trialsNamed(one.trials) ?? 'trials not itemised'));
   }
-  if (diagnosis.probe !== null && diagnosis.probe.keys > 0) {
+  // The Probe's limit, only when a key on a failing path was probed at all.
+  if (diagnosis.probe !== null && diagnosis.probe.detectionLimit !== null) {
     rows.push(limitRow('The Probe, per Request key on a failing path', diagnosis.probe.detectionLimit, 'live repetitions'));
   }
   // With a Model verdict present, Stage 0's own limit yields to it.
@@ -145,7 +146,7 @@ function stagesNotRun(diagnosis: Diagnosis): string | null {
   if (missing.length === 0) return null;
   let said: string;
   if (!completeness.complete) {
-    said = `This Diagnosis stopped by ${completeness.reason ?? 'the unknown'} at stage ${reached}, so the findings of ${stageList(missing)} are not here.`;
+    said = `This Diagnosis ${incompleteBecause(completeness.reason)} at stage ${reached}, so the findings of ${stageList(missing)} are not here.`;
   } else if (stage0.fails === 0) {
     said = `${stageList(missing, 'Stage', 'Stages')} did not run. No Run failed, so there was nothing to attribute.`;
   } else {

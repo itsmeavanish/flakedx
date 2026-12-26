@@ -22,12 +22,21 @@ export function runsSection(diagnosis: Diagnosis): string {
     .join('\n');
 }
 
-/** Where the full record of each Sample is: its Tape, named by Sample, so a reader can go from a Step to everything the Model was shown. */
+/**
+ * Where the full record of each Sample is: its Tape, named by Sample, so a
+ * reader can go from a Step to everything the Model was shown. The two kinds
+ * live in two places (contracts section 17): a Run or a Void under
+ * `samples/`, a Scripted replay under `experiments/replays/<Run>/<n>/`.
+ */
 function tapesLine(tapes: readonly string[]): string {
   if (tapes.length === 0) return '';
-  return `<p class="legend">Tapes, the full record of every Sample (Runs, and Voids and replays too), one directory each under <code>samples/</code>: ${tapes
-    .map((sampleId) => `<code>${escapeText(sampleId)}</code>`)
-    .join(', ')}</p>`;
+  return (
+    '<p class="legend">Tapes, the full record of every Sample. Each Run and each Void is one directory under ' +
+    '<code>samples/</code>; each Scripted replay is under <code>experiments/replays/&lt;Run&gt;/&lt;n&gt;/</code>, ' +
+    `beside the Run it replays. Stage 0's Samples in collection order, then the replays: ${tapes
+      .map((sampleId) => `<code>${escapeText(sampleId)}</code>`)
+      .join(', ')}</p>`
+  );
 }
 
 /** One Run, by its place among the Diagnosis's Runs: its heading, then one folded block per Step. */

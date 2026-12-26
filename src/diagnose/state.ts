@@ -36,6 +36,8 @@ export interface SampleSummary {
   readonly durationMs: number;
   /** The `sample_finished` event's timestamp: the collection order. */
   readonly finishedAtMs: number;
+  /** The Agent profile its `sample_started` records; null when the Tape records none. */
+  readonly agentProfileVersion: string | null;
 }
 
 /** What one finished Sample's Tape says it spent. */
@@ -119,6 +121,18 @@ export function finishedCost(read: TapeReadResult): SampleCost | null {
   };
 }
 
+/**
+ * A Tape's `sample_finished` outcome, `pass` or `fail`. Null when the Tape
+ * does not finish with one: a Void, an unfinished Sample, or one that does
+ * not verify through to its end.
+ */
+export function finishedOutcome(read: TapeReadResult): Outcome | null {
+  const last = read.events[read.events.length - 1];
+  if (last === undefined || last.kind !== 'sample_finished') return null;
+  const outcome = (last.data as { outcome?: unknown }).outcome;
+  return outcome === 'pass' || outcome === 'fail' ? outcome : null;
+}
+
 /** A Tape's `sample_finished` summary, or null when there is none to trust. */
 function summarise(read: TapeReadResult): SampleSummary | null {
   const started = read.events[0];
@@ -128,7 +142,7 @@ function summarise(read: TapeReadResult): SampleSummary | null {
   const cost = finishedCost(read);
   if (cost === null) return null;
   const data = last.data as { outcome: Outcome | null; void: string | null; incomplete: boolean };
-  const begun = started.data as { sampleId: string; kind: SampleKind };
+  const begun = started.data as { sampleId: string; kind: SampleKind; agentProfileVersion?: unknown };
   return {
     sampleId: begun.sampleId,
     kind: begun.kind,
@@ -139,7 +153,24 @@ function summarise(read: TapeReadResult): SampleSummary | null {
     tokens: cost.tokens,
     durationMs: cost.durationMs,
     finishedAtMs: last.t,
+    agentProfileVersion: typeof begun.agentProfileVersion === 'string' ? begun.agentProfileVersion : null,
   };
+}
+
+/**
+ * The Agent profiles the finished Samples' Tapes record other than `profile`,
+ * each once, in the order the Samples finished in; `null` is a Tape that
+ * records none. One Diagnosis is the Runs of one Agent (contracts section 17):
+ * a resume refuses a directory where this is not empty.
+ */
+export function otherAgentProfiles(state: DerivedState, profile: string): (string | null)[] {
+  const others: (string | null)[] = [];
+  for (const sample of state.samples) {
+    if (sample.agentProfileVersion !== profile && !others.includes(sample.agentProfileVersion)) {
+      others.push(sample.agentProfileVersion);
+    }
+  }
+  return others;
 }
 
 function prefixRequests(read: TapeReadResult): number {
@@ -212,5 +243,6 @@ function sampleSummaryJson(sample: SampleSummary): JsonValue {
     tokens: sample.tokens,
     durationMs: sample.durationMs,
     finishedAtMs: sample.finishedAtMs,
+    agentProfileVersion: sample.agentProfileVersion,
   };
 }

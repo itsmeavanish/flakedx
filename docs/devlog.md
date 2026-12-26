@@ -700,3 +700,221 @@ counts it alone, yesterday's charges reading as what they are.
 **What it has not done.** It has not been run against a real Model. There is
 no live result file anywhere yet: the k = 8 evidence of the control and of
 the Flaky Verifier Task is the next step, and it waits for the request window.
+
+## 2026-12-26 — the procedure reviewed from outside: eighteen findings
+
+Before the submission is written up, the procedure got the review a claim
+needs. A separate agent session (PR #14) was given the specification, the
+contracts and the code, and one brief: find where the procedure says more
+than it measured. It found eighteen places. Each finding names the lines it
+lives on, the smallest input that shows it, and a script that runs that input.
+Three of the scripts run Tasks end to end. One takes the real profile-a1 code
+out of this repository's history and resumes its Diagnosis with today's. The
+review is at `.scratch/flakedx-v1/reviews/procedure-review.md`; the answer to
+it is PR #16.
+
+Fifteen are fixed. Three are not, and say why at the end.
+
+### Where a verdict was wrong
+
+**The Reaction split counted an Action the Model had asked for before the
+answer existed (findings 1 and 3).** A Step is one decision and the Actions it
+asked for. When the call whose answer differed was not the last Action of its
+Step, the split took the next Action of that Step as "what the Model did
+next". That Action was requested in the same response as the call; the loop
+had not run the call yet. So a failing Run whose answer differed, and whose
+write beside the call differed too, was Environment (indirect). The
+reviewer's end-to-end Task puts a `write_file` beside the lookup, its content
+drawn from the Model's own rng: 5 of 10 Runs failed, and all 5 were called
+steered at Step 1. In the first of them the failing Run had the *good* answer.
+
+The same function skipped every later Step without Actions. A Run cut off at
+its Step limit, or one whose next decision was malformed, read "nothing — the
+Run ended"; and `null` differs from every Action, so that was a Reaction split
+as well.
+
+A reaction is now the Model's next decision, and only in a later Step. A Run
+that ended there, stopped at its Step limit, or whose next decision could not
+be executed has no Reaction split, and the Model verdict's caveat says which of
+the three it was. On the malformed case I went further than the review asked.
+It proposed counting it as a reaction, wrongly made. A decision that produced
+no Action shows nothing on a Tape that changed with the answer, so it is no
+reaction. The reviewer's Step-limit fixture made me choose: after the fix it
+read Model, but its Run's next decision was malformed rather than absent.
+
+### Where a true rule said something false
+
+**A Verifier that passes wrong work (finding 2).** The Verifier route is the
+first row of the verdict table: a failing Run whose verdict did not reproduce
+is Environment (direct). That covers two opposite situations. A Verifier that
+fails good work, like the seeded Flaky Verifier. And one that usually fails
+the workspace but sometimes lets it through: the re-checks mostly *confirm*
+the failure, and the report still said "The workspace was not the difference;
+the Verifier was", sending the reader to fix a Verifier while the wrong answer
+stayed.
+
+The review proposed that the route require a majority of contradicting
+re-checks. I did not adopt it. In the re-checks alone a Verifier that fails
+good work and one that passes bad look the same; which one it is turns on
+whether the work is right, and only the Verifier says that. A majority rule
+trades one misreading for its mirror image at about the same rate, and makes
+the seeded Flaky Verifier Task, Environment (direct) by design, come out wrong
+in about one replicate in six. By the project's own definition the Verifier's
+draw is what made the Outcome vary, so the route holds either way. The
+reviewer says the same in their own section 4: the rule is the spec author's
+to settle.
+
+What was false was the claim. The Deciding step now states the split, most
+re-checks accepted the workspace or most confirmed the failure, and in the
+second case the verdict carries a caveat that a lenient Verifier can let wrong
+work through, so the work may be the Model's. Of the reviewer's six pin tests,
+the one for this finding is the one that stays red.
+
+The suite's shared fixture had hidden it. Every unstable Run in the tests
+flipped two of five re-checks, a minority: every "flaky Verifier" in the suite
+was a lenient one. It now flips three, the seeded direction, and the lenient
+case has a test of its own.
+
+### Where a report described an experiment that did not run
+
+**Stage 1a over nothing (finding 4).** When a Run's final workspace cannot be
+restored, Stage 1a records zero re-checks for it. Any Verifier that rewrites a
+file the snapshot held does this: a log, a lockfile. With nothing unstable the
+section printed the whole experiment, "Every Run's final workspace was
+restored and the Verifier ran five more times", "The Verifier is stable", and
+a rate of unstable verdicts over nothing, because `flakyVerifier` was `false`
+whenever nothing was unstable, including when nothing could be checked. It is
+`null` there now, the Diagnosis carries which Runs were not re-checked, and
+both reports write the section from the counts: "3 of 4 Runs re-checked …; 1
+Run could not be restored", and never "every Run" or "stable" while one is
+missing.
+
+**Stage 2 over repetitions that never happened (finding 8).** The section
+opened with "Every recorded question to an opaque tool was asked of the
+Environment again" whether or not any was, and printed "Detection limit over
+20 live repetitions" taken from the configuration. The seeded
+`flaky-verifier-a` asks no opaque tool at all, and printed a limit over
+nothing. The opening sentence is written from the counts now, and the limit is
+over the live repetitions that ran, and absent when none did.
+
+Two of these were in the suite's own fixtures, which is why the suite could
+not see them. One test pinned "over 3 live repetitions" above a fixture that
+had run two. Another pinned a limit for a Task where nothing is ever asked.
+Both fixtures were built the way the code thought. The review says so in its
+own section on tests that share the implementation's assumptions.
+
+### Where a number was wrong
+
+**The Detection-limit sentence read backwards (finding 6).** "A rate of 0.2209
+would be missed in 19 of 20 diagnoses." One verb governed both numbers, so the
+sentence said the opposite of what `at95` means: `(1 − 0.2209)^12` is 0.05, so
+that rate is *found* in 19 of 20. The HTML page's own limit section said it
+correctly, beside a verdict row that said it wrongly. Five tests pinned the
+sentence word for word. It errs against the tool, which is the forgiving
+direction, and it was in every report and in the committed live evidence.
+
+**Each replay counted twice (finding 7).** A Model verdict's limit is over its
+replays, its live probes and the recorded answers at its path's keys. The
+Probe's pool holds each replay's answer with the rest, so every replay was a
+replay and also a recorded answer. The reviewer's run: a limit over 102 trials
+where 90 executions had observed the key. Now each execution counts once, and
+the sentence says which answers it takes, "the recorded answers at the Request
+keys on this Run's path that were not a replay's". An end-to-end test had the
+double count in its own comment, "two Runs' and six replays'", and pinned 14
+trials where 11 executions ran.
+
+### Where the apparatus trusted the wrong thing
+
+**Two Agents under one Attribution (finding 5).** Every Tape has said which
+Agent profile produced it since the format's first commit, and nothing under
+`src/diagnose/` read it. The version gate did not see a profile change either:
+the package has read 0.1.0 across a1 and a2. So a Diagnosis begun under one
+profile could be finished under another, its Runs pooled under one pass rate,
+its caveat naming only the profile running now. The reviewer showed it with
+the real a1 code. A resume now refuses before it takes the lock, naming both
+profiles: "3 of this Diagnosis's 3 Samples were recorded by FlakeDx's reference
+Agent at profile a1, not by the reference Agent at profile a2 that is running
+now".
+
+**The replay record over its own Tapes (finding 10).** `state.json` is "a cache
+derived from the Tapes on every resume, never trusted over them". The replays
+were the one experiment with Tapes, and the one whose result came from a
+record: its answers and its cost were read from the Tape, its outcome from
+`replays.json`. One field edited from `fail` to `pass` moved a Run from Model
+to Environment (direct) while the Tape beside it recorded a failing Verifier.
+The outcome is read from the Tape now, and a record that disagrees with a
+replay's Tape, or whose Tape cannot be read, makes the stage run again. It
+costs no request.
+
+### The smaller ones
+
+- **What "material" rests on (finding 11).** The Probe classes a key by the
+  canonical form of its answers, and that form lets a bare date, a long numeric
+  id and a difference of case through. A tool that prints a request id makes
+  its key semantic, and a steered verdict can follow from a number nobody
+  needs to read. The class is right by the contract, and no report said so. One
+  caveat per Diagnosis says it now. I put it once in the Diagnosis's caveats
+  and not beside every steered verdict, as the review suggested: it is a
+  property of the experiment, not of a Run, and five steered Runs would
+  otherwise say it five times.
+- A steered Deciding step named every Action of its Step, not the one whose
+  answer differed (finding 12, the steered route).
+- Where a passing Run had replied, the divergence said every passing Run "went
+  on"; it says "did otherwise" (13).
+- "Incomplete: stopped by stopped by a failure" (16).
+- The Tapes legend pointed replay Tapes at `samples/`; they live under
+  `experiments/replays/<Run>/<n>/` (17).
+- "Run s-f2, Run s-f3 has no verdict" (18).
+- A steered verdict on a Run whose Verifier could not be re-checked carried no
+  word of the route that went untested, where the Model verdict on the same
+  Run did (9).
+
+### Not done
+
+- **Finding 12, the replay route.** A Deciding step by that route still names
+  every Action of its Step. Naming only the Actions whose answers differ needs
+  a rule for a replay that never reached the Step, and it changes what the
+  benchmark scores as `decidingActual`. Every committed Task has single-Action
+  Steps, and the sentence is true as it stands. Open for the first Task that
+  needs it.
+- **Finding 14.** A Run's command times out; a passing replay succeeds; a
+  failing one fails with another error. The failing replay differs from the
+  Run, so the Step does not separate. The spec's sentence allows either
+  reading, and the code keeps the looser one. Tightening it changes what a
+  Deciding step is evidence of, and no committed Task needs it. Open.
+- **Finding 15.** `fixed()` rounds to four places, to the nearest, so a printed
+  bound can sit a little below itself: `failureBound(0, 12)` is 0.220922 and
+  prints 0.2209. The most it can be out is 0.00005, and always in the tool's
+  favour. A bound should be rounded outward, and that touches every pinned
+  number in both reports. It is the first open item.
+
+### What the review found correct
+
+A review that listed only faults would say nothing about the rest. It ran
+these as well as reading them. The statistics are exact: `rate`, `failureBound`
+and `detectionLimit` match the contracts' reference values, and
+`failureBound(0, n)` is `detectionLimit(n).at95`. The verdict table's order,
+first match wins, decides every row of the Attribution table as specified. No
+row reads a stage that did not run. A cosmetic difference is not an Answer
+split as far as the masks reach. The reverify and probe records are validated
+strictly on resume, the probe's against a fresh walk of the Tapes.
+
+It also says what it did not check: the benchmark's scoring, the CLI, the
+providers, the Tape's chain, the sandbox, the HTML's escaping, and any real
+Model. In particular it could not measure how often a real Model puts another
+Action beside an opaque call, the pattern finding 1 turns on. The committed
+live Tapes hold no such Step, and they are eight Runs of a Task that needs one
+write.
+
+### Verified
+
+Every fix was written test-first: a failing test at the finding's line, then
+the change. The suite is 678 tests, from 651. The reviewer's nine
+demonstration scripts run on the fixed branch, and none prints the sentence
+its finding quoted. Five of their six pin tests pass; the sixth pins the
+majority rule.
+
+The offline benchmark was re-run at N = 20 per Task on the fixed code. The
+first attempt I stopped myself, thirteen replicates in, having misread which
+commit the branch sat on; the numbers in `docs/honest-numbers.md` are from one
+clean run after it.

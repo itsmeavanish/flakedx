@@ -23,6 +23,7 @@ import type {
   DetectionLimitTrials,
   ModelTrials,
   NextActionView,
+  NoNextAction,
   StepSeparation,
   TapeAnswer,
   Verdict,
@@ -115,15 +116,69 @@ const STEERED_CAVEAT =
   'decides afresh and the Environment answers from the Cassette, is the experiment that would test it, and it does not ' +
   'exist in this version.';
 
+/**
+ * The caveat beside every verdict on a Run whose Verifier could not be
+ * re-checked (contracts section 18, amended 2026-12-26). The Verifier route is
+ * the first row of the table and outranks the others; for such a Run it was
+ * never tested, whatever verdict the rows below gave.
+ */
+const UNRECHECKED_CAVEAT =
+  'the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.';
+
+function unrecheckedCaveats(reverify: ReverifyEntry | null): string[] {
+  return reverify !== null && reverify.repeats.length === 0 ? [UNRECHECKED_CAVEAT] : [];
+}
+
+/**
+ * What "material" rests on, said once in the Diagnosis's caveats whenever the
+ * Probe holds a material key (contracts section 18, amended 2026-12-26). A key
+ * is classed by the canonical form of its answers, and that form is a set of
+ * masks with known gaps; a steered verdict, and a Model verdict's "volatile
+ * key", both rest on it. Until 2026-12-26 no report said so. It is a property
+ * of the experiment rather than of any Run, so it stands beside no verdict.
+ */
+const MATERIAL_CAVEAT =
+  'A key is material when the canonical forms of its answers differ, and that form is a set of masks with known gaps: ' +
+  'a bare date, a long numeric id and a difference of case survive them, so two answers can differ materially on one of those alone.';
+
+function materialCaveat(input: ProcedureInput): string[] {
+  return input.probe !== null && input.probe.entries.some((one) => isMaterial(one.classification)) ? [MATERIAL_CAVEAT] : [];
+}
+
+/**
+ * The caveat beside a Verifier route whose re-checks mostly confirm the Run's
+ * failure (contracts section 18, amended 2026-12-26). The Verifier passed the
+ * Run's final workspace in some re-checks, so its verdict there is unstable
+ * and the route holds: the Verifier's draw is what made this Outcome vary.
+ * It failed the workspace in most, though, and a lenient Verifier can let
+ * wrong work through, so the route cannot say the work was right. The two
+ * readings — a Verifier that fails good work and one that passes bad — look
+ * alike in the re-checks alone; which one it is turns on whether the work is
+ * right, and only the Verifier says that.
+ */
+function lenientCaveats(reverify: ReverifyEntry | null): string[] {
+  if (reverify === null || !reverify.unstable) return [];
+  const r = reverify.repeats.length;
+  const d = reverify.repeats.filter((outcome) => outcome !== reverify.originalOutcome).length;
+  // Most re-checks contradict the verdict: the Verifier usually accepts this workspace.
+  if (r === 0 || 2 * d > r) return [];
+  return [
+    `the Verifier passed this Run's final workspace in ${d} of ${r} re-checks and failed it in ${r - d}: ` +
+      "most re-checks confirm the failure, and a lenient Verifier can let wrong work through, so the work may be the Model's.",
+  ];
+}
+
 /** A failing Run with everything the procedure decided about it. */
 interface RunDecision {
   readonly run: DiagnosisRun;
   readonly verdict: Verdict | null;
   readonly basis: string[];
   /**
-   * What the verdict does not rule out: a Model verdict's caveats, the one
-   * caveat an Environment (indirect) verdict carries, and nothing beside
-   * Environment (direct) or no verdict.
+   * What the verdict does not rule out: a Model verdict's caveats, key by key;
+   * the one caveat an Environment (indirect) verdict carries; and, beside
+   * every verdict on a Run whose Verifier could not be re-checked, that. An
+   * Environment (direct) verdict carries that one and nothing else; no verdict
+   * carries nothing.
    */
   readonly caveats: readonly string[];
   /** Beside a Model verdict only. */
@@ -216,6 +271,7 @@ function caveatsOf(
   }
   out.push(
     ...decided.flatMap((one) => one.caveats.map((caveat) => `Run ${one.run.sampleId}: ${caveat}`)),
+    ...materialCaveat(input),
     ...methodLimits(decided, input),
   );
   if (!input.completeness.complete) out.push(stoppedCaveat(input.completeness.reason));
@@ -390,9 +446,10 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-direct',
       basis,
-      // Nothing is left open that this verdict claims: the Verifier's verdict
-      // did not reproduce, or the Actions passed when re-issued, both measured.
-      caveats: [],
+      // Both routes are measured. What stays open is said: a Verifier that
+      // could not be re-checked, and one whose re-checks mostly confirm the
+      // failure though some passed the workspace.
+      caveats: [...unrecheckedCaveats(reverify ?? null), ...lenientCaveats(reverify ?? null)],
       carries: null,
       divergence: null,
       // A Run reached by both routes reports both (spec section J: one row per route).
@@ -422,7 +479,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-indirect',
       basis,
-      caveats: [STEERED_CAVEAT],
+      caveats: [...unrecheckedCaveats(reverify), STEERED_CAVEAT],
       carries: null,
       divergence: null,
       decidingSteps: [steeredStep(run, earliest)],
@@ -494,18 +551,15 @@ function verifierStep(run: DiagnosisRun, reverify: ReverifyEntry): DiagnosisDeci
 /**
  * What a Model verdict does not rule out, key by key on the Run's path
  * (spec section J): every volatile key that was not shown to steer, and why;
- * every cosmetic key; every key that was not probed; and a Verifier that
- * could not be re-checked, since a Verifier verdict that did not reproduce
- * is then an open route to Environment (direct).
+ * every cosmetic key; every key that was not probed; and, first, a Verifier
+ * that could not be re-checked.
  */
 function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string[] {
   const ofClass = (classification: KeyClassification): PathKey[] =>
     keys.filter((one) => one.entry.classification === classification);
   const at = (one: PathKey): string => `Step ${one.step}: `;
   return [
-    ...(reverify.repeats.length === 0
-      ? ['the Verifier could not be re-checked on this workspace: a verdict that did not reproduce is not ruled out.']
-      : []),
+    ...unrecheckedCaveats(reverify),
     ...[...ofClass('intermittent'), ...ofClass('semantic')].map(
       (one) =>
         `${at(one)}volatile key ${one.action.name} (call ${one.action.occurrence}) is ${one.entry.classification}, ` +
@@ -527,14 +581,20 @@ function modelCaveats(keys: readonly PathKey[], reverify: ReverifyEntry): string
 /**
  * The Detection limit beside a Model verdict, and what it counts: the Run's
  * replays, plus every answer pooled at each Request key on its path, live and
- * recorded. A key asked at two Steps is one key.
+ * recorded. A key asked at two Steps is one key. Each execution counts once:
+ * the Probe's pool holds a replay's answer among the recorded ones, and that
+ * replay is already a trial of its own (review, finding 7).
  */
 function modelCarries(replays: ReplayFindingEntry, keys: readonly PathKey[]): ModelCarries {
   const byKey = new Map(keys.map((one) => [one.entry.requestKey, one.entry] as const));
+  const replayIds = new Set(replays.samples.map((one) => one.sampleId));
   const trials = {
     replays: replays.samples.length,
     liveProbes: [...byKey.values()].reduce((total, entry) => total + entry.live.length, 0),
-    recordedAnswers: [...byKey.values()].reduce((total, entry) => total + entry.recorded.length, 0),
+    recordedAnswers: [...byKey.values()].reduce(
+      (total, entry) => total + entry.recorded.filter((answer) => !replayIds.has(answer.sampleId)).length,
+      0,
+    ),
   };
   const count = trials.replays + trials.liveProbes + trials.recordedAnswers;
   return { detectionLimit: { trials: count, ...detectionLimit(count) }, trials };
@@ -622,28 +682,47 @@ function zipped(run: DiagnosisRun, sample: ReplayFindingSample): TapeAnswer[][] 
 
 // ---- steering evidence: from the Tapes alone --------------------------------
 
+/**
+ * What a Run's Model did in its first decision after an answer (contracts
+ * section 18, amended 2026-12-26). Only a Step after the call's counts: an
+ * Action beside the call was requested in the same decision as the call,
+ * before the answer existed, so nothing about the answer can have changed it.
+ * A later Step is a reaction only if the Model asked for an Action there or
+ * replied: a decision that could not be executed produced no Action, so there
+ * is none that the answer could have changed. No later Step at all is none
+ * too: the Run ended, or was cut off at its Step limit before the Model could
+ * decide again.
+ */
+interface Reaction {
+  readonly next: NextActionView | null;
+  /** Why `next` is null, when it is; null beside an Action. */
+  readonly instead: NoNextAction | null;
+}
+
 /** A passing Run that asked the same Request key, and what it did next. */
 interface Comparator {
   readonly run: DiagnosisRun;
   /** The passing Run's Action that asked the key. */
   readonly action: DiagnosisAction;
-  /** What it did next; null when the Run ended instead. */
-  readonly next: NextActionView | null;
+  readonly reaction: Reaction;
 }
 
 /** What is missing for a Step to be steered, in words. */
 type MissingSplit =
   | 'no comparison (no passing Run asked the same Request key)'
   | "no Answer split (no passing Run recorded a materially different answer)"
-  | "no Reaction split (the failing Run's next Action matched a passing Run's)";
+  | "no Reaction split (what the failing Run did next matched a passing Run's)"
+  | 'no Reaction split (the Run ended before the Model could react)'
+  | 'no Reaction split (the Run stopped at its Step limit before the Model could react)'
+  | "no Reaction split (the Model's next decision could not be executed, so it asked for no Action)";
 
 /** One Request key at one Step of a failing Run, with the steering evidence the Tapes hold for it. */
 interface PathKey {
   readonly step: number;
   /** The failing Run's Action that asked the key. */
   readonly action: DiagnosisAction;
-  /** What the failing Run did next; null when it ended. */
-  readonly next: NextActionView | null;
+  /** What the failing Run's Model did in its first decision after the answer. */
+  readonly reaction: Reaction;
   /** The Probe's record of the key. */
   readonly entry: ProbeEntry;
   readonly comparators: readonly Comparator[];
@@ -658,9 +737,10 @@ interface PathKey {
  * Every Request key of the Probe's record that the Run asked, in Step order,
  * each with its steering evidence: the passing Runs that asked the same key,
  * whether any recorded a materially different answer (the Answer split), and
- * whether the failing Run's next Action differs from every one of theirs (the
+ * whether what the failing Run did next differs from every one of theirs (the
  * Reaction split). With no passing Run to compare against there is no
- * comparison, never a split.
+ * comparison, never a split; nor is there a Reaction split for a Run whose
+ * Model never decided again after the answer.
  */
 function pathKeys(run: DiagnosisRun, input: ProcedureInput): PathKey[] {
   const entries = input.probe?.entries ?? [];
@@ -668,16 +748,16 @@ function pathKeys(run: DiagnosisRun, input: ProcedureInput): PathKey[] {
   const keys = new Map(entries.map((entry) => [entry.requestKey, entry] as const));
   const out: PathKey[] = [];
   run.steps.forEach((oneStep, stepIndex) => {
-    oneStep.actions.forEach((action, actionIndex) => {
+    oneStep.actions.forEach((action) => {
       if (action.preStateDigest === null) return;
       const entry = keys.get(keyOf(action, action.preStateDigest));
       if (entry === undefined) return;
-      const next = nextAction(run, stepIndex, actionIndex);
+      const reaction = reactionAfter(run, stepIndex);
       const comparators = passing.flatMap((pass) =>
         asksOf(pass, entry.requestKey).map((at) => ({
           run: pass,
           action: at.action,
-          next: nextAction(pass, at.stepIndex, at.actionIndex),
+          reaction: reactionAfter(pass, at.stepIndex),
         })),
       );
       const answerSplit = comparators.filter((one) => answersDiffer(action, one.action, input.volatileFields));
@@ -687,11 +767,13 @@ function pathKeys(run: DiagnosisRun, input: ProcedureInput): PathKey[] {
         if (answerSplit.length === 0) {
           missing.push("no Answer split (no passing Run recorded a materially different answer)");
         }
-        if (comparators.some((one) => sameAction(next, one.next))) {
-          missing.push("no Reaction split (the failing Run's next Action matched a passing Run's)");
+        if (!reacted(reaction)) {
+          missing.push(noReactionOf(reaction));
+        } else if (comparators.some((one) => sameReaction(reaction, one.reaction))) {
+          missing.push("no Reaction split (what the failing Run did next matched a passing Run's)");
         }
       }
-      out.push({ step: oneStep.step, action, next, entry, comparators, steering: { steered: missing.length === 0, answerSplit, missing } });
+      out.push({ step: oneStep.step, action, reaction, entry, comparators, steering: { steered: missing.length === 0, answerSplit, missing } });
     });
   });
   return out;
@@ -715,21 +797,55 @@ function asksOf(run: DiagnosisRun, key: string): { action: DiagnosisAction; step
   return out;
 }
 
-/** The Action a Run took after the one at `actionIndex` of `stepIndex`; null when the Run ended instead. */
-function nextAction(run: DiagnosisRun, stepIndex: number, actionIndex: number): NextActionView | null {
-  const following = run.steps[stepIndex]!.actions[actionIndex + 1];
-  if (following !== undefined) return view(following);
-  const nextStep = run.steps.slice(stepIndex + 1).find((one) => one.actions.length > 0);
-  const first = nextStep?.actions[0];
-  return first === undefined ? null : view(first);
+/**
+ * What the Run's Model did in its first decision after the Step at `stepIndex`:
+ * the first Action of the next Step; that Step's reply, or its decision that
+ * could not be executed, when it asked for none; nothing when there is no next
+ * Step.
+ */
+function reactionAfter(run: DiagnosisRun, stepIndex: number): Reaction {
+  const later = run.steps[stepIndex + 1];
+  if (later === undefined) return { next: null, instead: run.stopped === 'step-limit' ? 'step-limit' : 'ended' };
+  const first = later.actions[0];
+  if (first !== undefined) return { next: view(first), instead: null };
+  // A reply is a decision with the Model's words and no Action (`text` is kept
+  // only at a Step that made no tool call); a decision with neither could not
+  // be executed.
+  return { next: null, instead: typeof later.text === 'string' ? 'reply' : 'malformed' };
+}
+
+/**
+ * Whether the Run's Model reacted to the answer at all: it asked for an Action
+ * in its next decision, or replied. A decision that could not be executed, and
+ * no decision, are not reactions.
+ */
+function reacted(reaction: Reaction): boolean {
+  return reaction.next !== null || reaction.instead === 'reply';
+}
+
+/** Why a Run that did not react did not, in the words of a missing split. */
+function noReactionOf(reaction: Reaction): MissingSplit {
+  switch (reaction.instead) {
+    case 'step-limit':
+      return 'no Reaction split (the Run stopped at its Step limit before the Model could react)';
+    case 'malformed':
+      return "no Reaction split (the Model's next decision could not be executed, so it asked for no Action)";
+    default:
+      return 'no Reaction split (the Run ended before the Model could react)';
+  }
+}
+
+/** Whether two Runs did the same thing next: the same Action and arguments, or the same absence of one. */
+function sameReaction(a: Reaction, b: Reaction): boolean {
+  if (a.next === null || b.next === null) return a.next === b.next && a.instead === b.instead;
+  return sameAction(a.next, b.next);
 }
 
 function view(action: TapeAnswer): NextActionView {
   return { tool: action.name, args: action.args };
 }
 
-function sameAction(a: NextActionView | null, b: NextActionView | null): boolean {
-  if (a === null || b === null) return a === b;
+function sameAction(a: NextActionView, b: NextActionView): boolean {
   return a.tool === b.tool && JSON.stringify(a.args) === JSON.stringify(b.args);
 }
 
@@ -746,14 +862,19 @@ function answersDiffer(a: TapeAnswer, b: TapeAnswer, volatileFields: readonly st
   );
 }
 
-/** The Deciding step of an Environment (indirect) verdict: the earliest steered Step. */
+/**
+ * The Deciding step of an Environment (indirect) verdict: the earliest steered
+ * Step. It names the one Action whose answer differed, not every Action of
+ * that Step: a Task declares the Deciding step it expects as one Action, and
+ * the benchmark scores a single one (review, finding 12).
+ */
 function steeredStep(run: DiagnosisRun, key: PathKey): DiagnosisDecidingStep {
+  const withNone = (reaction: Reaction): { readonly nextAction: NextActionView | null; readonly noNextAction?: NoNextAction } =>
+    reaction.instead === null ? { nextAction: reaction.next } : { nextAction: null, noNextAction: reaction.instead };
   return {
     sampleId: run.sampleId,
     kind: 'steered',
-    actions: run.steps
-      .find((one) => one.step === key.step)!
-      .actions.map((action) => ({ tool: action.name, occurrence: action.occurrence })),
+    actions: [{ tool: key.action.name, occurrence: key.action.occurrence }],
     evidence: {
       kind: 'steered',
       step: key.step,
@@ -763,8 +884,8 @@ function steeredStep(run: DiagnosisRun, key: PathKey): DiagnosisDecidingStep {
       occurrence: key.action.occurrence,
       failingAnswer: answerView(key.action),
       answerSplit: key.steering.answerSplit.map((one) => ({ sampleId: one.run.sampleId, answer: answerView(one.action) })),
-      failingNextAction: key.next,
-      passingNextActions: key.comparators.map((one) => ({ sampleId: one.run.sampleId, nextAction: one.next })),
+      ...(key.reaction.instead === null ? { failingNextAction: key.reaction.next } : { failingNextAction: null, failingNoNextAction: key.reaction.instead }),
+      passingNextActions: key.comparators.map((one) => ({ sampleId: one.run.sampleId, ...withNone(one.reaction) })),
     },
   };
 }
