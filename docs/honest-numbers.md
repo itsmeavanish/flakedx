@@ -250,6 +250,59 @@ What this does and does not show:
   procedure reads these four models of behaviour as their author expected,
   whenever their flake shows.
 
+### 2026-12-26 — the offline benchmark, N = 20 per Task, re-run after the independent review's fixes
+
+**Simulation against each Task's Policy Model.** It measures the procedure
+against each Task's stated model of behaviour. It is **not** an accuracy on
+real Models.
+
+Evidence: `docs/evidence/offline-2026-12-26-n20-4-tasks/`: the four result
+files; `draws.txt`, every Run's outcome and draw seed; and the `diagnosis.json`
+and `report.md` of each replicate off the diagonal. The Diagnosis directories
+were not kept. The table is regenerated from the result files alone with
+`flakedx bench report`.
+
+| Measure | Third run (4 Tasks, after the review's fixes) |
+| --- | --- |
+| Run | `flakedx bench offline --replicates 20`, every default, on the system rng, at commit `3872f81` |
+| Wall-clock | 23 min 56 s |
+| Replicates | 80; 80 scored, 0 not scored; 0 Voids replaced |
+| Attribution correct | 76 of 80 scored (95.00%; 95% Wilson 87.84% to 98.04%) |
+| `flaky-verifier-a` | 20 of 20 (100.00%; 83.89% to 100.00%) |
+| `intermittent-tool-a` | 18 of 20 (90.00%; 69.90% to 97.21%) |
+| `model-stochastic-a` | 18 of 20 (90.00%; 69.90% to 97.21%) |
+| `volatile-steering-a` | 20 of 20 (100.00%; 83.89% to 100.00%) |
+| Deciding step | Both sides name a step in 38; 38 of 38 agree (95% Wilson 90.82% to 100.00%). A step expected and none named: 2 |
+| Off the diagonal | 4, all read `not-flaky`: 2 of 40 expected Environment (direct) (5.00%; 1.38% to 16.50%), 2 of 20 expected Model (10.00%; 2.79% to 30.10%) |
+| Stage 0 | 234 of 800 Runs failed (29.25%) |
+| Cost | 2,000 Model requests, 30,000 tokens, 1,353.2 s across Samples |
+
+What this does and does not show:
+
+- **Why it was run again.** The independent review of 2026-12-26 changed what
+  the procedure decides in three places and what the reports say in many more.
+  The two runs above describe the code before it; this one describes the code
+  after it. It is a fresh draw on the system rng, not the earlier replicates
+  re-scored.
+- **No headline moved.** 76 of 80 again, the same total as the second run by
+  coincidence, and the four misses are again all-pass draws. No replicate was
+  given the wrong cause: 38 of 38 for Environment (direct), 20 of 20 for
+  Environment (indirect), 18 of 18 for Model.
+- **That is what was expected, and it is not a clean bill for the fixes.** The
+  review's findings turn on inputs none of the seeded Tasks has: a Step with
+  two Actions, a Run cut off at its Step limit, a Verifier that passes wrong
+  work, a Verifier that rewrites a file the snapshot held. The offline
+  benchmark could not have caught them, and did not. Each fix is pinned by a
+  test built on that input.
+- **The three N = 20 runs pooled, for the one question they share.** Stage 0
+  is the Policy Models' own draw and none of the changes touched it. In 220
+  replicates, 12 had every Run passing (5.45%; 95% Wilson 3.15% to 9.29%),
+  where 6.2 are expected at the Tasks' design rate of three failures in ten
+  and 6.9 at the failure rate observed (29.25%). The earlier entry's two
+  checks stand and neither is conclusive. Attribution was correct in 208 of
+  the 220, but the three runs are on three versions of the code, so that
+  pooled figure describes no single version and is not used anywhere else.
+
 ## Known limits of the apparatus
 
 - Timing is untested until Paced replay exists.
@@ -277,8 +330,16 @@ What this does and does not show:
 - The offline benchmark scores an all-pass replicate `not-flaky`, and
   incorrect against any expectation, because a manifest's expectation is not
   conditional on the flake showing. At k = 10 and a Task that fails three in
-  ten that is 2.8% of replicates; 8 of 140 were seen (above), each listed
-  under the table's off-diagonal line and none corrected for.
+  ten that is 2.8% of replicates; 12 of 220 were seen across the three N = 20
+  runs (above), each listed under its table's off-diagonal line and none
+  corrected for.
+- Three findings of the independent review are open. A bound printed to four
+  places is rounded to the nearest, so it can sit up to 0.00005 below itself,
+  in the tool's favour. A failing replay that fails *differently* from its Run
+  defeats a separating set, because the Step then differs from the Run in a
+  failing replay too. And a Deciding step by the replay route names every
+  Action of its Step, where one by the steered route names the Action whose
+  answer differed.
 - Twelve failed replays bound the replay pass rate at about 22%, not zero.
 - Profile a1, which resent the provider's `reasoning`, made the provider
   refuse more than half of the Model's second-turn generations on Groq's
