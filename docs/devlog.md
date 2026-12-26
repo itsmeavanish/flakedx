@@ -964,6 +964,33 @@ live recording was made by an agent session, at the author's request. The
 line stays as written, with a dated note under it, and the AI-use declaration
 says the same.
 
+**The quickstart, on a clean clone of the pushed branch.** Once more, at
+`7f0aed7`, cloned from GitHub this time and not from the local repository.
+The clone line is the README's with two additions, `-b ticket/17-submission`
+and a directory, because the ticket is not merged and the README's line
+clones `main`; every command after it is the README's own, run from that
+directory and logged verbatim. The clone had no `node_modules` and no `.env`.
+
+| Step | Result |
+| --- | --- |
+| `node --version` | `v25.2.1` |
+| `npm ci` | 100 packages, 9 s |
+| `node bin/flakedx.ts diagnose tasks/model-stochastic-a --out runs/first` | `diagnosis d-2e59666b772c`, 4 of 10 failed, `attribution: model`, 15 s |
+| `node bin/flakedx.ts show runs/first/d-2e59666b772c` | the three paths, then `Opening … with the platform's default opener.`, exit 0, 1 s |
+| `npm test` | **698 of 698**, 129 s, exit 0 |
+| `npm run typecheck` | exit 0, 8 s |
+| `npm run lint` | exit 0, 12 s |
+
+The whole quickstart took 174 s, and its log holds no key-like string. The
+suite passed this time, where the night's clone failed two of its 642 on a
+machine that was busy. That is "it passed when I ran it again": the night's
+mechanism stands as the likeliest one, and nothing more. The suite is 698
+tests now, from 642: the review's fixes, the benchmark's and the renderer's.
+Whether a browser window opened on `show` cannot be seen from an agent
+session, as before. So the fourth bullet above is half met. The clone from
+GitHub worked, and the README's line names no branch: unmerged, it would
+have cloned `main`, without this ticket.
+
 The renderer's tests are 19: the figure and its caption came with the
 screenshot. Nothing else in the entry above was changed.
 
