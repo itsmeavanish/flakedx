@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assembleDiagnosis } from '../diagnose/index.ts';
+import { AGENT_PROFILE_VERSION } from '../agent/index.ts';
 import type {
   DecidingStepEvidence,
   Diagnosis,
@@ -35,6 +36,7 @@ function summary(sampleId: string, outcome: 'pass' | 'fail' | null, voidReason: 
     tokens: 60,
     durationMs: 100,
     finishedAtMs: 0,
+    agentProfileVersion: AGENT_PROFILE_VERSION,
   };
 }
 

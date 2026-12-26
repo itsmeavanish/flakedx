@@ -6,8 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, type Server } from 'node:http';
 import { createRng, createVirtualTime, type Services } from '../core/index.ts';
+import { AGENT_PROFILE_VERSION } from '../agent/index.ts';
 import { utcDate } from '../providers/index.ts';
-import { runDiagnose, type Diagnosis } from './index.ts';
+import { readTape, TapeWriter, type SampleStarted } from '../tape/index.ts';
+import { deriveState, otherAgentProfiles, runDiagnose, type Diagnosis } from './index.ts';
 import { diagnosisToHtml, diagnosisToMarkdown } from '../report/index.ts';
 import { LOCK_NAME } from './index.ts';
 import { FLAKEDX_VERSION } from './index.ts';
@@ -121,6 +123,26 @@ function makeOutDir(t: T): string {
 
 function readJson(file: string): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+}
+
+/**
+ * Writes a finished Sample's Tape again from its own events, with another Agent
+ * profile in its first: a sound chain, as the code of that profile would have
+ * left it.
+ */
+async function recordAs(services: Services, sampleDir: string, agentProfileVersion: string): Promise<void> {
+  const read = await readTape(sampleDir, services);
+  assert.equal(read.ok, true);
+  const first = read.events[0];
+  assert.ok(first?.kind === 'sample_started');
+  const later = read.events.slice(1).map((event) => [event.kind, event.data] as const);
+  fs.rmSync(path.join(sampleDir, 'events.jsonl'));
+  const writer = await TapeWriter.open({
+    sampleDir,
+    services,
+    started: { ...(first.data as unknown as SampleStarted), agentProfileVersion },
+  });
+  for (const [kind, data] of later) await writer.append(kind, data);
 }
 
 test('a Diagnosis collects k valid Runs, writes every artifact, and releases the lock', async (t) => {
@@ -288,6 +310,36 @@ test('a changed Task hash or FlakeDx version is refused on resume', async (t) =>
     runDiagnose({ taskDir, resumeDir: first.diagnosisDir, services: realTimeServices(47) }),
     /recorded by FlakeDx 9\.9\.0/,
   );
+});
+
+test('a resume refuses Samples another Agent profile recorded, before it takes the lock or rewrites anything', async (t) => {
+  // Until 2026-12-26 a resume checked the Task hash and the FlakeDx version and
+  // never the profile each Tape records, so Runs of two Agents could be pooled
+  // under one Attribution that named only one (independent review, finding 5).
+  const taskDir = makeTaskDir(t);
+  const outDir = makeOutDir(t);
+  const first = await runDiagnose({ taskDir, outDir, k: 2, services: realTimeServices(51) });
+  assert.equal(first.exitCode, 0);
+  const samples = fs.readdirSync(path.join(first.diagnosisDir, 'samples')).sort();
+  const [kept, reRecorded] = samples as [string, string];
+  await recordAs(realTimeServices(52), path.join(first.diagnosisDir, 'samples', reRecorded), 'a1');
+
+  // The state reads what each Tape says: one Sample of another profile.
+  const state = await deriveState(virtualServices(), first.diagnosisDir);
+  assert.deepEqual(otherAgentProfiles(state, AGENT_PROFILE_VERSION), ['a1']);
+  // Refused with both profiles named; nothing ran, nothing was rewritten, no lock is left.
+  const before = fs.readdirSync(first.diagnosisDir).sort();
+  await assert.rejects(
+    runDiagnose({ taskDir, resumeDir: first.diagnosisDir, services: realTimeServices(53) }),
+    /1 of this Diagnosis's 2 Samples was recorded by FlakeDx's reference Agent at profile a1, not by the reference Agent at profile a2 that is running now; a Diagnosis is of one Agent, so start a new Diagnosis instead/,
+  );
+  assert.deepEqual(fs.readdirSync(first.diagnosisDir).sort(), before);
+  assert.equal(fs.existsSync(path.join(first.diagnosisDir, LOCK_NAME)), false);
+  // The other Sample's Tape is as it was.
+  const again = await deriveState(virtualServices(), first.diagnosisDir);
+  const profiles = (samples: readonly { sampleId: string; agentProfileVersion: string | null }[]): string[] =>
+    samples.map((sample) => `${sample.sampleId} ${sample.agentProfileVersion}`).sort();
+  assert.deepEqual(profiles(again.samples), [`${kept} ${AGENT_PROFILE_VERSION}`, `${reRecorded} a1`].sort());
 });
 
 test('a live lock refuses a resume unless forced', async (t) => {

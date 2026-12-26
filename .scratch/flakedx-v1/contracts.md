@@ -301,7 +301,7 @@ Confidence is 95% throughout; alpha is 0.05; stated once in the report.
 - `diagnosis.json`: the Diagnosis (section 18), rewritten after every stage.
 - `state.json`: a cache derived from the Tapes on every resume, never trusted over them: per stage `pending | running | done | stopped`, and the Samples of each stage with their outcomes. Written atomically.
 - Lock: created exclusively; a second process on the same directory exits 2 unless told to force.
-- Resume refuses (exit 2) when the Task hash or the FlakeDx minor version differs. A Sample without `sample_finished` is discarded on resume; its requests stay charged.
+- Resume refuses (exit 2) when the Task hash or the FlakeDx minor version differs, or when a finished Sample's Tape records another Agent profile than the one running (amended 2026-12-26, independent review finding 5: one Diagnosis is the Runs of one Agent, and Runs of two cannot share a pass rate, a set of verdicts or the caveat that names one; the state reads `agentProfileVersion` from each `sample_started` beside the rest). A Sample without `sample_finished` is discarded on resume; its requests stay charged.
 - The budget is per Diagnosis for its lifetime. The request ledger lives in `diagnosis.json` and is rewritten after every Model call.
 
 Experiment records:

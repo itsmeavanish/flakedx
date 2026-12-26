@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRng, createVirtualTime, newSampleId, type Services } from '../core/index.ts';
 import { loadTask, type LoadedTask } from '../task/index.ts';
-import { runSample } from '../agent/index.ts';
+import { AGENT_PROFILE_VERSION, runSample } from '../agent/index.ts';
 import type { ModelPort } from '../agent/index.ts';
-import { deriveState } from './index.ts';
+import { deriveState, type DerivedState, otherAgentProfiles, type SampleSummary } from './index.ts';
 
 type T = import('node:test').TestContext;
 
@@ -167,11 +167,41 @@ test('finished Samples are summarised, and one without a finish event is discard
   assert.equal(runSampleSummary?.void, null);
   assert.equal(runSampleSummary?.requests, 4);
   assert.equal(typeof runSampleSummary?.durationMs, 'number');
+  // Each summary carries the Agent profile its Tape records: what a resume checks.
+  assert.equal(runSampleSummary?.agentProfileVersion, AGENT_PROFILE_VERSION);
+  assert.equal(voidSample?.agentProfileVersion, AGENT_PROFILE_VERSION);
   // The unfinished Sample counts nowhere but its charge.
   assert.deepEqual(state.discarded, [tornId]);
   // Spent covers every Tape: 4 + 1 + 4 finished, plus the unfinished one's first call.
   assert.equal(state.spent.requests, 10);
   assert.equal(state.spent.tokens, 60 + 0 + 60 + 0);
+});
+
+test('the profiles other than the running one are named once each, in finish order, a Tape that records none among them', () => {
+  // One Diagnosis is of one Agent: this is the list a resume refuses on.
+  const sample = (sampleId: string, agentProfileVersion: string | null): SampleSummary => ({
+    sampleId,
+    kind: 'run',
+    outcome: 'pass',
+    void: null,
+    incomplete: false,
+    requests: 1,
+    tokens: 0,
+    durationMs: 0,
+    finishedAtMs: 0,
+    agentProfileVersion,
+  });
+  const state = (samples: SampleSummary[]): DerivedState => ({ samples, discarded: [], spent: { requests: 0, tokens: 0 } });
+
+  assert.deepEqual(otherAgentProfiles(state([]), 'a2'), []);
+  assert.deepEqual(otherAgentProfiles(state([sample('s-a', 'a2'), sample('s-b', 'a2')]), 'a2'), []);
+  assert.deepEqual(
+    otherAgentProfiles(
+      state([sample('s-a', 'a2'), sample('s-b', 'a1'), sample('s-c', 'a1'), sample('s-d', 'a0'), sample('s-e', null)]),
+      'a2',
+    ),
+    ['a1', 'a0', null],
+  );
 });
 
 test('a Tape that fails verification is discarded, its verified prefix still charged', async (t) => {

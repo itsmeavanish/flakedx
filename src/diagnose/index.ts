@@ -12,7 +12,7 @@ import {
   type JsonValue,
   type Services,
 } from '../core/index.ts';
-import { AGENT_PROFILE, runSample, type SampleResult } from '../agent/index.ts';
+import { AGENT_PROFILE, AGENT_PROFILE_VERSION, runSample, type SampleResult } from '../agent/index.ts';
 import {
   classifyKey,
   collectProbeKeys,
@@ -49,6 +49,7 @@ import {
   buildStateFile,
   deriveState,
   finishedCost,
+  otherAgentProfiles,
   samplesDir,
   stageAtLeast,
   type DerivedState,
@@ -126,6 +127,15 @@ interface RequestRecord {
   taskHash: string;
   flakedxVersion: string;
   config: DiagnoseConfig;
+}
+
+/** Who recorded the Samples a resume refuses, each other profile once; a Tape that records none is said so. */
+function recordedBy(profiles: readonly (string | null)[]): string {
+  return profiles
+    .map((profile) =>
+      profile === null ? 'an Agent whose profile its Tape does not record' : `FlakeDx's reference Agent at profile ${profile}`,
+    )
+    .join(' and ');
 }
 
 /** Runs one Diagnosis of one Task, start or resume to its end. */
@@ -212,6 +222,17 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
       throw new ConfigurationError(
         `this Diagnosis was recorded by FlakeDx ${record.flakedxVersion} and cannot be ` +
           `resumed by ${FLAKEDX_VERSION}`,
+      );
+    }
+    // One Diagnosis is the Runs of one Agent (contracts section 17): every Tape
+    // says which profile produced it, and Runs of two Agents cannot share a
+    // pass rate, a set of verdicts, or the caveat that names one Agent.
+    const foreign = state.samples.filter((sample) => sample.agentProfileVersion !== AGENT_PROFILE_VERSION);
+    if (foreign.length > 0) {
+      throw new ConfigurationError(
+        `${foreign.length} of this Diagnosis's ${state.samples.length} Samples ${foreign.length === 1 ? 'was' : 'were'} recorded by ` +
+          `${recordedBy(otherAgentProfiles(state, AGENT_PROFILE_VERSION))}, not by the reference Agent at profile ` +
+          `${AGENT_PROFILE_VERSION} that is running now; a Diagnosis is of one Agent, so start a new Diagnosis instead`,
       );
     }
     // The recorded ask is the ask; only the budget cap may be moved, because
@@ -1220,7 +1241,7 @@ export type {
   ReplayFindingEntry,
   ReplayFindingSample,
 } from './procedure.ts';
-export { buildStateFile, deriveState, finishedCost, samplesDir, stageAtLeast, STAGES } from './state.ts';
+export { buildStateFile, deriveState, finishedCost, otherAgentProfiles, samplesDir, stageAtLeast, STAGES } from './state.ts';
 export type { DerivedState, SampleCost, SampleSummary, Stage, StageStatus } from './state.ts';
 export type {
   AnswerView,
