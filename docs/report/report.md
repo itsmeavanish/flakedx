@@ -1,18 +1,18 @@
 # FlakeDx: attributing the flakiness of an AI agent task to the Model or to the Environment by experiment
 
-Avanish Upadhyay, 26 December 2026. The evidence this report cites was recorded on 25 December 2026 and is committed under `docs/evidence/`; every number in it is also in `docs/honest-numbers.md`.
+Avanish Upadhyay, 26 December 2026. The evidence this report cites was recorded on 25 and 26 December 2026 and is committed under `docs/evidence/`; every number in it is also in `docs/honest-numbers.md`.
 
 ## Abstract
 
 An AI agent given the same task passes on some runs and fails on others, and the record of any single run does not say why. FlakeDx is a command-line tool that attributes that flakiness to one of two sources, the Model's decisions or the Environment's responses, by experiment rather than by a model's opinion about a record. It runs the Task k times through its own reference Agent, records every request, response, Action and Observation on a checksum-chained Tape, and then runs experiments that cost no model requests: it restores each Run's final workspace and runs the Verifier again, re-issues each failing Run's recorded Actions with no Model involved, puts each recorded question to the Environment again, and reads from the Tapes whether a failing Run was answered differently from passing Runs and then acted differently. Every verdict carries its basis. A Model verdict names what varies, does not assign blame, and is printed with a Detection limit.
 
-The procedure was measured on four seeded Tasks against Policy Models written by the project's author. Across 140 Diagnoses it named the expected Attribution in 132, and each of the eight misses was a draw in which no Run failed, which it reported as not flaky. Those numbers are a regression test against the author's own model of each class, not an accuracy on real Models. On a real Model there is one live Diagnosis, of a Task with a flaky Verifier: Environment (direct), as expected, for 16 requests. The report states what each result does and does not show. It also records two faults in the measuring apparatus that the live work exposed, one of them a flake caused by the reference Agent itself.
+The procedure was measured on four seeded Tasks against Policy Models written by the project's author. Across three runs at 20 replicates per Task, 220 Diagnoses, it named the expected Attribution in 208, and each of the twelve misses was a draw in which no Run failed, which it reported as not flaky. Those numbers are a regression test against the author's own model of each class, not an accuracy on real Models. On a real Model there are three live Diagnoses of two Tasks: one with a flaky Verifier, Environment (direct), as expected; and a control whose Model decides differently from one Run to the next, Model, as expected. The report states what each result does and does not show. It also records the faults the work exposed in the measuring apparatus itself, one of them a flake caused by the reference Agent, and the eighteen findings of an independent review of the procedure, fifteen of them fixed before this was written.
 
 ## 1 Introduction
 
 ### 1.1 The problem
 
-A developer gives an AI agent a task and it passes 7 times in 10. Nothing tells them why. Tracing tools show one run; they cannot say whether the next run will differ, or what makes it differ. Tools that attribute a failure ask a model to read a record and name the failing step. That is an opinion: it cannot be checked, it costs tokens, and it has the judging model's blind spots. So teams rerun failures and hope, without knowing whether to fix the Environment (a flaky test, a tool that answers differently each time, a random verifier), the prompt or the Model, or nothing at all.
+A developer gives an AI agent a task and it passes 7 times in 10. Nothing tells them why. Tracing tools show one run; they cannot say whether the next run will differ, or what makes it differ. The best-known tools that attribute a failure ask a model to read a record and name the failing step [2, 3]. That is an opinion: it cannot be checked, it costs tokens, and it has the judging model's blind spots. A newer group attributes by intervention instead, changing a step of the run and executing forward again [7–10]; section 2 says where FlakeDx stands beside them. So teams rerun failures and hope, without knowing whether to fix the Environment (a flaky test, a tool that answers differently each time, a random verifier), the prompt or the Model, or nothing at all.
 
 ### 1.2 Why it is hard
 
@@ -34,27 +34,27 @@ The price of that position is control. To hold one source of variation still whi
 
 1. A diagnosis procedure, expressed as a pure function from persisted experimental results to a Diagnosis, with a verdict for each failing Run and an Attribution for the Task (section 3).
 2. An apparatus that makes those experiments possible: a fresh sandbox for every Sample, snapshots that restore to the byte, a checksum-chained Tape, a reference Agent that never retries or repairs a Model decision, and an error taxonomy in which the apparatus's own failures are Voids and are never counted as the Model's (section 3.2).
-3. A benchmark of four seeded Tasks, each with a Policy Model and a known expected Diagnosis, and an offline benchmark that scores Diagnoses against those expectations with intervals (section 4). Three recorded runs are committed: one at N = 1 per Task and two at N = 20, 140 Diagnoses between the two at N = 20.
-4. One live Diagnosis on a real Model, reported with what it does not show (section 5.1), and the experiment that found a defect in the reference Agent (section 5.2).
-5. The negative results, kept rather than smoothed over: draws the procedure cannot read, a cost line that was not true, a test of the project's own that failed once and was not diagnosed (section 5.5).
+3. A benchmark of four seeded Tasks, each with a Policy Model and a known expected Diagnosis, and an offline benchmark that scores Diagnoses against those expectations with intervals (section 4). Four recorded runs are committed: one at N = 1 per Task and three at N = 20, 220 Diagnoses between the three at N = 20.
+4. Three live Diagnoses of two Tasks on a real Model (sections 5.1 and 5.3), reported with what they do not show, and the experiment that found a defect in the reference Agent (section 5.2).
+5. The negative results, kept rather than smoothed over: draws the procedure cannot read, a cost line that was not true, a test of the project's own that failed once and was not diagnosed, and the eighteen places an independent review found the procedure saying more than it measured (section 5.5).
 
 ### 1.5 What this report does not claim
 
-It does not claim an accuracy on real Models. The live evidence is one Diagnosis of one Task. The offline numbers measure the procedure against models of behaviour that the same author wrote as wrote the procedure. It does not claim anything for any agent other than FlakeDx's reference Agent. The live Diagnosis was recorded under the reference Agent's first profile, a1, which was later found to have a defect.
+It does not claim an accuracy on real Models. The live evidence is three Diagnoses of two Tasks. The offline numbers measure the procedure against models of behaviour that the same author wrote as wrote the procedure. It does not claim anything for any agent other than FlakeDx's reference Agent. The first live Diagnosis was recorded under the reference Agent's first profile, a1, which was later found to have a defect; the other two were recorded under a2, the profile the repository ships.
 
 ## 2 Related work
 
-The works below are the ones the plan names (`.scratch/flakedx-v1/spec.md`, "Related work to cite"). The identifiers are as the plan lists them. **They have not been re-checked against the sources**, and the plan itself says they are to be before a report cites them.
+The works below are the ones the plan names (`.scratch/flakedx-v1/spec.md`, "Related work to cite"). Their identifiers, titles and venues were checked against arXiv, OpenReview and Crossref on 26 December 2026; where a page could not be opened, the entry rests on an index and on a second source.
 
-**Failure attribution by model judgement.** Who&When [2], TRAIL [3] and AgentDebugX [4] ask a model to read a record of a run and name the failing step. That is the approach ADR-0001 sets aside: the answer is an opinion, it costs tokens, and it inherits the judging model's blind spots. FlakeDx replaces the judgement with experiments whose results a reader can re-run.
+**Failure attribution by model judgement.** Who&When [2] and TRAIL [3] ask a model to read a record of a run and name the failing step, and AgentDebugX [4] does so in its attribution step, beside detecting, recovering and re-running. That is the approach ADR-0001 sets aside: the answer is an opinion, it costs tokens, and it inherits the judging model's blind spots. FlakeDx replaces the judgement with experiments whose results a reader can re-run.
 
-**Recording and replaying agent harnesses.** ADR-0002 names OrcaReplay [5] and agrepl [6] as having already solved the recording of third-party harnesses such as Claude Code, Codex and OpenCode. FlakeDx therefore does not compete on recording: it needs control of the loop more than it needs breadth of harnesses.
+**Failure attribution by intervention.** Causal Agent Replay [7], ReplayRCA [8] and CausalFlow [9] are the nearest work to this one, and AgenTracer [10] builds its training data the same way. Each changes a step of the run, an action swapped or a do-operation applied, executes forward again and measures how the Outcome moves. These are experiments, not judgements, and the position of ADR-0001 is theirs. The difference is which side is held still. They vary the Agent's decisions and measure the Outcome. FlakeDx holds the decisions exactly as the Tapes recorded them and moves the Environment under them, which is the only way to ask whether a Verifier, a tool's answer or the Environment's own state was what varied.
 
-**Replay and causal analysis of agent runs.** The plan also names Causal Agent Replay [7], ReplayRCA [8], CausalFlow [9] and AgenTracer [10]. They are grouped here by their titles; the plan says nothing more about them, and neither does this report.
+**Recording and replaying agent harnesses.** OrcaReplay [5] records third-party harnesses, among them Claude Code, Codex CLI and opencode; its replay still executes the recorded tool calls for real. agrepl [6] is a transport-layer proxy that records an agent's HTTP and LLM traffic and replays it offline; it was evaluated on five small workloads and captures network I/O only, not a harness. FlakeDx therefore does not compete on recording: it needs control of the loop more than it needs breadth of harnesses (ADR-0002).
 
-**Reliability and reproducibility of agents.** Towards a Science of AI Agent Reliability [11] and Behavioural reproducibility in tool-calling [12] are named by the plan. The second title names the phenomenon this project measures: the same question, put twice, answered differently.
+**Reliability and reproducibility of agents.** Towards a Science of AI Agent Reliability [11] defines consistency as behaving the same across runs, and "How Consistent Are LLM Agents?" [12] measures whether the same agent picks the same tools, in the same order, with the same arguments, when invoked twice. Both are model-side. FlakeDx asks the next question: whether a difference between runs is the Model's doing or the Environment's.
 
-**Benchmarks for tool-using agents.** tau-bench [13] measures whether an agent completes a task. FlakeDx is not a benchmark of that kind: its Tasks are small and built so that the cause of any flakiness is known in advance, and what is scored is the Diagnosis.
+**Benchmarks for tool-using agents.** tau-bench [13] measures whether an agent completes a task, and introduces pass^k, a consistency metric over repeated trials. FlakeDx is not a benchmark of that kind: its Tasks are small and built so that the cause of any flakiness is known in advance, and what is scored is the Diagnosis.
 
 **Flaky tests.** DeFlaker [14] and iDFlakies [15] are named for the literature on tests that pass and fail on the same code. The vocabulary of this project follows it: a Task is flaky when repeated Runs produce different Outcomes.
 
@@ -128,7 +128,7 @@ The procedure is a pure function from persisted experimental results to a Diagno
 
 ### 3.4 Statistics
 
-Confidence is 95% throughout. A proportion carries Wilson's score interval. One exact one-sided bound function is used for every bound in the report: with 12 failed replays the replay pass rate is at most 0.2209, and with 8 Runs all passing the unseen failure rate is at most 0.3930. The Detection limit is the smallest rate of Environment misbehaviour that a number of repetitions would still have missed: `1 - 0.5^(1/n)` is missed half the time and `1 - 0.05^(1/n)` in 19 of 20 Diagnoses. Over 20 repetitions those are 0.03406 and 0.13911. There is no early-stopping rule.
+Confidence is 95% throughout. A proportion carries Wilson's score interval. One exact one-sided bound function is used for every bound in the report: with 12 failed replays the replay pass rate is at most 0.2209, and with 6 Runs all passing the unseen failure rate is at most 0.3930 (with 8, 0.3123). The Detection limit is the smallest rate of Environment misbehaviour that a number of repetitions would still have missed: `1 - 0.5^(1/n)` is missed half the time and `1 - 0.05^(1/n)` in 19 of 20 Diagnoses. Over 20 repetitions those are 0.03406 and 0.13911. There is no early-stopping rule.
 
 ### 3.5 Why no model requests after Stage 0, and what it buys
 
@@ -213,11 +213,25 @@ The first live Diagnosis ran `flaky-verifier-a` eight times against `openai/gpt-
 
 What this shows: the method working end to end on a real Model for one cause of flakiness, with the expected answer, for 16 requests of a daily allowance of about 100.
 
-What it does not show: accuracy. One Task, one Diagnosis, n = 1. The Diagnosis is itself a random draw: with 8 Runs and a Verifier that fails about 30% of the time, a failure rate of 0.375 is consistent with the seed. The Model was not challenged: the Task is a one-step file write, so the result says nothing about how FlakeDx behaves on a hard task. That is why the control Task matters, and the control is the measurement that is still missing (section 5.3).
+What it does not show: accuracy. One Task, one Diagnosis, n = 1. The Diagnosis is itself a random draw: with 8 Runs and a Verifier that fails about 30% of the time, a failure rate of 0.375 is consistent with the seed. The Model was not challenged: the Task is a one-step file write, so the result says nothing about how FlakeDx behaves on a hard task. That is why the control Task matters (section 5.3).
 
 Two details are worth more than the headline. Three passing Runs were unstable too: re-checking only the failing Runs would have reported a smaller problem than exists. And the replay pass rate is 10 of 12 per Run against a Verifier seeded at about 30% failure; twelve is a small number, and the interval on 10 of 12 is wide.
 
 The Diagnosis is committed under `docs/evidence/live-2026-12-25-flaky-verifier-a/`, and its Tapes say `a1`.
+
+**Recorded again under a2, 26 December 2026.** The same Task, another draw, under the profile the repository ships, from one `flakedx bench live` command that recorded the control too.
+
+| Measure | Value |
+| --- | --- |
+| Runs | 8 (0 Voids) |
+| Passed / failed | 5 / 3 |
+| Verifier verdicts that did not reproduce | 7 of 8 Runs (3 failing, 4 passing) |
+| Failing Runs whose Actions passed when re-issued | 3 of 3 (9, 7 and 8 of 12 replays) |
+| Attribution | Environment (direct), 3 of 3 failing Runs |
+| Expected | Environment (direct), no Deciding step |
+| Cost | 16 requests, 4,472 tokens, 204 s |
+
+The counts are the a1 recording's by coincidence. The Verifier accepted each failing Run's workspace in 3 or 4 of its 5 re-checks, the direction the seed is built for. The evidence is under `docs/evidence/live-2026-12-26/flaky-verifier-a/`.
 
 ### 5.2 A defect in the reference Agent, found by experiment
 
@@ -242,54 +256,80 @@ What this nearly was: without the experiment, the live control would have been a
 
 ### 5.3 The live control
 
-The control Task, `control-live-a`, is a pricing Task with traps, meant to sit at the edge of what the Model can do. Each setting of its difficulty knob was measured before the next was written. Both measurements below were stopped after Stage 0, as tuning looks are: neither is a Diagnosis.
+The control Task, `control-live-a`, is a pricing Task with traps, meant to sit at the edge of what the Model can do: three files to read, a total with packs, a note line and a discount. Each setting of its difficulty knob was measured before the next was written. The measurements below were stopped after Stage 0, as tuning looks are: none is a Diagnosis.
 
 | Setting | Profile | k | Passed | Cost | Reading |
 | --- | --- | --- | --- | --- | --- |
 | A backordered line, a repeated SKU, a discount just missed, waived shipping | a1 | 6 | 6 of 6 | 33 requests, 17,141 tokens, 220 s | too easy to be the control |
 | Prices per pack, a partial pack billed whole, a note line, the discount crossed | a2 | 5 | 4 of 5 | 24 requests | thin: about one Diagnosis in six would see no failure |
-| Shipping per pack, and a second required file | a2 | 8 | | | not yet measured |
+| Shipping per pack, and a second required file | a2 | 6 | 1 of 6 | 27 requests, 15,012 tokens, 180 s | too hard, and by the same slip: every failing Run replied without writing |
 
-The second setting is flaky on its own, from the Model's own decision. All five Runs worked out the right total, 93.84. The failing Run read the three files, computed the right total, and then replied with it as text instead of writing `total.txt`. A Model-side decision in a deterministic Environment: the control this Task was meant to be.
+The second setting is flaky on its own, from the Model's own decision, and is the one recorded. All five of its tuning Runs worked out the right total, 93.84. The failing Run read the three files, computed the right total, and then replied with it as text instead of writing `total.txt`. A Model-side decision in a deterministic Environment: the control this Task was meant to be. The third setting did not make the Model reason worse: four of its five failing Runs computed the right total, 118.84, and replied with it. It only made the slip likelier, and a Task that fails five in six draws every Run failing about once in four at k = 8, ((5/6)^8 is 0.233), where the Attribution is `systematic`.
 
-What the one-in-five rate already says: the interval on the failure rate runs from 0.036 to 0.625. At one in five, a Diagnosis at k = 8 sees no failure at all about once in six, since `0.8^8` is 0.168. That is why the second setting was not recorded as the control.
+**The Diagnosis, 26 December 2026, k = 8, every stage, under a2.**
 
-> **Not yet measured.** The live control's Diagnosis at k = 8 under profile a2 has not been recorded, and the third setting has not been measured at all. When it is recorded, its pass rate, its Attribution, its cost and its evidence directory belong in the table above and in `docs/honest-numbers.md`, and this report and its PDF are to be regenerated. Until then the repository holds one live Diagnosis, of a Task whose answer does not depend on how the Model behaves.
+| Measure | Value |
+| --- | --- |
+| Runs | 8 valid (0 Voids replaced; 1 Sample discarded unfinished) |
+| Passed / failed | 2 / 6 |
+| Pass rate | 0.2500 (95% Wilson 0.0715 to 0.5907) |
+| Verifier verdicts that did not reproduce | 0 of 8 Runs |
+| Failing Runs whose Actions passed when re-issued | 0 of 6 (0 of 12 replays each) |
+| Request keys probed | 0: nothing opaque was asked |
+| Attribution | Model, 6 of 6 failing Runs |
+| Deciding step | None expected, none named. Each verdict names Step 4, a reply with no tool call, where both passing Runs called `write_file` |
+| Expected | Model, no Deciding step |
+| Detection limit | Over the 12 replays of each Run: a misbehaviour rate below 0.0561 would be missed half the time, below 0.2209 about once in 20 |
+| Cost | 38 requests, 19,330 tokens, 232 s |
+
+What this shows: the first live Model verdict, and the first live Task at more than one Step. Seven of the eight Runs computed the right total, 93.84; six of them replied with it as text and never called `write_file`. The Verifier was stable on all eight final workspaces. The six failing Runs' Actions failed on their own in 72 replays. Nothing opaque was asked that could have steered. What is left is the Model's own decision, and each verdict says what it was.
+
+What it does not show: accuracy, because it is one Diagnosis. And three things give it less weight than the table suggests.
+
+- **The tuning measurement was the lucky draw.** The setting passed 4 of 5 when measured and 2 of 8 when it counted. Five Runs could not have told; the two intervals overlap at their ends.
+- **The Task's wording invites the slip.** The instruction ends "Then reply with a short summary and no tool calls", and the failing Runs do only that. A control whose failure its own instruction does not invite would be a stronger one.
+- **The pass rate is thin for a Model verdict.** At 0.25, a Diagnosis at k = 8 draws every Run failing about once in ten (0.75^8 is 0.100), and the Attribution is then `systematic`, which shows no Model verdict.
+
+The Diagnosis was also interrupted. After seven Runs the provider could not be reached, a transport failure. The benchmark never runs a failed replicate again, so the resume was by hand; it collected the eighth Run, the one that computed a different total, 107.64. A resume never repeats a finished Run, and the discarded Sample's four requests are in the cost while its time is not.
+
+The evidence is under `docs/evidence/live-2026-12-26/control-live-a/`.
 
 ### 5.4 Offline, Policy Models
 
-**These results measure the procedure against each Task's Policy Model. They are a regression test at scale, not an accuracy on real Models.** Three runs are recorded: one at N = 1 per Task, on four Tasks, and two at N = 20 per Task, the first on three Tasks and the second on four, after the fourth was merged.
+**These results measure the procedure against each Task's Policy Model. They are a regression test at scale, not an accuracy on real Models.** Four runs are recorded: one at N = 1 per Task, on four Tasks; two at N = 20 per Task, the first on three Tasks and the second on four, after the fourth was merged; and a third at N = 20 per Task on 26 December, after an independent review of the procedure (section 5.5) changed what it decides in three places.
 
-| Measure | N = 1, four Tasks | N = 20, three Tasks | N = 20, four Tasks |
-| --- | --- | --- | --- |
-| Replicates | 4; 4 scored, 0 not scored | 60; 60 scored, 0 not scored | 80; 80 scored, 0 not scored |
-| Attribution correct | 4 of 4 (100.00%; 95% Wilson 51.01% to 100.00%) | 56 of 60 (93.33%; 84.07% to 97.38%) | 76 of 80 (95.00%; 87.84% to 98.04%) |
-| `flaky-verifier-a` | 1 of 1 | 20 of 20 (100.00%; 83.89% to 100.00%) | 18 of 20 (90.00%; 69.90% to 97.21%) |
-| `intermittent-tool-a` | 1 of 1 | 17 of 20 (85.00%; 63.96% to 94.76%) | 19 of 20 (95.00%; 76.39% to 99.11%) |
-| `model-stochastic-a` | 1 of 1 | 19 of 20 (95.00%; 76.39% to 99.11%) | 19 of 20 (95.00%; 76.39% to 99.11%) |
-| `volatile-steering-a` | 1 of 1 | not on that tree | 20 of 20 (100.00%; 83.89% to 100.00%) |
-| Stage 0 | 13 of 40 Runs failed | 177 of 600 failed (29.5%) | 221 of 800 failed (27.6%) |
-| Wall-clock | about 54 s | 13 min 20 s | 17 min 5 s |
-| Cost | 100 requests, 1,500 tokens, 6.2 s across Samples | 1,400 requests, 21,000 tokens, 100.4 s across Samples | 2,000 requests, 30,000 tokens, 133.5 s across Samples |
+| Measure | N = 1, four Tasks | N = 20, three Tasks | N = 20, four Tasks | N = 20, four Tasks, after the review's fixes |
+| --- | --- | --- | --- | --- |
+| Replicates | 4; 4 scored, 0 not scored | 60; 60 scored, 0 not scored | 80; 80 scored, 0 not scored | 80; 80 scored, 0 not scored |
+| Attribution correct | 4 of 4 (100.00%; 95% Wilson 51.01% to 100.00%) | 56 of 60 (93.33%; 84.07% to 97.38%) | 76 of 80 (95.00%; 87.84% to 98.04%) | 76 of 80 (95.00%; 87.84% to 98.04%) |
+| `flaky-verifier-a` | 1 of 1 | 20 of 20 (100.00%; 83.89% to 100.00%) | 18 of 20 (90.00%; 69.90% to 97.21%) | 20 of 20 (100.00%; 83.89% to 100.00%) |
+| `intermittent-tool-a` | 1 of 1 | 17 of 20 (85.00%; 63.96% to 94.76%) | 19 of 20 (95.00%; 76.39% to 99.11%) | 18 of 20 (90.00%; 69.90% to 97.21%) |
+| `model-stochastic-a` | 1 of 1 | 19 of 20 (95.00%; 76.39% to 99.11%) | 19 of 20 (95.00%; 76.39% to 99.11%) | 18 of 20 (90.00%; 69.90% to 97.21%) |
+| `volatile-steering-a` | 1 of 1 | not on that tree | 20 of 20 (100.00%; 83.89% to 100.00%) | 20 of 20 (100.00%; 83.89% to 100.00%) |
+| Stage 0 | 13 of 40 Runs failed | 177 of 600 failed (29.5%) | 221 of 800 failed (27.6%) | 234 of 800 failed (29.25%) |
+| Wall-clock | about 54 s | 13 min 20 s | 17 min 5 s | 23 min 56 s |
+| Cost | 100 requests, 1,500 tokens, 6.2 s across Samples | 1,400 requests, 21,000 tokens, 100.4 s across Samples | 2,000 requests, 30,000 tokens, 133.5 s across Samples | 2,000 requests, 30,000 tokens, 1,353.2 s across Samples |
 
 The confusion matrix of the last run, printed by `flakedx bench report` from the result files and nothing else:
 
 | expected \ actual | not-flaky | environment-direct | environment-indirect | model | Correct (of the row) |
 | --- | --- | --- | --- | --- | --- |
-| environment-direct | 3 | 37 | 0 | 0 | 37 of 40 scored (92.50%; 95% Wilson 80.14% to 97.42%) |
+| environment-direct | 2 | 38 | 0 | 0 | 38 of 40 scored (95.00%; 95% Wilson 83.50% to 98.62%) |
 | environment-indirect | 0 | 0 | 20 | 0 | 20 of 20 scored (100.00%; 95% Wilson 83.89% to 100.00%) |
-| model | 1 | 0 | 0 | 19 | 19 of 20 scored (95.00%; 95% Wilson 76.39% to 99.11%) |
-| All | 4 | 37 | 20 | 19 | 76 of 80 scored (95.00%; 95% Wilson 87.84% to 98.04%) |
+| model | 2 | 0 | 0 | 18 | 18 of 20 scored (90.00%; 95% Wilson 69.90% to 97.21%) |
+| All | 4 | 38 | 20 | 18 | 76 of 80 scored (95.00%; 95% Wilson 87.84% to 98.04%) |
 
-**Every replicate off the diagonal is one reading.** Ten Runs, ten passes, Stage 0 the last stage, `not-flaky`, with the unseen failure rate at most 0.2589. Across the two runs at N = 20 there are eight: 3 of 40 expected Environment (direct) in each, and 1 of 20 expected Model in each. Expected: an Attribution. The procedure cannot call a Task flaky when every Run passes, and it did not.
+**The last run moved no headline, and that is no clean bill for the fixes.** 76 of 80 again, the second run's total by coincidence, and the four misses are again all-pass draws. The review's findings turn on inputs none of the seeded Tasks has: a Step with two Actions, a Run cut off at its Step limit, a Verifier that passes wrong work. This benchmark could not have caught them, and did not. Each fix is pinned by a test built on that input.
 
-**There were more of them than three in ten predicts: about twice.** Eight seen in 140 replicates (5.71%; 95% Wilson 2.92% to 10.87%) against about four expected. Two checks were made, neither conclusive at this size: the count of failures per replicate fits a binomial (dispersion 1.09 on 133 degrees of freedom), and the Draw seed generator was simulated directly, 200,000 groups of ten child seeds on five seeds, with an all-pass share of 2.80% to 2.88%. No dependence was found and none is ruled out. At N = 100 per Task the two rates are about 3 against about 6, which a run at that size can tell apart.
+**Every replicate off the diagonal is one reading.** Ten Runs, ten passes, Stage 0 the last stage, `not-flaky`, with the unseen failure rate at most 0.2589. Across the three runs at N = 20 there are twelve: 8 of 120 expected Environment (direct), 0 of 20 expected Environment (indirect), and 4 of 60 expected Model. Expected: an Attribution. The procedure cannot call a Task flaky when every Run passes, and it did not.
 
-**No replicate was given the wrong cause.** Wherever a Run failed, the Attribution was the expected one: 74 of 74 for Environment (direct), 20 of 20 for Environment (indirect), 38 of 38 for Model. The Deciding step agreed in all 56 replicates in which both the Task and the Diagnosis name one. `volatile-steering-a` was never read `systematic`, the draw that needs every Run answered by the stale replica: `0.3^10`, 6 in a million.
+**There were more of them than three in ten predicts: about twice.** Twelve seen in 220 replicates (5.45%; 95% Wilson 3.15% to 9.29%) against 6.2 expected at the Tasks' design rate and 6.9 at the failure rate observed. Two checks were made on the first 140, neither conclusive at that size: the count of failures per replicate fits a binomial (dispersion 1.09 on 133 degrees of freedom), and the Draw seed generator was simulated directly, 200,000 groups of ten child seeds on five seeds, with an all-pass share of 2.80% to 2.88%. A third check, reported in the devlog, found no difference between Draw seeds from a fresh stream and from a long one. No dependence was found and none is ruled out. At N = 100 per Task the two rates are about 3 against about 6, which a run at that size can tell apart.
+
+**No replicate was given the wrong cause.** Wherever a Run failed, the Attribution was the expected one: 112 of 112 for Environment (direct), 40 of 40 for Environment (indirect), 56 of 56 for Model. The Deciding step agreed in all 94 replicates in which both the Task and the Diagnosis name one. `volatile-steering-a` was never read `systematic`, the draw that needs every Run answered by the stale replica: `0.3^10`, 6 in a million.
 
 **A run at N = 1 says almost nothing.** Per Task, n is 1. The interval on 1 of 1 is 20.65% to 100%: the run is consistent with a procedure that is right one draw in five. Pooled, 4 of 4 gives 51.01% to 100%. It is kept in the record because it is what a first run looks like.
 
-What these results do not show: that the procedure works on real Models, which the Policy Models are not; that it works on Tasks with more than one cause at once, on more than five Steps, or on any cause other than the four seeded; and whether the all-pass excess is chance, because 140 replicates cannot say.
+What these results do not show: that the procedure works on real Models, which the Policy Models are not; that it works on Tasks with more than one cause at once, on more than five Steps, or on any cause other than the four seeded; and whether the all-pass excess is chance, because 220 replicates cannot say.
 
 ### 5.5 What was got wrong
 
@@ -303,6 +343,10 @@ The devlog keeps each of these as it happened. They are summarised here because 
 
 **The cost line said "all Samples" and counted the Runs.** A Diagnosis's cost was built from Stage 0's directory alone. The re-checks of stage 1a and the replays of stage 1b were counted nowhere. The cost now covers every Sample, names what cannot be counted, and says "across all Samples" only while nothing is missing.
 
+**The procedure said more than it measured, in eighteen places.** Before this report was written the procedure was reviewed from outside, by a separate agent session given the code and that one brief. Two verdict rules were wrong: a Reaction split counted an Action the Model had requested before the answer existed, and a Verifier that passes wrong work was reported in the words of one that fails good work. Two reports described experiments that had not run: a Stage 1a that could restore no workspace printed "the Verifier is stable", and Stage 2 printed a limit over repetitions that never happened. A Detection-limit sentence read as the opposite of its meaning, and a Model verdict's limit counted each replay twice. A resume could pool the Runs of two Agent profiles under one Attribution, and trusted a replay record over the Tape beside it. Two of the faults were in the test suite's own fixtures, which is why the suite could not see them. Fifteen are fixed. For the lenient Verifier the claim was corrected and the reviewer's proposed rule was not adopted. Three are open, and section 6 says which.
+
+**The benchmark's result file disagreed with its own summary.** The live control was interrupted by a transport failure and resumed by hand. The next `bench live` then reported it "complete; correct 1 of 1 scored", and left its result file saying "0 scored, 1 not scored" with the failure still named, because the file was written only after a replicate ran. `bench report` reads the file. It is written now whenever nothing ran and a replicate finished by hand is complete on disk, with a test.
+
 **An Environment (indirect) verdict carried no caveat**, though its whole claim is read off the Tape. Every one now carries the caveat in section 3.3.
 
 **A Model verdict could only say "Model".** The live control's one failure was a Run that had worked out the right total and said it instead of writing the file, and the report could not say so. It now names where the Run differed.
@@ -315,17 +359,21 @@ The devlog keeps each of these as it happened. They are summarised here because 
 
 **Construct validity: what "Model" means.** A Model verdict means that nothing in the Environment was shown to differ between passing and failing. It includes anything behind the model API, and it includes the reference Agent's own behaviour, as section 5.2 shows: a Model verdict would have blamed the Model for what the Agent's profile caused. A Model verdict names what varies. It does not assign blame, and the sentence that says where a Run differed is a difference, not a demonstrated cause.
 
-**Internal validity: the apparatus is part of the measurement.** The reference Agent, its profile version and the provider's decoding sit between the Model and the Tape. The first live Diagnosis was recorded under a profile later found defective, and it stays in the repository labelled a1. A Diagnosis of the same Task under a2 has not been recorded.
+**Internal validity: the apparatus is part of the measurement.** The reference Agent, its profile version and the provider's decoding sit between the Model and the Tape. The first live Diagnosis was recorded under a profile later found defective, and it stays in the repository labelled a1. The same Task was recorded under a2 on 26 December and agreed.
 
-**Internal validity: the Draw seed generator.** All-pass replicates appeared about twice as often as independence predicts (section 5.4). Two checks found no dependence, and neither is conclusive at this size.
+**Internal validity: three findings of the review are open.** A bound printed to four places is rounded to the nearest, so it can sit up to 0.00005 below itself, in the tool's favour. A failing replay that fails *differently* from its Run defeats a separating set. And a Deciding step by the replay route names every Action of its Step, where one by the steered route names the Action whose answer differed.
 
-**Internal validity: the offline score is a floor.** A replicate in which every Run passes is scored incorrect against any expectation. At k = 10 and a Task that fails three in ten that is 2.8% of replicates by design, and 8 of 140 were seen. None is corrected for.
+**Construct validity: the live control is thin, and its wording invites its failure.** It passed 2 of 8, with an interval from 0.07 to 0.59, and its instruction ends by asking for a reply with no tool calls, which is what its failing Runs gave. The procedure's verdict on it is right, and the Task is a weaker demonstration of a Model verdict than a control whose failure no instruction invites would be.
+
+**Internal validity: the Draw seed generator.** All-pass replicates appeared about twice as often as independence predicts (section 5.4). Three checks found no dependence, and none is conclusive at this size.
+
+**Internal validity: the offline score is a floor.** A replicate in which every Run passes is scored incorrect against any expectation. At k = 10 and a Task that fails three in ten that is 2.8% of replicates by design, and 12 of 220 were seen. None is corrected for.
 
 **External validity: one Agent, one Model, one provider, small Tasks.** Results describe FlakeDx's reference Agent and a small free-tier Model on Groq. Tasks have at most five Steps and one opaque tool. Each seeded Task carries one Seed, so the `mixed` Attribution is exercised by the procedure's table-driven tests and by no seeded Task. Nothing is known about other harnesses, other Models, other providers' reasoning fields, multi-agent systems or parallel tool calls.
 
 **External validity: the benchmark measures the author's own models.** Each Policy Model was written by the author of the procedure, from the same understanding. The offline result says the procedure reads those models as their author expected.
 
-**Conclusion validity: the samples are small.** The live evidence is one Diagnosis. The turn-2 experiment has nine trials per arm. The offline benchmark has 20 replicates per Task. Every rate in this report carries its interval, and several of those intervals are wide.
+**Conclusion validity: the samples are small.** The live evidence is three Diagnoses of two Tasks. The turn-2 experiment has nine trials per arm. The offline benchmark has 20 replicates per Task in each of its runs. Every rate in this report carries its interval, and several of those intervals are wide.
 
 **Conclusion validity: what twelve replays bound.** Twelve failed replays bound the replay pass rate at about 22%, not at zero. A Model verdict's Detection limit says the same thing from the other side.
 
@@ -339,11 +387,11 @@ The devlog keeps each of these as it happened. They are summarised here because 
 
 ## 7 Conclusion
 
-FlakeDx answers "is it the Model or the Environment?" for a flaky agent task by experiment, and it says what each answer rests on. The experiments that decide a verdict cost no model requests, which is what makes the method runnable on a free tier of about 100 requests a day. On four seeded Tasks the procedure gave the expected Attribution in 132 of 140 Diagnoses and never named the wrong cause; the eight misses were draws in which no Run failed. Those figures are a regression test against the author's own Policy Models. On a real Model there is one live Diagnosis, correct and cheap, and a control whose live Diagnosis is the next measurement to record.
+FlakeDx answers "is it the Model or the Environment?" for a flaky agent task by experiment, and it says what each answer rests on. The experiments that decide a verdict cost no model requests, which is what makes the method runnable on a free tier of about 100 requests a day. On four seeded Tasks the procedure gave the expected Attribution in 208 of 220 Diagnoses and never named the wrong cause; the twelve misses were draws in which no Run failed. Those figures are a regression test against the author's own Policy Models. On a real Model there are three live Diagnoses of two Tasks, each with the expected Attribution and none expensive: a flaky Verifier, and a control whose Model decides differently from one Run to the next.
 
-The project's most useful result may be the one it did not set out to find. Its own reference Agent made a Task flaky, and would have been reported as the Model's doing, had the Tape not shown refusals clustering on one turn. The method's habit of naming what varies rather than assigning blame is what turned that into a finding about the instrument.
+The project's most useful result may be the one it did not set out to find. Its own reference Agent made a Task flaky, and would have been reported as the Model's doing, had the Tape not shown refusals clustering on one turn. The method's habit of naming what varies rather than assigning blame is what turned that into a finding about the instrument. The same habit is why the procedure was reviewed from outside before this report was written: eighteen findings came back, and they are in section 5.5 rather than smoothed over.
 
-The next steps are the ones the limits name: Paced replay, so timing can be tested; the Frozen world, so a steered Step can be tested rather than observed; Transplants, so a Deciding step claimed for a Model verdict can be falsified; the offline benchmark at 100 or more replicates per Task, to settle the all-pass excess; and the live control at k = 8, which this report is waiting for.
+The next steps are the ones the limits name: Paced replay, so timing can be tested; the Frozen world, so a steered Step can be tested rather than observed; Transplants, so a Deciding step claimed for a Model verdict can be falsified; the offline benchmark at 100 or more replicates per Task, to settle the all-pass excess; a live control whose failure its own instruction does not invite; and the three open findings of the review.
 
 ## 8 AI use
 
@@ -351,37 +399,41 @@ The code, the tests and this report were written mostly by an AI coding agent (Z
 
 ## References
 
-The identifiers are as the plan lists them and have not been re-checked against the sources (section 2).
+Checked against arXiv, OpenReview and Crossref on 26 December 2026 (section 2).
 
 1. The free-tier limits of the Groq provider, measured on 2026-12-24 and recorded in `docs/devlog.md`.
-2. Who&When (arXiv 2505.00212).
-3. TRAIL (arXiv 2505.08638).
-4. AgentDebugX (arXiv 2607.18754).
-5. OrcaReplay.
-6. agrepl (arXiv 2607.16200).
-7. Causal Agent Replay (arXiv 2606.08275).
-8. ReplayRCA (arXiv 2610.41025).
-9. CausalFlow (arXiv 2605.25338).
-10. AgenTracer (arXiv 2509.03312).
-11. Towards a Science of AI Agent Reliability (arXiv 2602.16666).
-12. Behavioural reproducibility in tool-calling (arXiv 2605.28840).
-13. tau-bench (arXiv 2406.12045).
-14. DeFlaker.
-15. iDFlakies.
+2. Zhang, S. et al. Which Agent Causes Task Failures and When? On Automated Failure Attribution of LLM Multi-Agent Systems. ICML 2025. arXiv 2505.00212.
+3. Deshpande, D. et al. TRAIL: Trace Reasoning and Agentic Issue Localization. arXiv 2505.08638, 2025.
+4. Zhu, K. et al. AgentDebugX: An Open-Source Toolkit for Failure Observability, Attribution, and Recovery in LLM Agents. arXiv 2607.18754, 2026.
+5. OrcaReplay [computer software]. Continuum-AI-Corp (the OrcaRouter team), 2026. https://github.com/Continuum-AI-Corp/OrcaReplay. Apache-2.0.
+6. Mudasiru, R. Deterministic Replay for AI Agent Systems. arXiv 2607.16200, 2026.
+7. Shah, J. Causal Agent Replay: Counterfactual Attribution for LLM-Agent Failures. arXiv 2606.08275, 2026.
+8. Canale, J., Soulis, F. ReplayRCA: Measuring Post-hoc Diagnosis and Live Oversight of Agent Failures by Counterfactual Replay. arXiv 2610.41025, 2026.
+9. Bonagiri, A. et al. CausalFlow: Causal Attribution and Counterfactual Repair for LLM Agent Failures. arXiv 2605.25338, 2026.
+10. Zhang, G. et al. AgenTracer: Who Is Inducing Failure in the LLM Agentic Systems? ICLR 2026. arXiv 2509.03312.
+11. Rabanser, S. et al. Towards a Science of AI Agent Reliability. ICML 2026. arXiv 2602.16666.
+12. Yagubyan, A. How Consistent Are LLM Agents? Measuring Behavioral Reproducibility in Multi-Step Tool-Calling Pipelines. arXiv 2605.28840, 2026.
+13. Yao, S., Shinn, N., Razavi, P., Narasimhan, K. τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains. ICLR 2025. arXiv 2406.12045.
+14. Bell, J., Legunsen, O., Hilton, M., Eloussi, L., Yung, T., Marinov, D. DeFlaker: Automatically Detecting Flaky Tests. ICSE 2018, pp. 433–444. doi:10.1145/3180155.3180164.
+15. Lam, W., Oei, R., Shi, A., Marinov, D., Xie, T. iDFlakies: A Framework for Detecting and Partially Classifying Flaky Tests. ICST 2019, pp. 312–322. doi:10.1109/ICST.2019.00038.
 
 ## Appendix A. Regenerating every number
 
-All commands run from the repository root, offline, with Node 25.
+All commands run from the repository root, offline, with Node 25. The `*` is
+expanded by bash (Git Bash on Windows); in PowerShell or cmd, name the four
+result files in its place.
 
 ```text
 npm ci
 node bin/flakedx.ts bench report docs/evidence/offline-2026-12-25-n1/*/result.json
 node bin/flakedx.ts bench report docs/evidence/offline-2026-12-25-n20-3-tasks/*/result.json
 node bin/flakedx.ts bench report docs/evidence/offline-2026-12-25-n20-4-tasks/*/result.json
-node bin/flakedx.ts bench report --markdown docs/evidence/offline-2026-12-25-n20-4-tasks/*/result.json
+node bin/flakedx.ts bench report docs/evidence/offline-2026-12-26-n20-4-tasks/*/result.json
+node bin/flakedx.ts bench report --markdown docs/evidence/offline-2026-12-26-n20-4-tasks/*/result.json
+node bin/flakedx.ts bench report docs/evidence/live-2026-12-26/*/result.json
 ```
 
-The first three print the tables of section 5.4 from the result files alone; the confusion matrix in this report is the Markdown the fourth prints. The live numbers are in `docs/honest-numbers.md` and are read from `docs/evidence/live-2026-12-25-flaky-verifier-a/` (`report.md`, `experiments/reverify.json`, `experiments/replays.json`) and `docs/evidence/turn2-rejection-2026-12-25.txt`. Every Run's Outcome and Draw seed of the offline runs is in the `draws.txt` of each directory.
+The first four print the tables of section 5.4 from the result files alone; the confusion matrix in this report is the Markdown the fifth prints, and the sixth prints the live table of two Tasks. The live numbers are in `docs/honest-numbers.md` and are read from `docs/evidence/live-2026-12-25-flaky-verifier-a/`, `docs/evidence/live-2026-12-26/control-live-a/` and `docs/evidence/live-2026-12-26/flaky-verifier-a/` (each a Diagnosis directory, with its result file beside it) and `docs/evidence/turn2-rejection-2026-12-25.txt`. Every Run's Outcome and Draw seed of the offline runs is in the `draws.txt` of each directory.
 
 The report's own page is exported with the same browser that took Figure 1's screenshot:
 
