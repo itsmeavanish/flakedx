@@ -307,3 +307,177 @@ test('validation errors name the field and the file', async (t) => {
     await t.test(name, () => assertRejected(t, mutate, expected));
   }
 });
+
+// ---- the agent block (contracts section 24.1) ---------------------------------
+
+type ToolFixture = Record<string, unknown>;
+type AgentFixture = { [key: string]: unknown; tools: ToolFixture[]; toolRunner: Record<string, unknown> };
+
+/** A manifest whose Agent is an external one, every field present and valid. */
+function agentManifest(): ManifestFixture & { agent: AgentFixture } {
+  const manifest = fullManifest();
+  delete manifest.policy;
+  delete (manifest as { taskTools?: unknown }).taskTools;
+  manifest.workspaceTools = [];
+  manifest.commands = [];
+  manifest.agent = {
+    kind: 'external',
+    argv: ['python', '-m', 'myagent'],
+    profile: 'myagent 0.3.0 / langgraph 1.3.6',
+    timeoutMs: 600000,
+    env: ['OPENAI_API_KEY'],
+    toolRunner: {
+      argv: ['python', '-m', 'flakedx_sdk.tool', '--registry', 'myagent.tools'],
+      timeoutMs: 120000,
+      env: ['SERVICE_TOKEN'],
+    },
+    tools: [
+      {
+        name: 'lookup_code',
+        original: 'LookupCode',
+        mode: 'proxied',
+        description: 'Look a code point up',
+        parameters: { type: 'object', properties: { query: { type: 'string' } } },
+        timeoutMs: 30000,
+        retryable: true,
+      },
+      { name: 'read_notes', mode: 'observed' },
+    ],
+  };
+  return manifest as ManifestFixture & { agent: AgentFixture };
+}
+
+/** Runs loadTask on the external-Agent manifest with one mutation and asserts the rejection. */
+async function agentRejected(
+  t: import('node:test').TestContext,
+  mutate: (manifest: ManifestFixture & { agent: AgentFixture }) => void,
+  expected: RegExp,
+): Promise<void> {
+  const manifest = agentManifest();
+  mutate(manifest);
+  const dir = makeTaskDir(t, fullTaskFiles(manifest));
+  await assert.rejects(loadTask(dir, services()), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /flakedx\.task\.json/);
+    assert.match(error.message, expected);
+    return true;
+  });
+}
+
+test('the agent block loads with every field, and its defaults are filled', async (t) => {
+  const task = await loadTask(makeTaskDir(t, fullTaskFiles(agentManifest())), services());
+  const agent = task.manifest.agent;
+
+  assert.ok(agent !== null);
+  assert.equal(agent.kind, 'external');
+  assert.deepEqual(agent.argv, ['python', '-m', 'myagent']);
+  assert.equal(agent.profile, 'myagent 0.3.0 / langgraph 1.3.6');
+  assert.equal(agent.timeoutMs, 600000);
+  assert.deepEqual(agent.env, ['OPENAI_API_KEY']);
+  assert.deepEqual(agent.toolRunner?.env, ['SERVICE_TOKEN']);
+  assert.equal(agent.toolRunner?.timeoutMs, 120000);
+  assert.equal(agent.tools.length, 2);
+  assert.deepEqual(agent.tools[0], {
+    name: 'lookup_code',
+    original: 'LookupCode',
+    mode: 'proxied',
+    description: 'Look a code point up',
+    parameters: { type: 'object', properties: { query: { type: 'string' } } },
+    timeoutMs: 30000,
+    retryable: true,
+  });
+  // The second tool names only what it is: the rest is filled in.
+  assert.deepEqual(agent.tools[1], {
+    name: 'read_notes',
+    original: 'read_notes',
+    mode: 'observed',
+    description: 'read_notes',
+    parameters: { type: 'object' },
+    timeoutMs: null,
+    retryable: false,
+  });
+  assert.equal(task.manifest.policy, null);
+});
+
+test('a Task without an agent block has none', async () => {
+  const task = await loadTask(fileURLToPath(new URL('../../tasks/flaky-verifier-a', import.meta.url)), services());
+  assert.equal(task.manifest.agent, null);
+});
+
+test('the smallest agent block: no env, no tools, no runner', async (t) => {
+  const manifest = agentManifest();
+  (manifest as { agent: unknown }).agent = { kind: 'external', argv: ['node', 'agent.mjs'], profile: 'p', timeoutMs: 1000 };
+  const task = await loadTask(makeTaskDir(t, fullTaskFiles(manifest)), services());
+  assert.deepEqual(task.manifest.agent, {
+    kind: 'external',
+    argv: ['node', 'agent.mjs'],
+    profile: 'p',
+    timeoutMs: 1000,
+    env: [],
+    toolRunner: null,
+    tools: [],
+  });
+});
+
+test('the agent block is part of the Task content hash', async (t) => {
+  const one = agentManifest();
+  const other = agentManifest();
+  other.agent.profile = 'another fingerprint';
+  const first = await loadTask(makeTaskDir(t, fullTaskFiles(one)), services());
+  const second = await loadTask(makeTaskDir(t, fullTaskFiles(other)), services());
+  assert.notEqual(first.contentHash, second.contentHash);
+});
+
+test('every malformed agent block is refused, naming the field and the file', async (t) => {
+  const cases: readonly [string, (m: ManifestFixture & { agent: AgentFixture }) => void, RegExp][] = [
+    ['policy and agent together', (m) => (m.policy = './policy.mts'), /never both/],
+    ['agent not an object', (m) => ((m as { agent: unknown }).agent = 'external'), /"agent" must be an object/],
+    ['agent unknown field', (m) => (m.agent.surprise = 1), /unknown field "agent\.surprise"/],
+    ['kind wrong', (m) => (m.agent.kind = 'proxy'), /"agent\.kind"/],
+    ['argv empty', (m) => (m.agent.argv = []), /"agent\.argv"/],
+    ['argv not strings', (m) => (m.agent.argv = ['python', 3]), /"agent\.argv"/],
+    ['profile empty', (m) => (m.agent.profile = ''), /"agent\.profile"/],
+    ['timeoutMs zero', (m) => (m.agent.timeoutMs = 0), /"agent\.timeoutMs"/],
+    ['timeoutMs non-integer', (m) => (m.agent.timeoutMs = 1.5), /"agent\.timeoutMs"/],
+    ['env name lower case', (m) => (m.agent.env = ['api_key']), /"agent\.env\[0\]"/],
+    ['env name not a string', (m) => (m.agent.env = [1]), /"agent\.env\[0\]"/],
+    ['env duplicate', (m) => (m.agent.env = ['A_TOKEN', 'A_TOKEN']), /"agent\.env"/],
+    ['tools not an array', (m) => (m.agent.tools = {} as unknown as ToolFixture[]), /"agent\.tools"/],
+    ['tool not an object', (m) => (m.agent.tools = ['x'] as unknown as ToolFixture[]), /"agent\.tools\[0\]"/],
+    ['tool unknown field', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], colour: 'red' }), /unknown field "agent\.tools\[0\]\.colour"/],
+    ['tool name missing', (m) => (m.agent.tools[0] = { mode: 'observed' }), /"agent\.tools\[0\]\.name" is missing/],
+    ['tool name regex', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], name: 'LookupCode' }), /"agent\.tools\[0\]\.name"/],
+    ['tool name too long', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], name: 'a'.repeat(41) }), /"agent\.tools\[0\]\.name"/],
+    ['tool name is a workspace tool', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], name: 'write_file' }), /must not be a workspace tool's name/],
+    ['original empty', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], original: '' }), /"agent\.tools\[0\]\.original"/],
+    [
+      'mode missing',
+      (m) => {
+        m.agent.tools[0] = { ...m.agent.tools[0] };
+        delete m.agent.tools[0]?.mode;
+      },
+      /"agent\.tools\[0\]\.mode" is missing/,
+    ],
+    ['mode wrong', (m) => (m.agent.tools[1] = { ...m.agent.tools[1], mode: 'managed' }), /"agent\.tools\[1\]\.mode"/],
+    ['description empty', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], description: '' }), /"agent\.tools\[0\]\.description"/],
+    ['parameters not an object', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], parameters: 'object' }), /"agent\.tools\[0\]\.parameters"/],
+    ['timeoutMs zero', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], timeoutMs: 0 }), /"agent\.tools\[0\]\.timeoutMs"/],
+    ['retryable not a boolean', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], retryable: 'yes' }), /"agent\.tools\[0\]\.retryable"/],
+    ['two tools, one name', (m) => (m.agent.tools[1] = { ...m.agent.tools[1], name: 'lookup_code' }), /gives the name "lookup_code" to two tools/],
+    ['two tools, one original', (m) => (m.agent.tools[1] = { ...m.agent.tools[1], original: 'LookupCode' }), /gives the original name "LookupCode" to two tools/],
+    [
+      'a proxied tool and no runner',
+      (m) => delete (m.agent as { toolRunner?: Record<string, unknown> }).toolRunner,
+      /"agent\.toolRunner" is missing/,
+    ],
+    ['a runner and no proxied tool', (m) => (m.agent.tools[0] = { ...m.agent.tools[0], mode: 'observed' }), /no tool of "agent\.tools" is proxied/],
+    ['runner not an object', (m) => ((m.agent as { toolRunner?: unknown }).toolRunner = 'x'), /"agent\.toolRunner" must be an object/],
+    ['runner unknown field', (m) => (m.agent.toolRunner.shell = true), /unknown field "agent\.toolRunner\.shell"/],
+    ['runner argv empty', (m) => (m.agent.toolRunner.argv = []), /"agent\.toolRunner\.argv"/],
+    ['runner timeoutMs zero', (m) => (m.agent.toolRunner.timeoutMs = 0), /"agent\.toolRunner\.timeoutMs"/],
+    ['runner env name bad', (m) => (m.agent.toolRunner.env = ['service token']), /"agent\.toolRunner\.env\[0\]"/],
+  ];
+  for (const [name, mutate, expected] of cases) {
+    await t.test(name, () => agentRejected(t, mutate, expected));
+  }
+});

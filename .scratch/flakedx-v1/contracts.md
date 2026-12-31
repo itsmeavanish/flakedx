@@ -538,3 +538,152 @@ Scoring, all pure: `factsOf(diagnosis): DiagnosisFacts`; `scoreDiagnosis({ diagn
 
 - `diagnose` exports, beside `finishedCost`, `deriveState` and `buildStateFile`: `finishedOutcome(read): Outcome | null`, the outcome of a Tape's `sample_finished`; and `otherAgentProfiles(state, profile): (string | null)[]`, the profiles the finished Samples' Tapes record other than `profile`, each once, which a resume refuses on. `SampleSummary` carries `agentProfileVersion`. The type `NoNextAction` is exported from `diagnose`.
 - `report`'s `wording.ts` gains `verifierStepSaid(repeats)`, `reverifySaid(reverify, runs)` and `probeAskedSaid(probe)`: each pure, each the one place its sentence is written, for the Markdown and the HTML alike. `lenientCaveats(reverify)` is in `diagnose/procedure.ts`.
+
+## 24. External Agents
+
+Added 2027-01-01 (ADR-0004; `.scratch/flakedx-adapters/spec.md`). Everything in sections 5 to 23 still holds for FlakeDx's reference Agent. This section says what changes for a Task whose Agent is one FlakeDx does not own. Vocabulary: Adapter, Driver, external Agent, proxied tool, observed tool (`CONTEXT.md`).
+
+### 24.1 The `agent` block of the manifest (amends section 5)
+
+Optional. A Task has `policy` or `agent`, never both.
+
+```
+"agent": {
+  "kind": "external",
+  "argv": ["python", "-m", "myagent"],            // how the Agent is started; resolved at load like a command's
+  "profile": "myagent 0.3.0 / langgraph 1.3.6",   // recorded on every Tape as agentProfileVersion
+  "timeoutMs": 600000,                             // the whole Agent run
+  "env": ["OPENAI_API_KEY"],                       // optional: parent variables the Agent's process receives
+  "toolRunner": { "argv": ["python", "-m", "flakedx_sdk.tool", "--registry", "myagent.tools"],
+                  "timeoutMs": 120000, "env": ["SERVICE_TOKEN"] },   // required when a tool is proxied
+  "tools": [
+    { "name": "lookup_code", "original": "LookupCode", "mode": "proxied",
+      "description": "Look a code point up", "parameters": { "type": "object", "properties": { "query": { "type": "string" } } },
+      "timeoutMs": 30000, "retryable": false },
+    { "name": "read_notes", "original": "read_notes", "mode": "observed" }
+  ]
+}
+```
+
+- `kind` is `external`. `argv` is a non-empty array of strings; its program is resolved at manifest load, so an Agent that cannot start is found before any Sample. `profile` is a non-empty string; it is the author's fingerprint of the Agent (what it is, its version, what it runs on), and a Diagnosis is of one fingerprint. `timeoutMs` is an integer of at least 1.
+- `env` lists names of the parent's variables, each matching `^[A-Z_][A-Z0-9_]*$`, that the Agent's process receives beside the allowlist of section 7 — the one exception to it, because an external Agent calls its own provider. A name whose variable is unset passes nothing. Every value that does pass is added to the Diagnosis's redaction set, so it never reaches a Tape.
+- `tools` lists the Agent's tools FlakeDx is told about, and is the contract of what a Diagnosis covers. For each: `name` matches the tool-name pattern (`^[a-z][a-z0-9_]{0,39}$`) and is the name on the Tape; `original` is optional, the name the Agent knows the tool by (default: `name`); `mode` is `proxied` or `observed` and is required; `description` is optional (default: `"<name>"`); `parameters` is an optional JSON Schema object (default `{ "type": "object" }`); `timeoutMs` is optional, an integer of at least 1 (default 60000), for a proxied tool only; `retryable` is optional (default false), the marker of section 8. Names are unique, so are original names, and no name is a workspace tool's: the manifest's `workspaceTools` are the reference Agent's, and an external Agent's own file tools are not them.
+- `toolRunner` is required when any tool is `proxied` and refused when none is. Its `argv` is resolved at load; its `timeoutMs` is the default of every proxied tool's own; its `env` is the same kind of list as `agent.env`, for a proxied tool that needs a credential, and is redacted the same way.
+- The block is inside `flakedx.task.json`, so it is part of the Task content hash.
+
+### 24.2 Proxied and observed tools
+
+- A **proxied tool** is invoked by FlakeDx, during the Run and in every experiment, through the Tool runner (24.5). It is a `Tool` of the Sample's tool set with the declaration `{ name, description, parameters }`, so a Scripted replay and a Probe invoke it through the code they already have.
+- An **observed tool** is invoked by the Agent itself. FlakeDx records the call and its answer with the snapshots around it, and cannot invoke it again. Every external tool is opaque (section 14: its calls are snapshotted).
+
+### 24.3 The channel (amends section 7)
+
+Before the Agent is started, FlakeDx creates a named pipe on Windows (`\\.\pipe\flakedx-<sampleId>-<8 hex>`) or a Unix socket elsewhere (`<os temp dir>/flakedx-<sampleId>-<8 hex>.sock`), and passes its address to the Agent's process as `FLAKEDX_EVENTS`, a fifth `FLAKEDX_*` variable. The Agent's process runs under the whole of section 7 otherwise: the sandbox as its working directory, the allowlisted environment, `FLAKEDX_SEED` fresh for the Sample, `FLAKEDX_CLOCK_OFFSET_MS`, `FLAKEDX_WORKSPACE`, `FLAKEDX_TASK_DIR`; stdin closed; stdout and stderr captured and capped.
+
+Messages are UTF-8 JSON objects, one per line, each line ending in `\n`. A message that asks something of FlakeDx carries a string `id`; FlakeDx's answer repeats it. FlakeDx accepts any number of connections and serves messages one at a time, in the order they arrive. It closes the channel when the Sample ends.
+
+```
+SDK -> FlakeDx
+hello          { type: "hello", sdk, runtime, entry }                       // answered by welcome
+model_request  { type: "model_request", id, queued?: true, messages: Message[] (section 9),
+                 tools: ToolDeclaration[], params }                         // answered; the SDK waits where it can
+model_response { type: "model_response", id, decision: Decision, raw, stopReason: StopReason,
+                 usage: { inputTokens, outputTokens } }
+model_retry    { type: "model_retry", id, attempt, waitMs, error: ModelError }
+model_error    { type: "model_error", id, error: ModelError }
+tool_start     { type: "tool_start", id, queued?: true, toolCallId, name, args: object }   // answered
+tool_end       { type: "tool_end", id, text, isError }                        // answered; observed tools only
+note           { type: "note", note }                                         // anything JSON
+done           { type: "done" }                                               // the Agent finished its work
+failed         { type: "failed", error: ModelError }                          // an exception escaped the Agent
+
+FlakeDx -> SDK
+welcome        { type: "welcome", profile, maxSteps, tools: [{ name, original, mode }] }
+permit         { type: "permit", id }
+refuse         { type: "refuse", id, reason: "budget" | "step-limit" }
+tool_result    { type: "tool_result", id, text, isError }      // proxied: FlakeDx executed the tool
+proceed        { type: "proceed", id }                          // observed: the Agent executes it, then sends tool_end
+unknown_tool   { type: "unknown_tool", id }
+ack            { type: "ack", id }
+
+ModelError     { status: number | null, headers: { [name]: string }, body: string | null,
+                 kind: "transport" | "rate-limit" | "auth" | "agent" | null, message: string }
+```
+
+- `hello.sdk` is the SDK's name and version, `runtime` what it runs on, `entry` the script it was started from. It says nothing about tools: the manifest is the only place a tool is declared, and `welcome` is where the SDK learns them.
+- `queued` is `true` on a call the SDK held back because another instrumented call was open (24.6). Absent means false.
+- `model_request.id` is answered by the `model_response`, `model_retry` or `model_error` of the same id. `tool_start.id` is answered by `tool_result`, `proceed` or `unknown_tool`, and then, after `proceed`, by `ack`. An assistant `Message` of a `model_request` may leave `raw` out; `model_response.raw` carries it once.
+- `kind` is the SDK's own word for what it saw. FlakeDx's taxonomy comes from `status`, `headers` and `body` (24.4); `kind` is used only when there is no status to read.
+- A message FlakeDx cannot read (not one JSON object on its line, no `type`, a `type` it does not know, a missing `id` where one is required) or that breaks the order above (a call opened while another is open, an answer to a call that is not open) is an apparatus error that names the message: the SDK must execute one call at a time, and a Tape cannot hold anything else.
+
+### 24.4 What the Driver writes
+
+The Driver runs one Sample's external Agent and writes the Tape with the same events the reference loop writes, in the same order. `runSample` keeps everything around the Agent: the sandbox, the Tape's first and last events, the Verifier and the Voids.
+
+1. `sample_started` carries `agentProfileVersion: agent.profile` and `modelIdentity: "external"`. The runner then takes the first snapshot, exactly as for the reference Agent, and the Driver starts the Agent. `hello` is answered with `welcome` (the profile, the Step limit and the manifest's tools with their original names and modes) and written as the first `note`. An Agent that exits, or stays silent, before `hello` (bounded by `agent.timeoutMs`) is a configuration error that names `instrument()`: nothing more is recorded and no request is counted.
+   The Agent's working directory is the sandbox. Its code usually lives beside the workspace, not inside it, so `agent.argv` and `agent.toolRunner.argv` may name the Task directory with the placeholder `${FLAKEDX_TASK_DIR}`, which FlakeDx replaces with the directory's absolute path before the program is resolved. No other text in an argv is touched.
+2. (The first snapshot was taken before the Agent started.)
+3. `model_request`: the budget hook is consulted first. A refusal is `note { refused: reason }`, the answer `refuse`, and the end of the Agent: `budget` Voids the Sample (section 12's row, the Sample in flight discarded); `step-limit` ends the Sample as the Step limit does, `incomplete` with the Verifier run. Otherwise `model_request { messages, tools, params }` and `permit`. The Driver also ends the Agent itself on a refusal, because an SDK that cannot wait for the answer may already have spent the request; at most one request beyond the limit is ever spent.
+4. `model_response`: `model_response { decision, raw, stopReason, usage }`. One request and its tokens are counted, as the reference loop counts them.
+5. `model_retry`: `note { model_retry }`. The Agent's retries are its behaviour: FlakeDx records them and waits for none.
+6. `model_error`: classified with the provider module's own `parseResponse(status, headers, body)` (section 11), so one table decides for both Agents. `note { model_error }` in every case. A daily-limit row ends the Sample unfinished and throws `DailyLimitError`, as the reference Agent's does; a configuration or apparatus row throws; anything else is the Agent's to handle, and it is recorded.
+7. `tool_start`: a name the manifest does not declare is `unknown_tool` and `note { undeclared: { name } }`; nothing of the call is recorded and nothing is executed by FlakeDx. A declared one is `action { toolCallId, name, args }` (`name` as the manifest spells it), then, the tool being opaque, a snapshot. A proxied tool is invoked here (24.5); a second snapshot and `observation` follow, and `tool_result` is the answer. An observed tool is answered `proceed`; its `tool_end` is answered with the second snapshot, `observation`, and `ack`. A `queued` call is `note { serialized: { call } }` first, for a tool call and for a model call alike.
+8. `note`: `note { agent }`, inside the Step that is open.
+9. `done`: the last snapshot, the Verifier, `sample_finished { outcome, incomplete: false }`, `stopped: "final"`.
+10. `done`: the Agent is allowed a moment to exit and its tree is killed if it does not. Then the last snapshot, the Verifier, `sample_finished { outcome, incomplete: false }` and `stopped: "final"`.
+11. `failed` is terminal, and is handled as it arrives: `note { failed }`, its error classified as a `model_error`'s is (item 6), and then, when its `kind` is `transport` or `rate-limit`, the Sample is a Void of that reason: the provider failed, not the Agent.
+12. An exit without `done` is `note { exit: { code, signal, timedOut, stderr } }`, then the last snapshot, the Verifier, `sample_finished { outcome, incomplete: true }` and `stopped: "agent-crashed"`. A run that reaches `agent.timeoutMs` is killed with its tree and ends the same way, `timedOut: true`. Whatever the Agent sent before it exited is read first: its connection closes with it, and everything it wrote has arrived by then.
+
+A `note` the Driver writes itself holds exactly one of `hello`, `exit`, `modelRetry`, `modelError`, `refused`, `failed`, `serialized { call }`, `undeclared { name }`. A `note` the Agent sent holds it under `agent`.
+
+`SampleResult.stopped` gains `agent-crashed`. A Run that stopped that way is verified on the workspace it left and is `incomplete`, like one that stopped at its Step limit.
+
+### 24.5 The Tool runner (amends sections 7 and 8)
+
+The runner is the command `toolRunner.argv` names, a separate process of the Agent's own code. FlakeDx runs it for one proxied tool call under the whole of section 7, with four more variables, and with the variables `toolRunner.env` names:
+
+- `FLAKEDX_TOOL_NAME`: the tool's `name` in the manifest.
+- `FLAKEDX_TOOL_ARGS`: the path of a UTF-8 file holding the call's arguments as one JSON object. Arguments are model-supplied text and never appear on a command line.
+- `FLAKEDX_TOOL_RESULT`: the path of a file the runner writes: one UTF-8 JSON object, `{ "text": string, "isError"?: boolean }`.
+- `FLAKEDX_TASK_DIR` (already of section 7), so the runner can read the manifest and find the tool's `original` name.
+
+The result goes through a file and not stdout, because a child's stdout is capped at 16,000 characters and is encoded in the platform's own code page. The observation text is the tool's own `text`, verbatim (profile a2's rendering). A nonzero exit or a timeout (`timeoutMs`, the tree killed as section 7 says) is an error Observation in the named command's format (status, then stdout and stderr under headings); so is an exit 0 that left no readable result file, the Observation saying so beside the stdout and stderr. The args and result files are written under the Sample's directory, outside the sandbox, and removed after the call.
+
+### 24.6 One call at a time
+
+The SDK executes the Model calls and the declared tool calls it instruments one at a time, in the order the Agent issued them, because the Tape's grammar has one call open at a time (section 14) and a Request key needs a pre-state that belongs to its call alone. FlakeDx cannot see a call the SDK held back, so the SDK says so: a call that waited for another is sent with `queued: true`, and the Driver writes `note { serialized: { call } }` for it. Each Run in the Diagnosis carries `serializedCalls`, how many of its calls waited (absent in a Diagnosis written before the field: read as 0), and a Diagnosis with any carries the caveat that the Agent's own timing between its calls is untested.
+
+### 24.7 Replayability (amends sections 17, 18 and 22)
+
+A Scripted replay re-issues a Run's recorded Actions, and nothing else. It is evidence about the Run only if those Actions are the whole of what the Run did to the workspace. Before Stage 1b replays a failing Run, the stage reads its Tape and decides whether that is so. A Run is **replayable** only when all three hold:
+
+1. no observed tool is on its path (FlakeDx cannot invoke it again);
+2. no `note { undeclared }` is on its Tape (the Agent called a tool the Task does not declare, and nothing of that call is recorded);
+3. the workspace did not change outside a proxied tool's bracket: over the snapshots that sit outside any Action (the first, each Action's pre-state, the last), every digest equals the one before it that no proxied call separates them from.
+
+The third is the one that is easy to miss. An external Agent often writes files with code of its own. Those writes are not Actions, a replay does not make them, and the replayed workspace is not the Run's: the Verifier would fail it and the procedure would read "the Actions fail on their own", which is false. The rule turns that into a stated gap instead of a wrong verdict. The rule applies to a Task with an `agent` block only: the reference Agent's Workspace tools are Actions and are replayed.
+
+- A Run that is not replayable gets no replays: Stage 1b records its entry with `replayable: false` and `reason` in words, `samples: []` and `anyPass: false`. `experiments/replays.json` carries the two fields; a record written before they existed is read as `replayable: true`.
+- The procedure withholds one verdict from such a Run, the Model verdict, which claims the Environment was shown not to differ when the replay route was never tested. The other two stand as for any Run, because each rests on evidence the stage does have: a Verifier verdict that did not reproduce (Environment, direct) and a steered Step (Environment, indirect). Every verdict it has, and the absence of one, carries the caveat that its Actions were not re-issued and why.
+- The Probe does not probe a key whose tool is observed: the entry is `unprobed` and the stage's `problems` carry the reason (`the tool "<name>" was observed only: FlakeDx cannot invoke it again`). An observed key takes no slot of the `probeOtherKeys` cap.
+- `diagnosis.json` says it in three places: the Run's verdict caveats, its Stage 1b entry (`replayed: false`, `reason`), and `undeclaredCalls` (24.9). Every report prints them.
+
+### 24.8 The Diagnosis of an external Agent (amends sections 17, 18 and 20)
+
+- `diagnose` refuses a `--provider` for a Task with an `agent` block: the Agent brings its own Model.
+- `request.json` and `diagnosis.json` are unchanged in shape. `agentProfileVersion` on every Tape is `agent.profile`.
+- Resume refuses a Tape that records another profile than the manifest's, with the sentence section 17 already has; the reference Agent's profile constant is compared only for a Task without an `agent` block.
+- The Agent caveat names the Agent under diagnosis. For the reference Agent it is unchanged. For an external Agent: `Results describe the external Agent "<profile>", as the Task declared it, not FlakeDx's reference Agent. "Model" here includes the Agent's own orchestration: anything its code decided between Model decisions is not a Factor this procedure names.`
+- `DiagnosisRun.stopped` gains `agent-crashed`; the reports say a Run stopped by its own exception.
+
+### 24.9 Undeclared tools
+
+The SDK instruments the tools `welcome` declared. A call it sees to another tool is `note { undeclared: { name } }`: nothing is recorded of the call, nothing is executed by FlakeDx. Each Run in the Diagnosis carries `undeclaredCalls`, how many such calls it made (absent in a Diagnosis written before the field: read as 0); the Run's timeline in each report says so; and a Diagnosis with any carries the caveat that nothing about those calls is recorded and that a Run which made one was not replayed.
+
+### 24.10 Seeded Tasks (amends section 22)
+
+For the benchmark a Task is seeded when its manifest holds an `expected` Diagnosis and either a `policy` or an `agent`. An external-Agent Task is deterministic when its Agent decides from `FLAKEDX_SEED` alone, which the scripted Agents under `tasks/` do.
+
+### 24.11 As built
+
+Filled in by the tickets that build this section.

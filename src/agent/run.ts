@@ -18,9 +18,10 @@ import {
   planChild,
   type ChildLaunch,
 } from '../tools/index.ts';
+import { runExternalAgent, type ExternalRunResult } from './driver-external.ts';
 import { AGENT_PROFILE_VERSION } from './profile.ts';
 import { loadPolicyModel } from './policy.ts';
-import { runLoop } from './loop.ts';
+import { runLoop, type LoopResult } from './loop.ts';
 import type { ModelPort } from './model.ts';
 
 /**
@@ -80,9 +81,9 @@ export interface SampleResult {
   readonly outcome: Outcome | null;
   /** Why the apparatus could not complete the Sample, when it could not. */
   readonly void: string | null;
-  /** True when the Model never gave a final answer, or the budget stopped it. */
+  /** True when the Model never gave a final answer, the budget stopped it, or the Agent stopped by its own exception. */
   readonly incomplete: boolean;
-  readonly stopped: 'final' | 'step-limit' | 'budget' | 'void';
+  readonly stopped: 'final' | 'step-limit' | 'budget' | 'void' | 'agent-crashed';
   readonly finalText: string | null;
   readonly requests: number;
   readonly tokens: number;
@@ -110,12 +111,14 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
   };
 
   // The Model before anything is spent on it: the caller's, or the Task's own
-  // policy, created by its factory once, with this Sample's ctx.
+  // policy, created by its factory once, with this Sample's ctx. An external
+  // Agent brings its own Model and consults it in its own process.
+  const external = manifest.agent !== null;
   let model = options.model ?? null;
-  if (model === null) {
+  if (model === null && !external) {
     if (manifest.policy === null) {
       throw new ConfigurationError(
-        `task ${manifest.id} declares no policy, and no Model was given for this Sample`,
+        `task ${manifest.id} declares no policy and no external Agent, and no Model was given for this Sample`,
       );
     }
     model = await loadPolicyModel(task.dir, manifest, {
@@ -134,8 +137,10 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
       parent,
       drawSeed,
       clockOffsetMs,
-      agentProfileVersion: AGENT_PROFILE_VERSION,
-      modelIdentity: `${model.meta.provider}/${model.meta.model}`,
+      // One Diagnosis is of one Agent: a Tape says which produced it. For an
+      // external Agent the profile is the fingerprint its Task declares.
+      agentProfileVersion: external ? manifest.agent.profile : AGENT_PROFILE_VERSION,
+      modelIdentity: model === null ? 'external' : `${model.meta.provider}/${model.meta.model}`,
     },
     secrets: options.secrets,
   });
@@ -163,19 +168,32 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
   };
 
   await snapshotOnce();
-  let loop;
+  let loop: LoopResult | ExternalRunResult;
   try {
-    loop = await runLoop({
-      tape,
-      model,
-      tools,
-      declarations,
-      isOpaque: (name) => !workspaceNames.has(name),
-      instruction: manifest.instruction,
-      maxSteps: manifest.maxSteps,
-      shouldStop: options.shouldStop,
-      snapshot: snapshotOnce,
-    });
+    loop = external
+      ? await runExternalAgent({
+          task,
+          sampleId,
+          services: sampleServices,
+          sandbox,
+          clockOffsetMs,
+          tape,
+          tools,
+          maxSteps: manifest.maxSteps,
+          shouldStop: options.shouldStop,
+          snapshot: snapshotOnce,
+        })
+      : await runLoop({
+          tape,
+          model: model as ModelPort,
+          tools,
+          declarations,
+          isOpaque: (name) => !workspaceNames.has(name),
+          instruction: manifest.instruction,
+          maxSteps: manifest.maxSteps,
+          shouldStop: options.shouldStop,
+          snapshot: snapshotOnce,
+        });
   } catch (error) {
     // The taxonomy's Void row, caught at the runner boundary: a response the
     // port itself could not turn into a decision (ticket 06 sends it as an
@@ -243,7 +261,9 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
       reason: result.timedOut ? 'verifier_timeout' : null,
     } as unknown as JsonValue,
   );
-  const incomplete = loop.stopped === 'step-limit';
+  // An Agent that stopped by its own exception is verified on the workspace
+  // it left, and its Run is incomplete, as one that stopped at its Step limit.
+  const incomplete = loop.stopped === 'step-limit' || loop.stopped === 'agent-crashed';
   await tape.finish({
     outcome,
     void: null,

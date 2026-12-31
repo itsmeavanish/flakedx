@@ -44,6 +44,7 @@ function manifest(commands: TaskManifest['commands']): TaskManifest {
     volatileFields: [],
     expected: null,
     policy: null,
+    agent: null,
   };
 }
 

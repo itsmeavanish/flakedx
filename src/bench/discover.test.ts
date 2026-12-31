@@ -203,3 +203,23 @@ test('a directory that is not there is a configuration failure naming it; an emp
     return true;
   });
 });
+
+test('a Task with an expected Diagnosis and an external Agent is seeded (contracts section 24.10)', async (t) => {
+  const tasks = fs.mkdtempSync(path.join(os.tmpdir(), 'fdx-discover-'));
+  t.after(() => fs.rmSync(tasks, { recursive: true, force: true }));
+  const external = path.join(tasks, 'external-agent');
+  const reference = path.join(tasks, 'reference-only');
+  for (const dir of [external, reference]) {
+    writeTask(dir, path.basename(dir), { policy: false, expected: { attribution: 'model', decidingStep: null } });
+  }
+  // The same Task, with an external Agent named where the Policy Model was.
+  const manifestPath = path.join(external, 'flakedx.task.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+  manifest.agent = { kind: 'external', argv: ['node', 'agent.mjs'], profile: 'fixture', timeoutMs: 1000 };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+  const found = await discoverTasks(tasks, services());
+
+  assert.equal(found.find((one) => one.dir === external)?.seeded, true);
+  assert.equal(found.find((one) => one.dir === reference)?.seeded, false);
+});

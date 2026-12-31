@@ -15,6 +15,13 @@ export interface ChildLaunch {
   readonly sandbox: string;
   readonly taskDir: string;
   readonly clockOffsetMs: number;
+  /**
+   * Names of the parent's variables the child receives beside the allowlist:
+   * a declared exception to contracts section 7, for an external Agent's
+   * provider key and a proxied tool's credential (section 24.1). A name whose
+   * variable is unset passes nothing.
+   */
+  readonly envNames?: readonly string[];
 }
 
 /**
@@ -24,11 +31,34 @@ export interface ChildLaunch {
  */
 export function launchChild(launch: ChildLaunch, plan: ChildPlan, timeoutMs: number): Promise<ChildResult> {
   const seed = launch.seeds.int(2 ** 32);
+  return runChild(launch.services, {
+    plan,
+    cwd: launch.sandbox,
+    env: childEnvironmentFor(launch, seed),
+    timeoutMs,
+  });
+}
+
+/**
+ * The environment one child of this Sample receives (contracts sections 7 and
+ * 24.5): the operating-system allowlist, the four `FLAKEDX_*` variables, the
+ * variables `envNames` names when the parent has them, and then `extra`, which
+ * names the channel and the Tool runner's files.
+ */
+export function childEnvironmentFor(
+  launch: ChildLaunch,
+  seed: number,
+  extra: Readonly<Record<string, string>> = {},
+): Record<string, string> {
   const env = childEnvironment(process.env, {
     seed,
     clockOffsetMs: launch.clockOffsetMs,
     workspace: launch.sandbox,
     taskDir: launch.taskDir,
   });
-  return runChild(launch.services, { plan, cwd: launch.sandbox, env, timeoutMs });
+  for (const name of launch.envNames ?? []) {
+    const value = process.env[name];
+    if (value !== undefined && value !== '') env[name] = value;
+  }
+  return { ...env, ...extra };
 }

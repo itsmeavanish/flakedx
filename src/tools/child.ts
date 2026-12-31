@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { ApparatusError, ConfigurationError, type Services } from '../core/index.ts';
 import type { ChildPlan } from './child-plan.ts';
 
@@ -14,7 +14,7 @@ export interface ChildResult {
   readonly durationMs: number;
 }
 
-/** What `runChild` launches and where. */
+/** What a child is launched with. */
 export interface RunChildOptions {
   readonly plan: ChildPlan;
   /** The sandbox: a named command's working directory. */
@@ -25,67 +25,159 @@ export interface RunChildOptions {
   readonly timeoutMs: number;
 }
 
+/** A child process started under the contract, for a caller that talks to it while it runs. */
+export interface SpawnedChild {
+  /** The process id; undefined when the process could not be started. */
+  readonly pid: number | undefined;
+  /** True once the `exit` event was seen. */
+  readonly exited: boolean;
+  /** From the `exit` event: `null` while the child runs, and when it died to a signal. */
+  readonly exitCode: number | null;
+  /** The signal the child died to, when one did; `null` otherwise. */
+  readonly signal: string | null;
+  /** Why the child could not be started, when it could not; `null` otherwise. */
+  readonly failure: Error | null;
+  /** The captured stdout so far, capped as a finished child's is. */
+  stdout(): string;
+  /** The captured stderr so far, capped as a finished child's is. */
+  stderr(): string;
+  /** Kills the whole process tree: `taskkill /T /F` on Windows, the group on POSIX. */
+  killTree(): void;
+  /**
+   * A start failure the launch itself raised, thrown as a configuration error
+   * naming it. A child that started and exited, however it exited, passes.
+   */
+  throwIfNotStarted(): void;
+}
+
 /** How often the runner looks at the injected clock while a child runs. */
 const POLL_MS = 20;
 /** How long a force-killed child gets to report its `exit` event. */
 const KILL_GRACE_MS = 5000;
 
 /**
- * Runs one child process under the contract: stdin closed, stdout and stderr
- * captured separately, completion taken from the `exit` event (never `close` —
- * a detached grandchild can hold the pipes open), and on timeout the whole
- * process tree killed: `taskkill /PID <pid> /T /F` on Windows, the process
- * group on POSIX. Every wait goes through the injected sleeper, and the
- * timeout is measured on the injected clock.
+ * Starts one child under the contract (contracts section 7): stdin closed,
+ * stdout and stderr captured separately, and completion taken from the `exit`
+ * event, never `close` — a detached grandchild can hold the pipes open.
+ * Nothing here waits: the caller watches the handle, or hands it to the
+ * polling loop `runChild` runs.
+ */
+export function spawnChild(options: RunChildOptions): SpawnedChild {
+  return new Handle(launch(options));
+}
+
+/**
+ * Runs one child process under the contract: `spawnChild`, then a poll on the
+ * injected clock until it exits or its timeout passes, when the whole tree is
+ * killed. Every wait goes through the injected sleeper, and the timeout is
+ * measured on the injected clock.
  */
 export async function runChild(services: Services, options: RunChildOptions): Promise<ChildResult> {
   const startedAt = services.clock.now();
-  const child = launch(options);
-  const stdout = new OutputCapture();
-  const stderr = new OutputCapture();
-  child.stdout?.setEncoding('utf8');
-  child.stdout?.on('data', (chunk: string) => stdout.append(chunk));
-  child.stderr?.setEncoding('utf8');
-  child.stderr?.on('data', (chunk: string) => stderr.append(chunk));
-
-  let exited = false;
-  let exitCode: number | null = null;
-  // A holder, so the callbacks' assignments stay visible to the loop below.
-  const failure: { error: Error | null } = { error: null };
-  child.on('exit', (code) => {
-    exited = true;
-    exitCode = code;
-  });
-  child.on('error', (error) => {
-    if (!exited && failure.error === null) failure.error = error;
-  });
-
+  const child = spawnChild(options);
   let timedOut = false;
-  while (!exited && failure.error === null) {
+  while (!child.exited && child.failure === null) {
     if (services.clock.now() - startedAt >= options.timeoutMs) {
       timedOut = true;
-      killTree(child.pid);
-      await awaitExitAfterKill(services, () => exited);
+      child.killTree();
+      await awaitExitAfterKill(services, () => child.exited);
       break;
     }
     await services.sleeper.sleep(POLL_MS);
   }
-  if (failure.error !== null && !exited) {
-    throw new ConfigurationError(`the child could not be started: ${failure.error.message}`, {
-      cause: failure.error,
-    });
-  }
+  child.throwIfNotStarted();
   return {
-    exitCode,
+    exitCode: child.exitCode,
     timedOut,
-    stdout: stdout.text(),
-    stderr: stderr.text(),
+    stdout: child.stdout(),
+    stderr: child.stderr(),
     durationMs: services.clock.now() - startedAt,
   };
 }
 
+/** The handle over one launched process: its exit state, its captured output and its tree kill. */
+class Handle implements SpawnedChild {
+  private readonly child: ChildProcess;
+  private readonly stdoutCapture: OutputCapture;
+  private readonly stderrCapture: OutputCapture;
+  private exitedState = false;
+  private code: number | null = null;
+  private signalName: string | null = null;
+  // A holder, so the callback's assignment stays visible to the poll loop.
+  private readonly failureState: { error: Error | null } = { error: null };
+
+  constructor(child: ChildProcess) {
+    this.child = child;
+    this.stdoutCapture = new OutputCapture();
+    this.stderrCapture = new OutputCapture();
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => this.stdoutCapture.append(chunk));
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => this.stderrCapture.append(chunk));
+    child.on('exit', (code, signal) => {
+      this.exitedState = true;
+      this.code = code;
+      this.signalName = signal;
+    });
+    child.on('error', (error) => {
+      if (!this.exitedState && this.failureState.error === null) this.failureState.error = error;
+    });
+  }
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
+  get exited(): boolean {
+    return this.exitedState;
+  }
+
+  get exitCode(): number | null {
+    return this.code;
+  }
+
+  get signal(): string | null {
+    return this.signalName;
+  }
+
+  get failure(): Error | null {
+    return this.failureState.error;
+  }
+
+  stdout(): string {
+    return this.stdoutCapture.text();
+  }
+
+  stderr(): string {
+    return this.stderrCapture.text();
+  }
+
+  killTree(): void {
+    const pid = this.child.pid;
+    if (pid === undefined) return;
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+      return;
+    }
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // Already gone: the `exit` event is the source of truth.
+    }
+  }
+
+  /** A start failure the launch itself raised: a configuration error naming it. */
+  throwIfNotStarted(): void {
+    if (this.failureState.error !== null && !this.exitedState) {
+      throw new ConfigurationError(`the child could not be started: ${this.failureState.error.message}`, {
+        cause: this.failureState.error,
+      });
+    }
+  }
+}
+
 /** Spawns per the plan: a `.cmd`/`.bat` shim through `cmd.exe`, else direct. */
-function launch(options: RunChildOptions) {
+function launch(options: RunChildOptions): ChildProcess {
   const common = {
     cwd: options.cwd,
     env: options.env,
@@ -105,22 +197,8 @@ function launch(options: RunChildOptions) {
   return spawn(options.plan.program, options.plan.args, common);
 }
 
-/** Kills the process tree: `taskkill /T /F` on Windows, the group on POSIX. */
-function killTree(pid: number | undefined): void {
-  if (pid === undefined) return;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
-    return;
-  }
-  try {
-    process.kill(-pid, 'SIGKILL');
-  } catch {
-    // Already gone: the `exit` event is the source of truth.
-  }
-}
-
 /** Waits for the `exit` event after a force kill, but not forever. */
-async function awaitExitAfterKill(services: Services, isExited: () => boolean): Promise<void> {
+export async function awaitExitAfterKill(services: Services, isExited: () => boolean): Promise<void> {
   const killedAt = services.clock.now();
   while (!isExited()) {
     if (services.clock.now() - killedAt > KILL_GRACE_MS) {

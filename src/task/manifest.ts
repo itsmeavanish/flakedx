@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { ConfigurationError, isPlainObject } from '../core/index.ts';
+import { ConfigurationError, isPlainObject, type JsonValue } from '../core/index.ts';
 
 /** The Attribution values of contracts section 18, as `expected.attribution` may spell them. */
 export type Attribution =
@@ -17,8 +17,11 @@ export type WorkspaceToolName = 'read_file' | 'write_file' | 'list_dir' | 'delet
 /** `^[a-z0-9][a-z0-9-]{1,63}$`: the task id (contracts section 5). */
 const TASK_ID = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
-/** `^[a-z][a-z0-9_]{0,39}$`: a command name (contracts section 5). */
+/** `^[a-z][a-z0-9_]{0,39}$`: a command name (contracts section 5), and a tool's. */
 const COMMAND_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+
+/** `^[A-Z_][A-Z0-9_]*$`: the name of a parent variable an Agent's process may receive (contracts section 24.1). */
+const ENVIRONMENT_NAME = /^[A-Z_][A-Z0-9_]*$/;
 
 export interface TaskCommand {
   readonly name: string;
@@ -54,6 +57,48 @@ export interface TaskExpected {
 /** The routes an expected Environment attribution can be decided by. */
 export type TaskVia = 'verifier' | 'replay' | 'steered';
 
+/** How an external Agent's tool is invoked (contracts section 24.2). */
+export type AgentToolMode = 'proxied' | 'observed';
+
+/** One tool of an external Agent, as the manifest declares it (contracts section 24.1). */
+export interface TaskAgentTool {
+  /** The name on the Tape, matching the tool-name pattern. */
+  readonly name: string;
+  /** The name the Agent knows the tool by. */
+  readonly original: string;
+  readonly mode: AgentToolMode;
+  readonly description: string;
+  /** The JSON Schema of the arguments: an object. */
+  readonly parameters: JsonValue;
+  /** For a proxied tool, its own timeout; null takes the runner's. */
+  readonly timeoutMs: number | null;
+  /** The marker of contracts section 8. */
+  readonly retryable: boolean;
+}
+
+/** The command by which FlakeDx invokes one proxied tool (contracts section 24.5). */
+export interface TaskToolRunner {
+  readonly argv: readonly string[];
+  readonly timeoutMs: number;
+  /** Parent variables the runner's process receives, beside the allowlist. */
+  readonly env: readonly string[];
+}
+
+/** An external Agent a Task names instead of a Policy Model (contracts section 24.1). */
+export interface TaskAgent {
+  readonly kind: 'external';
+  readonly argv: readonly string[];
+  /** The author's fingerprint of the Agent, recorded on every Tape as its profile. */
+  readonly profile: string;
+  /** The whole Agent run's timeout. */
+  readonly timeoutMs: number;
+  /** Parent variables the Agent's process receives, beside the allowlist. */
+  readonly env: readonly string[];
+  /** Present exactly when a tool is proxied. */
+  readonly toolRunner: TaskToolRunner | null;
+  readonly tools: readonly TaskAgentTool[];
+}
+
 /** The manifest of contracts section 5, after validation. */
 export interface TaskManifest {
   readonly schemaVersion: 1;
@@ -71,6 +116,8 @@ export interface TaskManifest {
   readonly volatileFields: readonly string[];
   readonly expected: TaskExpected | null;
   readonly policy: string | null;
+  /** The external Agent this Task names, or null when the Task has a Policy Model (contracts section 24.1). */
+  readonly agent: TaskAgent | null;
 }
 
 /**
@@ -96,6 +143,9 @@ export function parseManifest(manifestPath: string, text: string): TaskManifest 
     throw fieldError(manifestPath, 'the manifest', 'a JSON object', shown(value));
   }
   rejectUnknown(manifestPath, '', value, TOP_LEVEL_FIELDS);
+  if (value.policy !== undefined && value.agent !== undefined) {
+    throw new ConfigurationError(`${manifestPath}: a Task has "policy" or "agent", never both`);
+  }
   return {
     schemaVersion: schemaVersion(manifestPath, value),
     id: patternString(manifestPath, value, 'id', TASK_ID),
@@ -112,6 +162,7 @@ export function parseManifest(manifestPath: string, text: string): TaskManifest 
     volatileFields: uniqueNonEmpty(manifestPath, value, 'volatileFields'),
     expected: expected(manifestPath, value),
     policy: optionalRelativePath(manifestPath, value, 'policy', '.mts'),
+    agent: agent(manifestPath, value),
   };
 }
 
@@ -168,6 +219,126 @@ function drawSeed(manifestPath: string, value: Record<string, unknown>): number 
     throw fieldError(manifestPath, 'drawSeed', 'an integer in [0, 2^32)', shown(seed));
   }
   return seed;
+}
+
+/**
+ * The `agent` block (contracts section 24.1): an external Agent in place of
+ * the reference one. Every default is filled here, so nothing downstream
+ * reads a missing field: an original name is the tool's own, a description is
+ * its name, parameters are an empty object schema, a timeout is the runner's.
+ */
+function agent(manifestPath: string, value: Record<string, unknown>): TaskAgent | null {
+  if (value.agent === undefined) return null;
+  if (!isPlainObject(value.agent)) throw fieldError(manifestPath, 'agent', 'an object', shown(value.agent));
+  const block = value.agent;
+  const field = (key: string): string => `agent.${key}`;
+  rejectUnknown(manifestPath, 'agent', block, AGENT_FIELDS);
+  if (block.kind !== 'external') {
+    throw fieldError(manifestPath, field('kind'), '"external"', shown(block.kind));
+  }
+  const tools = agentTools(manifestPath, block);
+  const runner = toolRunner(manifestPath, block, tools.some((tool) => tool.mode === 'proxied'));
+  return {
+    kind: 'external',
+    argv: argvField(manifestPath, block, 'argv', field('argv')),
+    profile: nonEmptyString(manifestPath, block, 'profile', field('profile')),
+    timeoutMs: integerAtLeast(manifestPath, block, 'timeoutMs', 1, field('timeoutMs')),
+    env: variableNames(manifestPath, block, 'env'),
+    toolRunner: runner,
+    tools,
+  };
+}
+
+/** The Agent's tools, each validated and defaulted; names and original names unique, no name a workspace tool's. */
+function agentTools(manifestPath: string, block: Record<string, unknown>): TaskAgentTool[] {
+  if (block.tools === undefined) return [];
+  const list = requireField(manifestPath, block, 'tools', 'agent.tools');
+  if (!Array.isArray(list)) throw fieldError(manifestPath, 'agent.tools', 'an array', shown(list));
+  const tools = list.map((entry, index) => {
+    const field = `agent.tools[${index}]`;
+    if (!isPlainObject(entry)) throw fieldError(manifestPath, field, 'an object', shown(entry));
+    rejectUnknown(manifestPath, field, entry, AGENT_TOOL_FIELDS);
+    const name = patternString(manifestPath, entry, 'name', COMMAND_NAME, `${field}.name`);
+    if ((WORKSPACE_TOOLS as readonly string[]).includes(name)) {
+      throw new ConfigurationError(
+        `${manifestPath}: field "${field}.name" must not be a workspace tool's name, got "${name}"`,
+      );
+    }
+    const mode = requireField(manifestPath, entry, 'mode', `${field}.mode`);
+    if (mode !== 'proxied' && mode !== 'observed') {
+      throw fieldError(manifestPath, `${field}.mode`, 'one of "proxied", "observed"', shown(mode));
+    }
+    return {
+      name,
+      original: entry.original === undefined ? name : nonEmptyString(manifestPath, entry, 'original', `${field}.original`),
+      mode,
+      description: entry.description === undefined ? name : nonEmptyString(manifestPath, entry, 'description', `${field}.description`),
+      parameters: entry.parameters === undefined ? { type: 'object' } : objectField(manifestPath, entry, 'parameters', `${field}.parameters`),
+      timeoutMs: entry.timeoutMs === undefined ? null : integerAtLeast(manifestPath, entry, 'timeoutMs', 1, `${field}.timeoutMs`),
+      retryable: entry.retryable === undefined ? false : booleanField(manifestPath, entry, 'retryable', `${field}.retryable`),
+    } satisfies TaskAgentTool;
+  });
+  const byName = duplicatedIn(tools.map((tool) => tool.name));
+  if (byName !== undefined) {
+    throw new ConfigurationError(`${manifestPath}: field "agent.tools" gives the name "${byName}" to two tools`);
+  }
+  const byOriginal = duplicatedIn(tools.map((tool) => tool.original));
+  if (byOriginal !== undefined) {
+    throw new ConfigurationError(`${manifestPath}: field "agent.tools" gives the original name "${byOriginal}" to two tools`);
+  }
+  return tools;
+}
+
+/** The Tool runner: required exactly when a tool is proxied (contracts section 24.1). */
+function toolRunner(manifestPath: string, block: Record<string, unknown>, anyProxied: boolean): TaskToolRunner | null {
+  if (block.toolRunner === undefined) {
+    if (anyProxied) {
+      throw new ConfigurationError(
+        `${manifestPath}: field "agent.toolRunner" is missing: a proxied tool is invoked through the runner`,
+      );
+    }
+    return null;
+  }
+  const entry = block.toolRunner;
+  if (!isPlainObject(entry)) throw fieldError(manifestPath, 'agent.toolRunner', 'an object', shown(entry));
+  rejectUnknown(manifestPath, 'agent.toolRunner', entry, TOOL_RUNNER_FIELDS);
+  if (!anyProxied) {
+    throw new ConfigurationError(
+      `${manifestPath}: field "agent.toolRunner" names a runner, and no tool of "agent.tools" is proxied`,
+    );
+  }
+  return {
+    argv: argvField(manifestPath, entry, 'argv', 'agent.toolRunner.argv'),
+    timeoutMs: integerAtLeast(manifestPath, entry, 'timeoutMs', 1, 'agent.toolRunner.timeoutMs'),
+    env: variableNames(manifestPath, entry, 'env', 'agent.toolRunner'),
+  };
+}
+
+/** An optional list of parent variable names, each well-formed and listed once. */
+function variableNames(manifestPath: string, value: Record<string, unknown>, key: string, prefix = 'agent'): string[] {
+  if (value[key] === undefined) return [];
+  const field = `${prefix}.${key}`;
+  const list = listOf(manifestPath, value, key, environmentName, field);
+  const duplicated = duplicatedIn(list);
+  if (duplicated !== undefined) {
+    throw new ConfigurationError(`${manifestPath}: field "${field}" lists "${duplicated}" twice`);
+  }
+  return list;
+}
+
+const environmentName: EntryCheck = (manifestPath, field, entry) => {
+  if (typeof entry !== 'string' || !ENVIRONMENT_NAME.test(entry)) {
+    throw fieldError(manifestPath, field, 'an environment variable name (upper case, digits and underscores)', shown(entry));
+  }
+  return entry;
+};
+
+/** An optional field that must be a plain object when present: a JSON Schema object. */
+function objectField(manifestPath: string, value: Record<string, unknown>, key: string, field: string): JsonValue {
+  const entry = requireField(manifestPath, value, key, field);
+  if (!isPlainObject(entry)) throw fieldError(manifestPath, field, 'an object', shown(entry));
+  // Checked to be a plain object; what it holds is between the Model and the tool.
+  return entry as unknown as JsonValue;
 }
 
 function expected(manifestPath: string, value: Record<string, unknown>): TaskExpected | null {
@@ -415,7 +586,12 @@ const TOP_LEVEL_FIELDS = new Set([
   'volatileFields',
   'expected',
   'policy',
+  'agent',
 ]);
+
+const AGENT_FIELDS = new Set(['kind', 'argv', 'profile', 'timeoutMs', 'env', 'toolRunner', 'tools']);
+const AGENT_TOOL_FIELDS = new Set(['name', 'original', 'mode', 'description', 'parameters', 'timeoutMs', 'retryable']);
+const TOOL_RUNNER_FIELDS = new Set(['argv', 'timeoutMs', 'env']);
 
 const COMMAND_FIELDS = new Set(['name', 'description', 'argv', 'timeoutMs', 'retryable']);
 const VERIFIER_FIELDS = new Set(['argv', 'timeoutMs']);

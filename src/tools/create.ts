@@ -3,6 +3,7 @@ import type { JsonValue } from '../core/index.ts';
 import type { LoadedTask } from '../task/index.ts';
 import { hostPlanOptions, planChild } from './child-plan.ts';
 import { namedCommandTool } from './commands.ts';
+import { proxiedTool } from './proxied.ts';
 import { loadTaskTools, taskTool } from './task-tools.ts';
 import { workspaceTool } from './workspace.ts';
 
@@ -92,6 +93,20 @@ export async function createTools(options: CreateToolsOptions): Promise<Tool[]> 
       add(
         taskTool(definition, { rng, sandbox, taskDir: task.dir, clockOffsetMs, services, seeds }),
         `the task tool "${definition.name}"`,
+      );
+    }
+  }
+  // An external Agent's proxied tools (contracts section 24.2): one runnable
+  // tool each, every one through the same runner. The runner's program is
+  // resolved here, before the Sample's first request, as a command's is.
+  const runner = manifest.agent?.toolRunner ?? null;
+  if (manifest.agent !== null && runner !== null) {
+    const plan = planChild(runner.argv, hostPlanOptions(sandbox, 'the tool runner "agent.toolRunner"'));
+    for (const tool of manifest.agent.tools) {
+      if (tool.mode !== 'proxied') continue;
+      add(
+        proxiedTool(tool, { plan, defaultTimeoutMs: runner.timeoutMs, sandbox, taskDir: task.dir, clockOffsetMs, services, seeds, envNames: runner.env }),
+        `the agent tool "${tool.name}"`,
       );
     }
   }
