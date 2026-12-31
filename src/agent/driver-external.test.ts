@@ -46,6 +46,8 @@ interface TaskOptions {
   readonly maxSteps?: number;
   readonly timeoutMs?: number;
   readonly env?: readonly string[];
+  /** The Agent's argv in full, for a test that needs one the default is not. */
+  readonly agentArgv?: readonly string[];
 }
 
 /** A Task whose Agent is the scripted one, in a temp directory removed after the test. */
@@ -73,7 +75,7 @@ async function makeTask(t: T, options: TaskOptions, services: Services): Promise
       drawSeed: 1,
       agent: {
         kind: 'external',
-        argv: ['node', AGENT, options.behaviour, ...(options.argument === undefined ? [] : [options.argument])],
+        argv: options.agentArgv ?? ['node', AGENT, options.behaviour, ...(options.argument === undefined ? [] : [options.argument])],
         profile: PROFILE,
         timeoutMs: options.timeoutMs ?? 60_000,
         ...(options.env === undefined ? {} : { env: options.env }),
@@ -146,6 +148,24 @@ test('a happy Agent: its Tape carries the handshake, its notes and its one decis
   assert.equal(tape.events[3]?.step, null);
   assert.equal(tape.steps.length, 1);
   assert.equal(data(tape.steps[0]?.response).stopReason, 'end');
+});
+
+test('an Agent whose program cannot be found is a configuration error before the Sample spends anything', async (t) => {
+  const services = realTimeServices();
+  const task = await makeTask(t, { behaviour: 'happy', agentArgv: ['no-such-agent-program'] }, services);
+  const sampleDir = path.join(task.dir, 'sample');
+
+  await assert.rejects(
+    runSample({ task, sampleDir, services, sampleId: 's-ext00000001', drawSeed: 12345 }),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigurationError);
+      assert.match(error.message, /the Agent "agent\.argv": the program "no-such-agent-program" was not found/);
+      return true;
+    },
+  );
+  // The Tape holds the Sample's start and not one snapshot: the program was
+  // resolved before the Agent could have been started, and nothing was spent.
+  assert.deepEqual(kinds(await readTape(sampleDir, services)), ['sample_started']);
 });
 
 test('an Agent that exits without done is the crash row: verified on the workspace it left, and incomplete', async (t) => {

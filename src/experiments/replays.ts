@@ -74,6 +74,13 @@ export interface ReplayEntry {
   readonly samples: readonly ReplaySample[];
   /** True when any replay of this Run passed. */
   readonly anyPass: boolean;
+  /**
+   * False when the Run's Actions were not re-issued at all, `notReplayed`
+   * saying why (contracts section 24.7). Absent when they were, and in every
+   * record written before the field.
+   */
+  readonly replayable?: boolean;
+  readonly notReplayed?: string;
 }
 
 /** What the whole experiment came to. */
@@ -86,6 +93,78 @@ interface RecordedAction {
   readonly toolCallId: string;
   readonly name: string;
   readonly args: Record<string, unknown>;
+}
+
+/**
+ * Whether a Run's recorded Actions may be re-issued as evidence about it
+ * (contracts section 24.7). A replay re-issues the Actions and nothing else,
+ * so it is evidence only when they are the whole of what the Run did to the
+ * workspace. All three must hold:
+ *
+ * 1. no observed tool is on its path: FlakeDx cannot invoke it again;
+ * 2. the Agent called no tool the Task does not declare: nothing of such a
+ *    call is recorded;
+ * 3. the workspace did not change outside a proxied tool's bracket. The
+ *    snapshots that sit outside any Action (the first, each Action's
+ *    pre-state, the last) must each equal the one before it that no proxied
+ *    call separates them from. An external Agent often writes files with
+ *    code of its own; a replay does not make those writes, and would fail
+ *    on a workspace that is not the Run's.
+ *
+ * The reference Agent's Workspace tools are Actions and are replayed, so a
+ * Task without an `agent` block is always replayable.
+ */
+export type Replayability = { readonly replayable: true } | { readonly replayable: false; readonly reason: string };
+
+export async function replayabilityOf(read: TapeReadResult, task: LoadedTask): Promise<Replayability> {
+  const agent = task.manifest.agent;
+  if (agent === null) return { replayable: true };
+  const observed = new Set(agent.tools.filter((tool) => tool.mode === 'observed').map((tool) => tool.name));
+  let outside: string | null = null;
+  let open: { readonly name: string; readonly observed: boolean; snapshots: number } | null = null;
+  for (const event of read.events) {
+    const data = event.data as Record<string, unknown>;
+    if (event.kind === 'note' && 'undeclared' in data) {
+      const name = (data.undeclared as { name?: unknown }).name;
+      return notReplayed(`its Agent called the tool "${typeof name === 'string' ? name : '?'}", which the Task does not declare, and nothing of that call is recorded`);
+    }
+    if (event.kind === 'action') {
+      if (observed.has(String(data.name))) {
+        return notReplayed(`its Run called the observed tool "${String(data.name)}", which FlakeDx cannot invoke again`);
+      }
+      open = { name: String(data.name), observed: false, snapshots: 0 };
+      continue;
+    }
+    if (event.kind === 'observation') {
+      open = null;
+      continue;
+    }
+    if (event.kind !== 'snapshot') continue;
+    const digest = String((data as { digest?: unknown }).digest);
+    if (open === null) {
+      // A snapshot outside any Action: the Run's start or its end.
+      if (outside !== null && outside !== digest) return notReplayed(CHANGED_OUTSIDE);
+      outside = digest;
+      continue;
+    }
+    open.snapshots += 1;
+    if (open.snapshots === 1) {
+      // The pre-state: what the workspace was when the call began.
+      if (outside !== null && outside !== digest) return notReplayed(CHANGED_OUTSIDE);
+      outside = digest;
+    } else {
+      // The post-state: the proxied call's own change, and the next boundary.
+      outside = digest;
+    }
+  }
+  return { replayable: true };
+}
+
+const CHANGED_OUTSIDE =
+  'its Agent changed the workspace outside its proxied tools, and a replay does not make those changes';
+
+function notReplayed(reason: string): { readonly replayable: false; readonly reason: string } {
+  return { replayable: false, reason };
 }
 
 /** Re-issues every failing Run's recorded Actions, N replays each. */
@@ -111,6 +190,20 @@ export async function replayFailingRuns(options: ReplayOptions): Promise<Replays
       );
     }
     const actions = await recordedActions(read, run.sampleId);
+    // A Run whose Actions are not the whole of what it did to the workspace
+    // gets no replays: the record says why (contracts section 24.7).
+    const replayability = await replayabilityOf(read, options.task);
+    if (!replayability.replayable) {
+      entries.push({
+        parentSampleId: run.sampleId,
+        mode: 'flat',
+        samples: [],
+        anyPass: false,
+        replayable: false,
+        notReplayed: replayability.reason,
+      });
+      continue;
+    }
     const samples: ReplaySample[] = [];
     for (let replay = 1; replay <= replays; replay += 1) {
       samples.push(

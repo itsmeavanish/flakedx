@@ -1263,3 +1263,109 @@ Tape.
 
 The evidence is under `docs/evidence/live-2026-12-26/`: 605 files, scanned,
 0 findings.
+
+## 2027-01-01 — external Agents through a Driver: tickets 01 to 06
+
+Until today FlakeDx could diagnose one Agent: its own. An Agent written
+elsewhere, on LangGraph or on LangChain, would have had to be rewritten onto
+the reference loop before any Diagnosis could run, which is the one thing a
+team with a flaky Agent in production cannot do. This entry is the first half
+of the fix, the Node side: tickets 01 to 06 of `.scratch/flakedx-adapters/`.
+The Python SDK an existing Agent installs is tickets 07 and 08, and the next
+entry. The design is ADR-0004; the shapes are section 24 of `contracts.md`.
+
+**The research said recording is the easy half.** LangChain's callbacks hand
+out everything a Tape needs: every run with its name and its `run_id`, every
+Model call and every tool call with its result, the exceptions. A callback
+handler that prints them is an afternoon's work. It is not a Diagnosis.
+FlakeDx's method is experiment: it refuses a Model call when the budget or
+the Step limit is reached, it re-issues a Run's Actions with no Model behind
+them, and it asks a tool the same question again in the same state. A handler
+can only watch those things; it cannot do them. So the Adapter was drawn to
+keep the two powers the method needs in FlakeDx's hands: the Agent runs as a
+child process that asks before each Model call, and a tool FlakeDx must be
+able to ask again is run by FlakeDx, not by the Agent.
+
+**Three shapes were on the table, and the one chosen keeps one writer.**
+Recording through callbacks and reading the trace afterwards would have left
+FlakeDx unable to stop anything. Routing the Agent's Model calls through
+FlakeDx's own provider client would have put FlakeDx inside the Agent's
+process and made it responsible for a Model it does not own. The third is the
+Driver: the Agent is a child under the child-process contract, with one more
+variable naming a local channel, and its SDK reports in JSON lines; the
+Driver turns each message into the events the reference loop writes. The
+Tape's grammar is untouched, because the same code enforces it.
+
+**A tool is proxied or observed, and the difference is the whole method.**
+A proxied tool is invoked by FlakeDx, through a Tool runner that is the
+Agent's own program: it is a `Tool` of the Sample's tool set, so a Scripted
+replay and a Probe call it through the code they already have. An observed
+tool is invoked by the Agent and only recorded. The runner takes the tool's
+name and its arguments through files and never on a command line, because the
+arguments are Model-supplied text.
+
+**Replayability is the rule that keeps a false verdict off the report.** An
+external Agent writes files with code of its own, between its tool calls.
+Those writes are not Actions; a replay does not make them; the replayed
+workspace is not the Run's. The Verifier fails the replay, and the report
+would read "the Actions fail on their own", which is FlakeDx's sentence for
+the Model. It would have been false. A Run is now replayed only when its
+Actions are the whole of what it did to the workspace: no observed tool on
+its path, no call to a tool the Task does not declare, and no snapshot
+outside a proxied call's bracket that differs from the one before it. A Run
+that fails the test gets no Model verdict, and its report says why.
+
+**Three seeded Tasks, and each comes to the Attribution its manifest
+declares.** A scripted Agent in Node speaks the protocol as an SDK will and
+decides from `FLAKEDX_SEED`; its runner has a lookup and a publish tool.
+
+| Task | Attribution | Deciding step | How it was decided |
+| --- | --- | --- | --- |
+| `external-intermittent-tool` | Environment (direct) | `publish`, 1st call | The Actions passed when re-issued; the Probe classes the tool intermittent |
+| `external-model-stochastic` | Model | none | The Actions fail on their own; nothing was material |
+| `external-volatile-steering` | Environment (indirect) | `fetch_rate`, 1st call | Steered at Step 1: the failing Run was told 99, the passing Runs 10; its next Action was `publish { total: "297" }` |
+
+No network is involved: the tests patch `net.Socket.prototype.connect` to
+throw, and assert at the end that nothing tried.
+
+**The ordinary command, with its default counts.** `node bin/flakedx.ts
+diagnose examples/external-agent/tasks/volatile-steering --out runs/external-1`
+collected 10 Runs in 43 s, five passing and five failing; re-verified all ten
+final workspaces, with the Verifier stable; re-issued the five failing Runs'
+Actions 12 times each, and none passed; classified 3 Request keys, 1 of them
+material; and said `environment-indirect`, 5 of 5. Its first line said
+"(policy Model)", which is false for a Task that has none; it names the
+external Agent and its profile now.
+
+**The end-to-end run found two real bugs, and the Tape showed both.** The
+first Diagnosis of the intermittent Task came out `undetermined`, and so did
+the other two. The Tape held the reason on every Observation: the runner had
+been started with the literal text `${FLAKEDX_TASK_DIR}` still in its path,
+so every proxied call had failed with "program not found". The placeholder
+is expanded in two places now, the Agent's argv and the runner's. The second:
+once a Run was legitimately not replayed, `failureBound(0, 0)` threw in
+`verdictBasis`, on a Run with no replays, a shape no Run had had before. The
+three Tasks' tests cover the first and the observed-tool test the second.
+
+**Closing the tickets against their own criteria found three more.** The
+contract said the Agent's program is resolved at manifest load; the Driver
+resolved it after the first snapshot, and no program in FlakeDx is resolved
+at load. `runSample` resolves it now beside the Verifier's, and the Tape of
+an Agent that cannot start holds `sample_started` and nothing else. The
+contract put the tool call's files under the Sample's directory; they are
+under the OS temp dir, hashed per call, and the contract says so now. And the
+class assertions of the three Tasks were three tests that diagnosed the Tasks
+a second time: they run on the first Diagnosis now, and the three Tasks take
+20 s run alone where the six tests took about 100 s in a full run.
+
+**The suite** is 807 tests from 698, with one skipped on Windows (a
+Unix socket) and run in the Linux job.
+
+**Not done.** The Python SDK and a real LangGraph Agent through it (07, 08).
+A test of a Task with a proxied and an observed tool together, to show the
+observed key taking no slot of the Probe's cap. The SDK executes one
+instrumented call at a time, because the Tape's grammar has one call open at
+a time; an Agent that issued parallel calls has them serialised, the
+Diagnosis counts them, and the caveat says the Agent's own timing between its
+calls is untested. The three Tasks live under `examples/`, so the
+benchmark's default directory does not count them.

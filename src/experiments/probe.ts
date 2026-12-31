@@ -62,6 +62,15 @@ export function unreconstructableReason(tool: string): string {
 }
 
 /**
+ * The reason a key of an observed tool carries (contracts section 24.7): the
+ * Agent invoked it, FlakeDx only recorded it, and FlakeDx cannot invoke it
+ * again.
+ */
+export function observedToolReason(tool: string): string {
+  return `the tool "${tool}" was observed only: FlakeDx cannot invoke it again`;
+}
+
+/**
  * The Question key (CONTEXT.md): which Tool was asked, with what arguments —
  * the question without its context. The arguments are canonical, so the same
  * question asked with the same arguments in a different key order is the same
@@ -342,12 +351,24 @@ export async function probeRequests(options: ProbeOptions): Promise<ProbeResult>
   // repetition, in key order.
   const pool = options.services.rng.fork(PROBE_SEED_LABEL);
   const keyList = [...keys.values()];
-  const plan = plannedReps(keyList, failingReps, otherReps, otherKeys);
+  // An observed tool's key is never probed, so it takes no slot of the cap:
+  // the plan is made over the keys that can be probed (contracts section 24.7).
+  const observed = new Set(
+    (options.task.manifest.agent?.tools ?? []).filter((tool) => tool.mode === 'observed').map((tool) => tool.name),
+  );
+  const probeable = keyList.filter((key) => !observed.has(key.tool));
+  const plan = plannedReps(probeable, failingReps, otherReps, otherKeys);
   const entries: ProbeEntry[] = [];
   const problems: ProbeProblem[] = [];
-  for (let index = 0; index < keyList.length; index += 1) {
-    const key = keyList[index]!;
-    const planned = plan[index]!;
+  let probeableIndex = 0;
+  for (const key of keyList) {
+    if (observed.has(key.tool)) {
+      problems.push({ requestKey: key.requestKey, reason: observedToolReason(key.tool) });
+      entries.push(entryOf(key, [], 'unprobed', 0));
+      continue;
+    }
+    const planned = plan[probeableIndex]!;
+    probeableIndex += 1;
     if (!planned.probed) {
       // A key beyond the cap is unprobed and never reported as stable.
       entries.push(entryOf(key, [], 'unprobed', 0));

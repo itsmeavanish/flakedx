@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Refused, Sdk } from './sdk-client.mjs';
 
@@ -128,6 +129,12 @@ async function behave(sdk) {
     case 'observed':
       await decide(sdk, history, { text: 'Reading the notes.', actions: [{ id: 'call-1', name: 'read_notes', args: {} }], malformed: null });
       await act(sdk, history, { actions: [{ id: 'call-1', name: 'read_notes', args: {} }] }, { execute: () => ({ text: 'the notes', isError: false }) });
+      await final('Done.');
+      return;
+    case 'own-write':
+      // An Agent that changes the workspace with code of its own, not through
+      // a declared tool: a replay cannot make that change.
+      fs.writeFileSync(path.join(process.env.FLAKEDX_WORKSPACE, 'notes.txt'), ['my own notes', ''].join(os.EOL));
       await final('Done.');
       return;
     case 'undeclared':

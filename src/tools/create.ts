@@ -1,6 +1,6 @@
 import { ConfigurationError, type Services } from '../core/index.ts';
 import type { JsonValue } from '../core/index.ts';
-import type { LoadedTask } from '../task/index.ts';
+import { resolveTaskDirIn, type LoadedTask } from '../task/index.ts';
 import { hostPlanOptions, planChild } from './child-plan.ts';
 import { namedCommandTool } from './commands.ts';
 import { proxiedTool } from './proxied.ts';
@@ -101,7 +101,10 @@ export async function createTools(options: CreateToolsOptions): Promise<Tool[]> 
   // resolved here, before the Sample's first request, as a command's is.
   const runner = manifest.agent?.toolRunner ?? null;
   if (manifest.agent !== null && runner !== null) {
-    const plan = planChild(runner.argv, hostPlanOptions(sandbox, 'the tool runner "agent.toolRunner"'));
+    const plan = planChild(
+      resolveTaskDirIn(runner.argv, task.dir),
+      hostPlanOptions(sandbox, 'the tool runner "agent.toolRunner"'),
+    );
     for (const tool of manifest.agent.tools) {
       if (tool.mode !== 'proxied') continue;
       add(

@@ -1,13 +1,12 @@
 import { ApparatusError, ConfigurationError, type JsonValue, type Services } from '../core/index.ts';
 import { parseResponse } from '../providers/index.ts';
 import type { TapeWriter } from '../tape/index.ts';
-import { resolveTaskDirIn, type LoadedTask, type TaskAgent, type TaskAgentTool } from '../task/index.ts';
+import type { LoadedTask, TaskAgent, TaskAgentTool } from '../task/index.ts';
 import {
   awaitExitAfterKill,
   childEnvironmentFor,
-  hostPlanOptions,
-  planChild,
   spawnChild,
+  type ChildPlan,
   type SpawnedChild,
   type Tool,
 } from '../tools/index.ts';
@@ -43,6 +42,12 @@ export interface ExternalRunResult {
 export interface ExternalDriverDeps {
   readonly task: LoadedTask;
   readonly sampleId: string;
+  /**
+   * The Agent's program, resolved by `runSample` before the Sample's first
+   * snapshot, as the Verifier's is: an Agent that cannot start is found before
+   * the Sample spends anything.
+   */
+  readonly plan: ChildPlan;
   /** The Sample's own services: its stream is seeded by the draw seed. */
   readonly services: Services;
   readonly sandbox: string;
@@ -77,10 +82,6 @@ export async function runExternalAgent(deps: ExternalDriverDeps): Promise<Extern
   const channel = await EventChannel.open({ sampleId: deps.sampleId, rng: deps.services.rng.fork('flakedx-events') });
   let child: SpawnedChild | null = null;
   try {
-    const plan = planChild(
-      resolveTaskDirIn(agent.argv, deps.task.dir),
-      hostPlanOptions(deps.sandbox, 'the Agent "agent.argv"'),
-    );
     // The Agent's own draw: from the Sample's stream alone, so the Sample is
     // reproducible from its draw seed.
     const seed = deps.services.rng.fork('flakedx-agent-seed').int(2 ** 32);
@@ -96,7 +97,7 @@ export async function runExternalAgent(deps: ExternalDriverDeps): Promise<Extern
       seed,
       { FLAKEDX_EVENTS: channel.address },
     );
-    child = spawnChild({ plan, cwd: deps.sandbox, env, timeoutMs: agent.timeoutMs });
+    child = spawnChild({ plan: deps.plan, cwd: deps.sandbox, env, timeoutMs: agent.timeoutMs });
     child.throwIfNotStarted();
     return await new ExternalSession(deps, agent, channel, child).run();
   } finally {

@@ -111,16 +111,22 @@ test('a torn tail at the end of a connection is dropped, as a Tape’s is', asyn
   assert.equal(later, 'nothing');
 });
 
-test('two connections: messages in arrival order, each answer on the connection it came from', async (t) => {
+test('two connections open at once: each answer goes back on the connection its message came from', async (t) => {
   const channel = await openChannel();
   t.after(() => channel.close());
-  const one = peer(channel.address, talker(['{"type":"note","note":{"who":1}}\n']));
-  const two = peer(channel.address, talker(['{"type":"note","note":{"who":2}}\n']));
-
+  // The peers start one after the other, so the order they speak in is the test's and not the scheduler's.
+  const WHO = (who: number): string => `${JSON.stringify({ type: 'note', note: { who } })}\n`;
+  const one = peer(channel.address, talker([WHO(1)]));
   const first = await channel.next();
-  channel.reply(first!, { type: 'ack', to: 'first' });
+  assert.equal(first?.text, '{"type":"note","note":{"who":1}}');
+  const two = peer(channel.address, talker([WHO(2)]));
   const second = await channel.next();
+  assert.equal(second?.text, '{"type":"note","note":{"who":2}}');
+  assert.equal(channel.connections, 2);
+
+  // Answered out of order, each on its own connection.
   channel.reply(second!, { type: 'ack', to: 'second' });
+  channel.reply(first!, { type: 'ack', to: 'first' });
 
   assert.equal(await one, '{"type":"ack","to":"first"}');
   assert.equal(await two, '{"type":"ack","to":"second"}');

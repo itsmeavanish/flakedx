@@ -2,7 +2,7 @@ import { ApparatusError, resolveBlobRefs, type JsonValue } from '../core/index.t
 import { isMaterial, type ProbeEntry, type RecordedAnswer, type ReverifyEntry } from '../experiments/index.ts';
 import { detectionLimit, failureBound, rate } from '../stats/index.ts';
 import type { TapeReadResult } from '../tape/index.ts';
-import { decideProcedure, STAGE_NAMES, type ProbeFinding, type ReplayFindingEntry } from './procedure.ts';
+import { decideProcedure, STAGE_NAMES, type AgentIdentity, type ProbeFinding, type ReplayFindingEntry } from './procedure.ts';
 import type { DerivedState, Stage } from './state.ts';
 import type {
   Diagnosis,
@@ -45,6 +45,8 @@ export interface AssembleInput {
   readonly probe: ProbeFinding | null;
   /** The Task's declared volatile fields, for comparing answers (contracts section 15). */
   readonly volatileFields: readonly string[];
+  /** The Agent under diagnosis; the reference Agent when omitted (contracts section 24.8). */
+  readonly agent?: AgentIdentity;
 }
 
 /** Assembles the Diagnosis (contracts section 18) from what the Tapes said. */
@@ -79,6 +81,7 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
     config: input.config,
     completeness,
     volatileFields: input.volatileFields,
+    agent: input.agent,
   });
   const verdictOf = new Map(procedure.attribution?.perRun.map((one) => [one.sampleId, one.verdict] as const));
 
@@ -109,6 +112,8 @@ export function assembleDiagnosis(input: AssembleInput): Diagnosis {
               parentSampleId: entry.parentSampleId,
               passes: entry.samples.filter((sample) => sample.outcome === 'pass').length,
               anyPass: entry.anyPass,
+              // A Run that was not replayed says so, and why (contracts section 24.7).
+              ...(entry.replayable === false ? { replayed: false, reason: entry.notReplayed ?? 'unknown reason' } : {}),
             })),
           },
     probe: probeSummary(input),
@@ -294,6 +299,19 @@ function distinctAnswers(
 export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> {
   const started = read.events[0]?.data as { sampleId?: unknown } | undefined;
   const finished = read.events[read.events.length - 1]?.data as { outcome?: unknown; incomplete?: unknown } | undefined;
+  // What the Driver wrote about the Agent itself: how it ended when it did
+  // not finish, and the calls that were serialised or not recorded (contracts
+  // sections 24.4, 24.6 and 24.9). Each is counted over the whole Tape.
+  let crashed = false;
+  let serializedCalls = 0;
+  let undeclaredCalls = 0;
+  for (const event of read.events) {
+    if (event.kind !== 'note') continue;
+    const data = event.data as Record<string, unknown>;
+    if ('exit' in data) crashed = true;
+    if ('serialized' in data) serializedCalls += 1;
+    if ('undeclared' in data) undeclaredCalls += 1;
+  }
   const steps = new Map<number, DiagnosisStep>();
   for (const derived of read.steps) {
     const observations: string[] = [];
@@ -335,7 +353,9 @@ export async function summarizeRun(read: TapeReadResult): Promise<DiagnosisRun> 
     outcome: finished?.outcome === 'fail' ? 'fail' : 'pass',
     verdict: null,
     steps: [...steps.values()],
-    stopped: finished?.incomplete === true ? 'step-limit' : 'final',
+    stopped: crashed ? 'agent-crashed' : finished?.incomplete === true ? 'step-limit' : 'final',
+    ...(serializedCalls > 0 ? { serializedCalls } : {}),
+    ...(undeclaredCalls > 0 ? { undeclaredCalls } : {}),
   };
 }
 

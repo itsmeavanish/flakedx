@@ -8,7 +8,7 @@ import {
 } from '../core/index.ts';
 import { createSandbox, snapshot } from '../sandbox/index.ts';
 import { TapeWriter, type Outcome, type SampleKind, type TapeEvent } from '../tape/index.ts';
-import type { LoadedTask } from '../task/index.ts';
+import { resolveTaskDirIn, type LoadedTask } from '../task/index.ts';
 import {
   childObservation,
   createTools,
@@ -157,6 +157,14 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
   // way, from `runChild` (contracts section 7).
   const verifierPlan = planChild(manifest.verifier.argv, hostPlanOptions(sandbox, 'the verifier'));
 
+  // An external Agent's program is resolved here too, before the first
+  // snapshot and before the Agent is started: an Agent that cannot start is
+  // found before the Sample spends anything, as a Verifier that cannot is.
+  const agentPlan =
+    manifest.agent === null
+      ? null
+      : planChild(resolveTaskDirIn(manifest.agent.argv, task.dir), hostPlanOptions(sandbox, 'the Agent "agent.argv"'));
+
   const tools = await createTools({ task, sandbox, services: sampleServices, clockOffsetMs });
   const declarations = tools.map((tool) => tool.declaration);
   // The manifest's own kinds decide which calls are opaque: everything the
@@ -170,10 +178,11 @@ export async function runSample(options: RunSampleOptions): Promise<SampleResult
   await snapshotOnce();
   let loop: LoopResult | ExternalRunResult;
   try {
-    loop = external
+    loop = external && agentPlan !== null
       ? await runExternalAgent({
           task,
           sampleId,
+          plan: agentPlan,
           services: sampleServices,
           sandbox,
           clockOffsetMs,
