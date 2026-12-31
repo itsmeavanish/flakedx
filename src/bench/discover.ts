@@ -10,10 +10,11 @@ import { loadTask, type LoadedTask } from '../task/index.ts';
  * `flakedx.task.json`; once one is found the walk does not descend into it,
  * because what is inside is the Task's own content. For the benchmark a Task
  * is seeded when its manifest holds both an `expected` Diagnosis to check the
- * procedure against and a `policy`, a Policy Model to run it with. Any other
- * Task found is reported with the reason and is never run: `live-tasks/` is
- * never walked because it is not under `tasks/`, and a Task of its kind found
- * anywhere is not seeded.
+ * procedure against and an Agent to run it with: a `policy`, a Policy Model,
+ * or an `agent`, an external Agent that decides from its draw seed (contracts
+ * section 24.10). Any other Task found is reported with the reason and is
+ * never run: `live-tasks/` is never walked because it is not under `tasks/`,
+ * and a Task of its kind found anywhere is not seeded.
  */
 
 /** Where the seeded Tasks live when `--tasks` is not given. */
@@ -82,11 +83,11 @@ async function classify(dir: string, services: Services): Promise<DiscoveredTask
     }
     throw error;
   }
-  const { expected, policy } = loaded.manifest;
+  const { expected, policy, agent } = loaded.manifest;
   if (expected === null) {
     return { dir, loaded, seeded: false, reason: 'declares no expected Diagnosis, so it cannot be scored' };
   }
-  if (policy === null) {
+  if (policy === null && agent === null) {
     return { dir, loaded, seeded: false, reason: 'declares no Policy Model, so it cannot run offline' };
   }
   return { dir, loaded, seeded: true, reason: null };

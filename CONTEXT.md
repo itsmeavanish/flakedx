@@ -39,7 +39,36 @@ A Tool whose result cannot be derived from the workspace alone, such as running 
 An opaque Tool that runs one fixed command declared by the Task. The Agent chooses which command to run, never what it contains.
 
 **Agent profile**:
-The fixed part of the Agent's behaviour: its system prompt, the way Observations are shown to the Model, what of the provider's assistant message it sends back, and its sampling settings. It is versioned, and every Tape records which version produced it. Profile a1 resent the provider's `reasoning`; profile a2 does not.
+The fixed part of the Agent's behaviour: its system prompt, the way Observations are shown to the Model, what of the provider's assistant message it sends back, and its sampling settings. It is versioned, and every Tape records which version produced it. Profile a1 resent the provider's `reasoning`; profile a2 does not. For an external Agent the profile is a fingerprint its Task declares, standing for what the Agent is; a Diagnosis is of one fingerprint.
+
+### External Agents
+
+**External Agent**:
+An Agent FlakeDx does not own, built by a developer with their own orchestration. A Task names it, and FlakeDx records and diagnoses it without rewriting it.
+_Avoid_: third-party harness, user agent, custom agent
+
+**Adapter**:
+The three parts that bring one external Agent to FlakeDx: the SDK in the Agent's process, the Driver on FlakeDx's side, and the Tool runner.
+
+**Driver**:
+The part of FlakeDx that runs one Sample's Agent and writes its Tape. The reference Agent has one (its own loop); an external Agent has another.
+
+**Proxied tool**:
+An external Agent's tool that FlakeDx invokes, during the Run and in every experiment. Its calls can be re-issued.
+_Avoid_: managed tool, wrapped tool
+
+**Observed tool**:
+An external Agent's tool that the Agent invokes itself and FlakeDx only records. Its calls cannot be re-issued.
+
+**Tool runner**:
+A separate process of the Agent's own code by which FlakeDx invokes one proxied tool, with no Model involved.
+
+**Replayable**:
+A Run whose recorded Actions are all it did to the workspace, so that a Scripted replay of them is evidence about the Run. A Run that called an observed tool, an undeclared tool, or changed the workspace outside a proxied tool is not.
+_Avoid_: replay-safe, deterministic run
+
+**Undeclared tool**:
+A tool an external Agent called that its Task does not declare. Nothing about the call is recorded.
 
 ### Recording
 

@@ -4,12 +4,17 @@ import { ConfigurationError, withFsRetry, type Services } from '../core/index.ts
 import { computeTaskHash } from './content-hash.ts';
 import { parseManifest, type TaskManifest } from './manifest.ts';
 
+export { resolveTaskDirIn } from './argv.ts';
 export type {
+  AgentToolMode,
   Attribution,
+  TaskAgent,
+  TaskAgentTool,
   TaskCommand,
   TaskDecidingStep,
   TaskExpected,
   TaskManifest,
+  TaskToolRunner,
   TaskVerifier,
   TaskVia,
   WorkspaceToolName,

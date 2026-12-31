@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "id": "external-intermittent-tool",
+  "title": "Intermittent tool, an external Agent",
+  "instruction": "Read order.txt and rates.txt, compute the order total (the number of items times the rate of the shipping method the order names) and publish it to total.txt. Then reply with a short summary.",
+  "workspace": "./workspace",
+  "ignore": [],
+  "maxSteps": 3,
+  "workspaceTools": [],
+  "commands": [],
+  "verifier": {
+    "argv": [
+      "node",
+      "verify.mjs"
+    ],
+    "timeoutMs": 30000
+  },
+  "drawSeed": 20270101,
+  "expected": {
+    "attribution": "environment-direct",
+    "decidingStep": {
+      "tool": "publish",
+      "occurrence": 1
+    },
+    "via": "replay"
+  },
+  "agent": {
+    "kind": "external",
+    "argv": [
+      "node",
+      "${FLAKEDX_TASK_DIR}/agent/scripted-agent.mjs",
+      "order:intermittent"
+    ],
+    "profile": "scripted-agent 0.1.0 (order:intermittent)",
+    "timeoutMs": 60000,
+    "toolRunner": {
+      "argv": [
+        "node",
+        "${FLAKEDX_TASK_DIR}/agent/tool-runner.mjs",
+        "intermittent"
+      ],
+      "timeoutMs": 20000
+    },
+    "tools": [
+      {
+        "name": "fetch_rate",
+        "mode": "proxied",
+        "description": "Look a shipping method's rate up",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ]
+        }
+      },
+      {
+        "name": "publish",
+        "mode": "proxied",
+        "description": "Publish the total to total.txt",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "total"
+          ]
+        }
+      }
+    ]
+  }
+}

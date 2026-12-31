@@ -42,12 +42,22 @@ function tapesLine(tapes: readonly string[]): string {
 /** One Run, by its place among the Diagnosis's Runs: its heading, then one folded block per Step. */
 function runArticle(run: DiagnosisRun, index: number): string {
   // How the loop ended is said only when it was cut short (contracts section
-  // 18, `stopped`); a Run that ended with the Model's reply needs no word.
-  const stopped = run.stopped === 'step-limit' ? ', stopped at its Step limit' : '';
+  // 18, `stopped`); a Run that ended with the Model's reply needs no word. An
+  // external Agent that exited before it said it was finished says that too
+  // (contracts section 24.4), as does a Run with calls nothing was recorded of
+  // (contracts section 24.9).
+  const stopped =
+    run.stopped === 'step-limit'
+      ? ', stopped at its Step limit'
+      : run.stopped === 'agent-crashed'
+        ? ', stopped by its own exception'
+        : '';
+  const undeclared = run.undeclaredCalls ?? 0;
+  const notRecorded = undeclared === 0 ? '' : `, ${undeclared} tool call${undeclared === 1 ? '' : 's'} not recorded`;
   const verdict = run.verdict === null ? '' : `, verdict: ${escapeText(run.verdict)}`;
   return [
     `<article class="run"${attr('id', runAnchor(index))}>`,
-    `  <h3>Run ${index + 1} — ${escapeText(run.sampleId)} — ${outcome(run.outcome)}${stopped}${verdict}</h3>`,
+    `  <h3>Run ${index + 1} — ${escapeText(run.sampleId)} — ${outcome(run.outcome)}${stopped}${notRecorded}${verdict}</h3>`,
     '  <ol class="timeline">',
     ...run.steps.map((step) => `    <li>${stepDetails(step, index)}</li>`),
     '  </ol>',

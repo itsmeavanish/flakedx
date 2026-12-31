@@ -28,6 +28,7 @@ function manifest(policy: string | null): TaskManifest {
     volatileFields: [],
     expected: null,
     policy,
+    agent: null,
   };
 }
 

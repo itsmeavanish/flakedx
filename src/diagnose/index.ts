@@ -43,6 +43,7 @@ import { loadTask, type LoadedTask } from '../task/index.ts';
 import { readTape, type Outcome } from '../tape/index.ts';
 import { answeredActions, assembleDiagnosis, summarizeRun } from './assemble.ts';
 import type { ProbeFinding, ReplayFindingEntry } from './procedure.ts';
+import type { AgentIdentity } from './procedure.ts';
 import { acquireLock } from './lock.ts';
 import { readJsonFile, writeJsonAtomic, writeTextAtomic } from './persist.ts';
 import {
@@ -130,13 +131,38 @@ interface RequestRecord {
   config: DiagnoseConfig;
 }
 
+/** The profile every Tape of this Task's Diagnosis records: the reference Agent's version, or the external Agent's declared fingerprint (contracts sections 17 and 24.8). */
+function agentOf(task: LoadedTask): AgentIdentity {
+  const agent = task.manifest.agent;
+  return agent === null
+    ? { kind: 'reference', profile: AGENT_PROFILE_VERSION }
+    : { kind: 'external', profile: agent.profile };
+}
+
 /** Who recorded the Samples a resume refuses, each other profile once; a Tape that records none is said so. */
-function recordedBy(profiles: readonly (string | null)[]): string {
+function recordedBy(profiles: readonly (string | null)[], kind: AgentIdentity['kind']): string {
+  const named = kind === 'reference' ? "FlakeDx's reference Agent" : 'an external Agent';
   return profiles
-    .map((profile) =>
-      profile === null ? 'an Agent whose profile its Tape does not record' : `FlakeDx's reference Agent at profile ${profile}`,
-    )
+    .map((profile) => (profile === null ? 'an Agent whose profile its Tape does not record' : `${named} at profile ${profile}`))
     .join(' and ');
+}
+
+/**
+ * The values that must never reach a Tape: the provider's key, when there is
+ * one, and the values of every variable an external Agent and its Tool runner
+ * were declared to receive (contracts sections 24.1 and 24.8). A declared
+ * variable the parent does not have contributes nothing.
+ */
+function secretsOfTask(task: LoadedTask, provider: string | null): string[] {
+  const secrets = provider === null ? [] : secretsOf(PRESETS[provider]!.envVar);
+  const agent = task.manifest.agent;
+  if (agent === null) return secrets;
+  const names = [...agent.env, ...(agent.toolRunner?.env ?? [])];
+  for (const name of names) {
+    const value = process.env[name];
+    if (value !== undefined && value !== '' && !secrets.includes(value)) secrets.push(value);
+  }
+  return secrets;
 }
 
 /** Runs one Diagnosis of one Task, start or resume to its end. */
@@ -181,6 +207,13 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
   const progress = (line: string): void => options.onProgress?.(line);
 
   const task = await loadTask(options.taskDir, services);
+  if (provider !== null && task.manifest.agent !== null) {
+    // An external Agent brings its own Model and calls it in its own process
+    // (contracts section 24.8): there is nothing here for a preset to answer.
+    throw new ConfigurationError(
+      `--provider ${provider} was given, and task ${task.manifest.id} names an external Agent: it brings its own Model`,
+    );
+  }
   let config: DiagnoseConfig = {
     k,
     maxStage,
@@ -227,13 +260,16 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
     }
     // One Diagnosis is the Runs of one Agent (contracts section 17): every Tape
     // says which profile produced it, and Runs of two Agents cannot share a
-    // pass rate, a set of verdicts, or the caveat that names one Agent.
-    const foreign = state.samples.filter((sample) => sample.agentProfileVersion !== AGENT_PROFILE_VERSION);
+    // pass rate, a set of verdicts, or the caveat that names one Agent. The
+    // profile is the Task's: the reference Agent's version, or the external
+    // Agent's declared fingerprint.
+    const agent = agentOf(task);
+    const foreign = state.samples.filter((sample) => sample.agentProfileVersion !== agent.profile);
     if (foreign.length > 0) {
       throw new ConfigurationError(
         `${foreign.length} of this Diagnosis's ${state.samples.length} Samples ${foreign.length === 1 ? 'was' : 'were'} recorded by ` +
-          `${recordedBy(otherAgentProfiles(state, AGENT_PROFILE_VERSION))}, not by the reference Agent at profile ` +
-          `${AGENT_PROFILE_VERSION} that is running now; a Diagnosis is of one Agent, so start a new Diagnosis instead`,
+          `${recordedBy(otherAgentProfiles(state, agent.profile), agent.kind)}, not by ${agent.kind === 'reference' ? 'the reference Agent' : 'the external Agent'} at profile ` +
+          `${agent.profile} that is running now; a Diagnosis is of one Agent, so start a new Diagnosis instead`,
       );
     }
     // The recorded ask is the ask; only the budget cap may be moved, because
@@ -287,12 +323,21 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
             ledgerPath: options.ledgerPath,
             budget,
           });
-    // The key, when there is one, must never reach a Tape.
-    const secrets = provider === null ? [] : secretsOf(PRESETS[provider].envVar);
+    // The key, when there is one, must never reach a Tape; nor must a value
+    // an external Agent was declared to receive.
+    const secrets = secretsOfTask(task, provider);
 
+    // The first line says whose Model the Runs cost: a Policy Model's, a
+    // provider's, or the external Agent's own.
+    const agent = task.manifest.agent;
     progress(
-      `diagnosis ${path.basename(diagnosisDir)}: collecting ${config.k} valid Runs of ` +
-        `${task.manifest.id} (${provider === null ? 'policy Model' : `${provider}${model === null ? '' : `/${model}`}`})`,
+      `diagnosis ${path.basename(diagnosisDir)}: collecting ${config.k} valid Runs of ${task.manifest.id} (` +
+        (agent === null
+          ? provider === null
+            ? 'policy Model'
+            : `${provider}${model === null ? '' : `/${model}`}`
+          : `external Agent "${agent.profile}"`) +
+        ')',
     );
 
     let stopReason: string | null = null;
@@ -445,6 +490,14 @@ export async function runDiagnose(options: DiagnoseOptions): Promise<DiagnoseOut
           `stage 1b: the recorded Actions of ${canSucceed} of ${fails} failing Run(s) ` +
             'passed when re-issued',
         );
+        // A Run that was not replayed says so, with why (contracts section 24.7).
+        const notReplayed = result.entries.filter((entry) => entry.replayable === false);
+        if (notReplayed.length > 0) {
+          progress(
+            `stage 1b: ${notReplayed.length} failing Run${notReplayed.length === 1 ? ' was' : 's were'} not replayed: ` +
+              notReplayed.map((entry) => `${entry.parentSampleId} (${entry.notReplayed})`).join('; '),
+          );
+        }
       } catch (error) {
         // An abort inside Stage 1b still leaves an honest, incomplete record
         // that names the stage it died in.
@@ -588,6 +641,7 @@ async function writeDiagnosisFiles(input: WriteDiagnosisInput): Promise<Diagnosi
     replays: input.replays,
     probe: input.probe,
     volatileFields: task.manifest.volatileFields,
+    agent: agentOf(task),
   });
   await writeJsonAtomic(
     services,
@@ -716,6 +770,7 @@ async function readReplayFindings(
       mode: entry.mode,
       samples,
       anyPass: entry.anyPass,
+      ...(entry.replayable === false ? { replayable: false, notReplayed: entry.notReplayed } : {}),
     });
   }
   return out;
@@ -809,12 +864,16 @@ async function runStage1b(
   if (
     existing !== null &&
     existing.length === runIds.length &&
-    existing.every(
-      (entry, index) =>
-        entry.parentSampleId === runIds[index] &&
+    existing.every((entry, index) => {
+      if (entry.parentSampleId !== runIds[index]) return false;
+      // A Run that was not replayed is covered by a record that says so, and
+      // made no replay (contracts section 24.7).
+      if (entry.replayable === false) return entry.samples.length === 0 && entry.anyPass === false;
+      return (
         entry.samples.length === config.scriptedReplays &&
-        entry.anyPass === entry.samples.some((sample) => sample.outcome === 'pass'),
-    )
+        entry.anyPass === entry.samples.some((sample) => sample.outcome === 'pass')
+      );
+    })
   ) {
     if (await replaysAgreeWithTapes(services, diagnosisDir, existing)) {
       progress('stage 1b: the experiment record on disk already covers these Runs; it is reused');
@@ -866,13 +925,14 @@ function replaySampleDir(diagnosisDir: string, entry: ReplayEntry, index: number
   return path.join(diagnosisDir, 'experiments', 'replays', entry.parentSampleId, String(index + 1));
 }
 
-/** The record as `experiments/replays.json` holds it (contracts section 17). */
+/** The record as `experiments/replays.json` holds it (contracts sections 17 and 24.7). */
 function replaysRecordJson(entries: readonly ReplayEntry[]): JsonValue {
   return entries.map((entry) => ({
     parentSampleId: entry.parentSampleId,
     mode: entry.mode,
     samples: entry.samples.map((sample) => ({ sampleId: sample.sampleId, outcome: sample.outcome })),
     anyPass: entry.anyPass,
+    ...(entry.replayable === false ? { replayable: false, notReplayed: entry.notReplayed } : {}),
   }));
 }
 
@@ -891,15 +951,20 @@ async function readReplaysRecord(
 }
 
 /** The record's shape, checked as strictly as the reverify record: exactly the
- * four section-17 fields, flat mode, well-formed Samples, and `anyPass`
- * agreeing with its own data. */
+ * four section-17 fields (six for a Run that was not replayed, contracts
+ * section 24.7), flat mode, well-formed Samples, and `anyPass` agreeing with
+ * its own data. */
 function checkedReplayEntries(value: JsonValue): readonly ReplayEntry[] | null {
   if (!Array.isArray(value)) return null;
   const entries: ReplayEntry[] = [];
   for (const item of value) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
     const record = item as Record<string, unknown>;
-    if (Object.keys(record).length !== 4) return null;
+    // A Run that was not replayed carries two more fields, and only then.
+    const notReplayed = record['replayable'] === false;
+    if (Object.keys(record).length !== (notReplayed ? 6 : 4)) return null;
+    if (record['replayable'] !== undefined && record['replayable'] !== false) return null;
+    if (notReplayed && typeof record['notReplayed'] !== 'string') return null;
     if (
       typeof record['parentSampleId'] !== 'string' ||
       record['mode'] !== 'flat' ||
@@ -908,6 +973,7 @@ function checkedReplayEntries(value: JsonValue): readonly ReplayEntry[] | null {
     ) {
       return null;
     }
+    if (notReplayed && (record['samples'].length !== 0 || record['anyPass'] !== false)) return null;
     const samples: { sampleId: string; outcome: Outcome }[] = [];
     for (const sample of record['samples']) {
       if (typeof sample !== 'object' || sample === null || Array.isArray(sample)) return null;
@@ -923,6 +989,7 @@ function checkedReplayEntries(value: JsonValue): readonly ReplayEntry[] | null {
       mode: 'flat',
       samples,
       anyPass: record['anyPass'],
+      ...(notReplayed ? { replayable: false, notReplayed: record['notReplayed'] as string } : {}),
     });
   }
   return entries;

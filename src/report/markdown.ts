@@ -100,7 +100,19 @@ export function diagnosisToMarkdown(diagnosis: Diagnosis): string {
   if (diagnosis.runs.length > 0) {
     lines.push('## Runs', '');
     for (const run of diagnosis.runs) {
-      lines.push(`### Run ${run.sampleId} — ${run.outcome}`, '');
+      // How a Run was cut short is said in its heading: at its Step limit, or —
+      // an external Agent — by the Agent's own exception (contracts section
+      // 24.4). So are the calls nothing was recorded of (contracts section 24.9).
+      const stopped =
+        run.stopped === 'step-limit'
+          ? ', stopped at its Step limit'
+          : run.stopped === 'agent-crashed'
+            ? ', stopped by its own exception'
+            : '';
+      const undeclared = run.undeclaredCalls ?? 0;
+      const notRecorded =
+        undeclared === 0 ? '' : `, ${undeclared} tool call${undeclared === 1 ? '' : 's'} to undeclared tools, not recorded`;
+      lines.push(`### Run ${run.sampleId} — ${run.outcome}${stopped}${notRecorded}`, '');
       for (const step of run.steps) {
         lines.push(`Step ${step.step}${step.isError ? ' (an Observation erred)' : ''}`);
         step.actions.forEach((action, index) => {
@@ -186,7 +198,13 @@ function stage1b(diagnosis: Diagnosis): string[] {
     '',
   );
   for (const entry of entries) {
-    if (entry.anyPass) {
+    // A Run whose Actions were not re-issued has no replay to count, and says why (contracts section 24.7).
+    if (entry.replayed === false) {
+      lines.push(
+        `- Run ${entry.parentSampleId}: not replayed — ${entry.reason ?? 'no reason is recorded'}; the replay route to ` +
+          'Environment (direct) is untested for this Run.',
+      );
+    } else if (entry.anyPass) {
       lines.push(
         `- Run ${entry.parentSampleId}: ${entry.passes} of ${count} replays passed — the Run's Actions ` +
           'can succeed; the Environment decided its Outcome.',

@@ -32,6 +32,7 @@ function manifest(overrides: Partial<TaskManifest> = {}): TaskManifest {
     volatileFields: [],
     expected: null,
     policy: null,
+    agent: null,
     ...overrides,
   };
 }

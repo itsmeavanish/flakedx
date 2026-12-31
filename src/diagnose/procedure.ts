@@ -60,6 +60,12 @@ export interface ReplayFindingEntry {
   readonly mode: 'flat';
   readonly samples: readonly ReplayFindingSample[];
   readonly anyPass: boolean;
+  /**
+   * False when the Run's Actions were not re-issued at all, `notReplayed`
+   * saying why (contracts section 24.7). Absent when they were.
+   */
+  readonly replayable?: boolean;
+  readonly notReplayed?: string;
 }
 
 /** Stage 2's finding, or null when the stage did not run. */
@@ -69,6 +75,18 @@ export interface ProbeFinding {
   /** The keys whose pre-state could not be reconstructed, and why. */
   readonly problems: readonly ProbeProblem[];
 }
+
+/**
+ * The Agent under diagnosis, for the caveat that names it (contracts section
+ * 24.8). A caller that says nothing means the reference Agent.
+ */
+export interface AgentIdentity {
+  readonly kind: 'reference' | 'external';
+  /** The reference Agent's profile version, or the external Agent's declared fingerprint. */
+  readonly profile: string;
+}
+
+const REFERENCE_AGENT: AgentIdentity = { kind: 'reference', profile: AGENT_PROFILE_VERSION };
 
 /** What the procedure decides from, all of it already measured. */
 export interface ProcedureInput {
@@ -84,6 +102,8 @@ export interface ProcedureInput {
   readonly completeness: { readonly complete: boolean; readonly reachedStage: Stage; reason: string | null };
   /** The Task's declared volatile fields (contracts section 15). */
   readonly volatileFields: readonly string[];
+  /** The Agent under diagnosis; the reference Agent when omitted. */
+  readonly agent?: AgentIdentity;
 }
 
 /** The Diagnosis fields the procedure owns (contracts section 18). */
@@ -219,8 +239,6 @@ export function decideProcedure(input: ProcedureInput): ProcedureResult {
   };
 }
 
-/** The Agent caveat every report carries (ADR-0002). */
-const AGENT_CAVEAT = `Results describe FlakeDx's reference Agent (profile ${AGENT_PROFILE_VERSION}), not any other agent.`;
 
 /** Every caveat of the Diagnosis, in reading order: what is not known, what each verdict does not rule out beside its Run, and the experiments' own gaps. */
 function caveatsOf(
@@ -275,7 +293,8 @@ function caveatsOf(
     ...methodLimits(decided, input),
   );
   if (!input.completeness.complete) out.push(stoppedCaveat(input.completeness.reason));
-  out.push(AGENT_CAVEAT);
+  // What the Agent's own behaviour left untested, then the caveat that names it.
+  out.push(...agentLimits(input), agentCaveat(input.agent ?? REFERENCE_AGENT));
   return out;
 }
 
@@ -290,6 +309,44 @@ function stoppedCaveat(reason: string | null): string {
     return 'Incomplete: three consecutive Voids aborted the collection.';
   }
   return `Incomplete: ${reason ?? 'stopped'}.`;
+}
+
+/**
+ * The caveat every report carries (ADR-0002), naming the Agent the Diagnosis
+ * is of. For the reference Agent it has never changed. For an external Agent
+ * it says what "Model" includes: the Agent's own orchestration, a third
+ * source of variation the two Factors do not name (contracts section 24.8).
+ */
+function agentCaveat(agent: AgentIdentity): string {
+  if (agent.kind === 'reference') {
+    return `Results describe FlakeDx's reference Agent (profile ${agent.profile}), not any other agent.`;
+  }
+  return (
+    `Results describe the external Agent "${agent.profile}", as the Task declared it, not FlakeDx's reference Agent. ` +
+    '"Model" here includes the Agent\'s own orchestration: anything its code decided between Model decisions is not a Factor this procedure names.'
+  );
+}
+
+/** What the SDK's serialisation and the Agent's undeclared tools leave untested, said once when either happened (contracts sections 24.6 and 24.9). */
+function agentLimits(input: ProcedureInput): string[] {
+  const total = (field: 'serializedCalls' | 'undeclaredCalls'): number =>
+    input.runs.reduce((sum, run) => sum + (run[field] ?? 0), 0);
+  const serialized = total('serializedCalls');
+  const undeclared = total('undeclaredCalls');
+  const out: string[] = [];
+  if (serialized > 0) {
+    out.push(
+      `The Agent issued ${serialized} call${serialized === 1 ? '' : 's'} while another was open; the SDK executed ${serialized === 1 ? 'it' : 'them'} one at a ` +
+        "time, so the Agent's own timing between its calls is untested.",
+    );
+  }
+  if (undeclared > 0) {
+    out.push(
+      `The Agent made ${undeclared} tool call${undeclared === 1 ? '' : 's'} to tools the Task does not declare; nothing about ${undeclared === 1 ? 'it' : 'them'} is ` +
+        'recorded, and a Run that made one was not replayed.',
+    );
+  }
+  return out;
 }
 
 /** How a stage is named in a sentence. */
@@ -441,6 +498,9 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   const reverify = input.reverify?.find((entry) => entry.sampleId === run.sampleId) ?? null;
   const replays = input.replays?.find((entry) => entry.parentSampleId === run.sampleId) ?? null;
   const basis = [...verdictBasis(reverify, replays)];
+  // A Run whose Actions were not re-issued carries that beside every verdict
+  // it has: the replay route to Environment (direct) was never tested.
+  const unreplayed = replays?.replayable === false ? [`its Actions were not re-issued: ${replays.notReplayed ?? 'unknown reason'}`] : [];
   if (reverify?.unstable === true || replays?.anyPass === true) {
     return {
       run,
@@ -449,7 +509,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       // Both routes are measured. What stays open is said: a Verifier that
       // could not be re-checked, and one whose re-checks mostly confirm the
       // failure though some passed the workspace.
-      caveats: [...unrecheckedCaveats(reverify ?? null), ...lenientCaveats(reverify ?? null)],
+      caveats: [...unreplayed, ...unrecheckedCaveats(reverify ?? null), ...lenientCaveats(reverify ?? null)],
       carries: null,
       divergence: null,
       // A Run reached by both routes reports both (spec section J: one row per route).
@@ -463,7 +523,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
   // experiment's answer, so a stage that did not run leaves the Run undecided.
   if (reverify === null || replays === null || input.probe === null) {
     basis.push(`no verdict: ${namedStages(missingStages(input))} did not run`);
-    return { run, verdict: null, basis, caveats: [], carries: null, divergence: null, decidingSteps: [] };
+    return { run, verdict: null, basis, caveats: unreplayed, carries: null, divergence: null, decidingSteps: [] };
   }
 
   const keys = pathKeys(run, input);
@@ -479,7 +539,7 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       run,
       verdict: 'environment-indirect',
       basis,
-      caveats: [...unrecheckedCaveats(reverify), STEERED_CAVEAT],
+      caveats: [...unreplayed, ...unrecheckedCaveats(reverify), STEERED_CAVEAT],
       carries: null,
       divergence: null,
       decidingSteps: [steeredStep(run, earliest)],
@@ -492,6 +552,15 @@ function decideRun(run: DiagnosisRun, input: ProcedureInput): RunDecision {
       ? 'no Request key on the path: no opaque tool was asked, so no answer could steer the Model'
       : 'no material key on the path steered the Model',
   );
+  // A Model verdict claims the Environment was shown not to differ. For a Run
+  // whose Actions were not re-issued that was never tested, so there is none:
+  // the Run has no verdict, and the basis says why (contracts section 24.7).
+  if (replays.replayable === false) {
+    basis.push(
+      'no Model verdict: the replay route was never tested, so the Environment was not shown not to differ',
+    );
+    return { run, verdict: null, basis, caveats: unreplayed, carries: null, divergence: null, decidingSteps: [] };
+  }
   return {
     run,
     verdict: 'model',
@@ -526,7 +595,10 @@ function verdictBasis(reverify: ReverifyEntry | null, replays: ReplayFindingEntr
           : `verifier verdict reproduced (${differed} of ${reverify.repeats.length} repeats differed)`,
     );
   }
-  if (replays !== null) {
+  if (replays?.replayable === false) {
+    // Nothing was re-issued, so there is no replay count to bound (contracts section 24.7).
+    basis.push(`the Run's Actions were not re-issued: ${replays.notReplayed ?? 'unknown reason'}`);
+  } else if (replays !== null) {
     const passes = replays.samples.filter((sample) => sample.outcome === 'pass').length;
     basis.push(
       passes > 0

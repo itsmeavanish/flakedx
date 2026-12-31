@@ -157,6 +157,16 @@ function stage1bRows(diagnosis: Diagnosis): string[] {
   }
   const { count: repeats } = replays;
   return replays.entries.map((entry) => {
+    // A Run whose Actions were not re-issued has no replay to count, and says why (contracts section 24.7).
+    if (entry.replayed === false) {
+      return stageRow({
+        stage,
+        ran: `Run ${entry.parentSampleId}: its recorded Actions were not re-issued`,
+        counts: 'not replayed',
+        rate: '—',
+        shows: `${entry.reason ?? 'no reason is recorded'}; the replay route to Environment (direct) is untested for this Run.`,
+      });
+    }
     const { passes } = entry;
     let shows: string;
     if (passes === 0) {

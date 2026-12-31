@@ -103,8 +103,24 @@ export interface DiagnosisRun {
   /** The per-Run verdict; null for a passing Run, and for a failing Run the stages that ran could not decide. */
   readonly verdict: Verdict | null;
   readonly steps: DiagnosisStep[];
-  /** How the loop ended: at the Step limit, or with the Model's reply. */
-  readonly stopped?: 'final' | 'step-limit';
+  /**
+   * How the loop ended: at the Step limit, or with the Model's reply. For an
+   * external Agent also `agent-crashed`: it exited before it said it was
+   * finished (contracts section 24.4).
+   */
+  readonly stopped?: 'final' | 'step-limit' | 'agent-crashed';
+  /**
+   * How many of the Agent's calls waited for another to finish, because the
+   * SDK executes one call at a time (contracts section 24.6). Absent when
+   * none did, and in every Diagnosis written before the field.
+   */
+  readonly serializedCalls?: number;
+  /**
+   * How many tool calls the Agent made to tools its Task does not declare
+   * (contracts section 24.9). Absent when none did, and in every Diagnosis
+   * written before the field.
+   */
+  readonly undeclaredCalls?: number;
 }
 
 /** One failing Run's Scripted replays as the Diagnosis carries them. */
@@ -113,6 +129,13 @@ export interface DiagnosisReplaysEntry {
   /** How many of the Run's replays passed. */
   readonly passes: number;
   readonly anyPass: boolean;
+  /**
+   * False when the Run's Actions were not re-issued at all, with `reason`
+   * saying why (contracts section 24.7). Absent, or true, when they were, and
+   * in every Diagnosis written before the fields.
+   */
+  readonly replayed?: boolean;
+  readonly reason?: string;
 }
 
 /** Stage 1b's finding; null when the stage did not run (ticket 10's addition to section 18). */
@@ -200,7 +223,9 @@ export interface RunVerdict {
    * What this verdict does not rule out. A Model verdict's are its own, key
    * by key; an Environment (indirect) verdict carries one, that its steered
    * Step is observed on the Tape and not tested (contracts section 18,
-   * amended 2026-12-25); beside Environment (direct), and beside no verdict,
+   * amended 2026-12-25); and a Run whose Actions were not re-issued carries
+   * one beside every verdict it has, saying so (contracts section 24.7).
+   * Beside Environment (direct) without one of those, and beside no verdict,
    * it is empty.
    */
   readonly caveats: string[];
